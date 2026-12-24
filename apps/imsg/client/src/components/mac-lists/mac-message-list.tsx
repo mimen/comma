@@ -120,7 +120,10 @@ function MacMessageListInner<T>(
     [data, n, estimateItemHeight],
   );
   const layout = computeOffsets(displayKeys, heightsRef.current, estimateAt);
-  const effectiveTop = pinnedRef.current ? Math.max(0, layout.totalHeight + padV * 2 - viewportH) : scrollTop;
+  // Where this draw will leave the scroll, not where it was. An older page or a new height moves every row, and drawing
+  // the rows at the old place first threw away all that are on screen, to build them again a moment later.
+  const heldTop = anchorRef.current ? anchoredScrollTop(displayKeys, layout, anchorRef.current, padV) : null;
+  const effectiveTop = pinnedRef.current ? Math.max(0, layout.totalHeight + padV * 2 - viewportH) : heldTop ?? scrollTop;
   const slice = visibleRange(layout, Math.max(0, effectiveTop - padV), viewportH, OVERSCAN);
 
   const layoutRef = useRef(layout);
