@@ -2594,6 +2594,31 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
+  test("a search reads each conversation it found something in once, however many results it has there", async () => {
+    const w = world(rng(31));
+    const { does, chats } = life(w, rng(31));
+    await does.chat();
+    for (let i = 0; i < 30; i++) await does.message();
+    const stored = disk();
+    const net = w.connect();
+    const first = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(first);
+    first.stop();
+    const { storage } = stored.open();
+    const reads: string[] = [];
+    const cold = w.connect();
+    cold.up = false;
+    const copy = createDeviceCopy({ server: cold.server, storage: { ...storage, get: async (store, key) => { if (store === "messages") reads.push(key); return await storage.get(store, key); } }, cipher: plain, now: () => Date.now(), after });
+    await copy.start();
+    const { value } = await copy.ask({ ask: "search", query: "o", count: 50 });
+    const { rows } = value as { rows: { conversationId: string }[] };
+    expect(rows.length).toBeGreaterThan(5);
+    expect(chats.length).toBeGreaterThan(0);
+    expect([...reads].sort()).toEqual([...new Set(rows.map((row) => row.conversationId))].sort());
+    copy.stop();
+  }, 30_000);
+
   test("revocation still erases the device copy when another window wrote meta last", async () => {
     const w = world(rng(12));
     const { does } = life(w, rng(12));
