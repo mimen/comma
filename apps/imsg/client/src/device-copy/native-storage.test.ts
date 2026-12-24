@@ -82,7 +82,7 @@ describe("nativeCipher", () => {
       enc(JSON.stringify({ hello: "world", accent: "café", n: 42 })),
     ]) {
       const sealed = await cipher.seal(payload);
-      expect(sealed.length).toBe(16 + payload.length);
+      expect(sealed.length).toBe(12 + payload.length);
       const opened = await cipher.open(sealed);
       expect(opened).toEqual(payload);
     }
@@ -116,6 +116,22 @@ describe("nativeCipher", () => {
     flippedCrc[10]! ^= 0x01;
     await expect(cipher.open(flippedCrc)).rejects.toThrow(/Corrupted/);
   });
+});
+
+test("a change to any single byte of a record is caught, whatever its length and wherever it sits in memory", async () => {
+  const cipher = nativeCipher();
+  for (let length = 0; length <= 13; length++) {
+    const plain = Uint8Array.from({ length }, (_, i) => (i * 37 + length) & 0xff);
+    const sealed = await cipher.seal(plain);
+    const shifted = new Uint8Array(sealed.length + 3);
+    shifted.set(sealed, 3);
+    expect(await cipher.open(shifted.subarray(3))).toEqual(plain);
+    for (let at = 0; at < sealed.length; at++) for (const flip of [1, 0x80, 0xff]) {
+      const bad = sealed.slice();
+      bad[at]! ^= flip;
+      await expect(cipher.open(bad)).rejects.toThrow(/Corrupted/);
+    }
+  }
 });
 
 describe("nativeStorage", () => {
