@@ -304,6 +304,17 @@ describe("an email thread over the device copy", () => {
     }, undefined, listed);
   });
 
+  test("an email that arrives in a long thread doesn't push the oldest one shown off the page", async () => {
+    const rows = mails(30);
+    await withThread(rows, async ({ seen, server, copyHolds }) => {
+      const before = guids(seen().messages);
+      expect(before).toHaveLength(25);
+      const next = [email("e-31", 31_000), ...rows];
+      await act(async () => { server.list(MESSAGES, next); copyHolds(next); await settle(); });
+      expect(guids(seen().messages)).toEqual([...before, "e-31"]);
+    });
+  });
+
   test("rows the server has answered are still corrected after the copy has paged further back", async () => {
     const rows = mails(120);
     await withThread(rows, async ({ seen, server, copyHolds, time, sideBySide }) => {
