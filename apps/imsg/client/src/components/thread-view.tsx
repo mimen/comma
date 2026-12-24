@@ -1,6 +1,6 @@
 import { runCommand } from "@/lib/convex-commands";
 import { messagingCommandError } from "@/lib/messaging-api";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Reanimated, { FadeInUp } from "react-native-reanimated";
 import {
   type FlatList,
@@ -561,6 +561,16 @@ const ThreadBody = memo(function ThreadBody({
     [can, cancelSend, conversationId, isGroup, pend, scrollToLatest, showSheet],
   );
 
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const clearReply = useCallback(() => setReplyTo(null), []);
+  const clearEditing = useCallback(() => setEditing(null), []);
+  const showSent = useCallback((message: Message) => {
+    upsert(message);
+    followSend();
+  }, [followSend, upsert]);
+  const strip = useMemo(() => <LoadedStateStrip conversationId={conversationId} />, [conversationId]);
+  const loaded = useMemo(() => ({ messages, complete: !hasMore }), [messages, hasMore]);
+
   const desk = headerChat !== null;
   const unreadCount = opened?.unreadCount || 1;
   const renderItem = useCallback(({ item }: { item: Row }) => (
@@ -599,73 +609,17 @@ const ThreadBody = memo(function ThreadBody({
       style={{ flex: 1, backgroundColor: headerChat ? theme.thread : theme.background, paddingBottom: bottomInset }}
     >
       {headerChat && (
-        <View style={[styles.paneHeader, { borderBottomColor: theme.divider }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={headerChat.isGroup ? `Group details for ${headerChat.displayName}` : `Contact details for ${headerChat.displayName}`}
-            style={styles.paneIdentity}
-            onPress={() => {
-              if (headerChat.isGroup) {
-                openChatInfo(conversationId);
-              } else {
-                const p = headerChat.participants[0];
-                if (p) openPersonPane({ address: p.address, name: headerChat.displayName, backConversation: conversationId });
-              }
-            }}
-          >
-            {lensLabel ? (
-              <>
-                <Text numberOfLines={1} style={[styles.crumb, { color: theme.textSecondary }]}>{lensLabel}</Text>
-                <Text aria-hidden style={[styles.crumbSlash, { color: theme.textTertiary }]}>/</Text>
-              </>
-            ) : null}
-            <ThreadTitle name={headerChat.displayName} from={advancedFrom} color={theme.text} />
-            <View style={styles.titleSource}>
-              <SourceIcon badge={platformBadge(conversationRoute(headerChat))} size={15} />
-            </View>
-            {headerChat.isGroup && headerChat.participants.length > 0 && !onClose && (
-              <Text numberOfLines={1} style={[styles.peopleCount, { color: theme.textTertiary }]}>
-                {headerChat.participants.length + 1} people
-              </Text>
-            )}
-          </Pressable>
-          <View style={styles.paneHeaderActions}>
-            {onClose ? (
-              <>
-                <IconButton label="Search conversation" onPress={() => setSearchOpen(true)} style={styles.headerIconButton}>
-                  {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-                </IconButton>
-                <IconButton label="Close thread" onPress={onClose} style={styles.headerIconButton}>
-                  {({ active }) => <Ionicons name="close" size={18} color={active ? theme.text : theme.icon} />}
-                </IconButton>
-              </>
-            ) : <>
-            <QueuePosition />
-            <View style={[styles.vsep, { backgroundColor: theme.divider }]} />
-            <FaceTimeButton
-              conversationId={conversationId}
-              isGroup={isGroup}
-              address={isGroup ? null : (participants[0]?.address ?? null)}
-              color={theme.icon}
-              compact
-              onSent={(message) => {
-                upsert(message);
-              }}
-            />
-            <IconButton label="Search conversation" onPress={() => setSearchOpen(true)} style={styles.headerIconButton}>
-              {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-            </IconButton>
-            {agentEnabled ? (
-              <IconButton label="Ask the agent (⌘J)" onPress={() => openAgentPane(conversationId)} style={styles.headerIconButton}>
-                {({ active }) => <HugeiconsIcon icon={SparklesIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-              </IconButton>
-            ) : null}
-            <IconButton label="Conversation info" onPress={() => openChatInfo(conversationId)} style={styles.headerIconButton}>
-              {({ active }) => <HugeiconsIcon icon={SidebarRightIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-            </IconButton>
-            </>}
-          </View>
-        </View>
+        <ThreadHeader
+          chat={headerChat}
+          conversationId={conversationId}
+          isGroup={isGroup}
+          lensLabel={lensLabel}
+          advancedFrom={advancedFrom}
+          agentEnabled={agentEnabled}
+          onSearch={openSearch}
+          onSent={upsert}
+          onClose={onClose}
+        />
       )}
       {searchOpen && (
         <View style={[styles.searchShelf, { backgroundColor: theme.backgroundElement, borderBottomColor: theme.divider }]}>
@@ -812,33 +766,27 @@ const ThreadBody = memo(function ThreadBody({
         </View>
       )}
       <ToastAnchor active={toastActive}>
-        {conversation ? <Composer
-          key={conversationId}
-          strip={besideThread ? undefined : <StateStrip conversationId={conversationId} messages={messages} historyComplete={!hasMore} />}
-          chat={conversation}
-          isGroup={isGroup}
-          participants={participants}
-          replyTo={replyTo}
-          editing={editing}
-          onClearReply={() => setReplyTo(null)}
-          onClearEditing={() => setEditing(null)}
-          onEdit={pend}
-          onOptimistic={(message) => {
-            upsert(message);
-            followSend();
-          }}
-          onSettled={(tempGuid, message) => {
-            replaceTemp(tempGuid, message);
-          }}
-          onSending={followSend}
-          onWithdraw={remove}
-          onSent={(message) => {
-            upsert(message);
-            followSend();
-          }}
-          dropTargetRef={paneRef}
-          onDragActiveChange={setFileDragActive}
-        /> : null}
+        <LoadedMessages.Provider value={loaded}>
+          {conversation ? <SteadyComposer
+            key={conversationId}
+            strip={besideThread ? undefined : strip}
+            chat={conversation}
+            isGroup={isGroup}
+            participants={participants}
+            replyTo={replyTo}
+            editing={editing}
+            onClearReply={clearReply}
+            onClearEditing={clearEditing}
+            onEdit={pend}
+            onOptimistic={showSent}
+            onSettled={replaceTemp}
+            onSending={followSend}
+            onWithdraw={remove}
+            onSent={showSent}
+            dropTargetRef={paneRef}
+            onDragActiveChange={setFileDragActive}
+          /> : null}
+        </LoadedMessages.Provider>
       </ToastAnchor>
       {fileDragActive && (
         <View
@@ -860,6 +808,101 @@ const ThreadBody = memo(function ThreadBody({
 /** Its own component, because the server answers whether somebody types on every open, and mostly says no. */
 function PeerTyping({ conversationId }: { conversationId: ConversationId }) {
   return usePeerTyping(conversationId) ? <View style={styles.typingRow}><TypingIndicator /></View> : null;
+}
+
+interface ThreadHeaderProps {
+  chat: NonNullable<ReturnType<typeof useThread>["headerChat"]>;
+  conversationId: ConversationId;
+  isGroup: boolean;
+  lensLabel: string | undefined;
+  advancedFrom: string | undefined;
+  agentEnabled: boolean;
+  onSearch: () => void;
+  onSent: (message: Message) => void;
+  onClose: (() => void) | undefined;
+}
+
+/** The desk pane's header. Memoized, so an older page of messages does not draw it again. */
+const ThreadHeader = memo(function ThreadHeader({ chat, conversationId, isGroup, lensLabel, advancedFrom, agentEnabled, onSearch, onSent, onClose }: ThreadHeaderProps) {
+  const theme = useTheme();
+  return (
+    <View style={[styles.paneHeader, { borderBottomColor: theme.divider }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={chat.isGroup ? `Group details for ${chat.displayName}` : `Contact details for ${chat.displayName}`}
+        style={styles.paneIdentity}
+        onPress={() => {
+          if (chat.isGroup) {
+            openChatInfo(conversationId);
+          } else {
+            const p = chat.participants[0];
+            if (p) openPersonPane({ address: p.address, name: chat.displayName, backConversation: conversationId });
+          }
+        }}
+      >
+        {lensLabel ? (
+          <>
+            <Text numberOfLines={1} style={[styles.crumb, { color: theme.textSecondary }]}>{lensLabel}</Text>
+            <Text aria-hidden style={[styles.crumbSlash, { color: theme.textTertiary }]}>/</Text>
+          </>
+        ) : null}
+        <ThreadTitle name={chat.displayName} from={advancedFrom} color={theme.text} />
+        <View style={styles.titleSource}>
+          <SourceIcon badge={platformBadge(conversationRoute(chat))} size={15} />
+        </View>
+        {chat.isGroup && chat.participants.length > 0 && !onClose && (
+          <Text numberOfLines={1} style={[styles.peopleCount, { color: theme.textTertiary }]}>
+            {chat.participants.length + 1} people
+          </Text>
+        )}
+      </Pressable>
+      <View style={styles.paneHeaderActions}>
+        {onClose ? (
+          <>
+            <IconButton label="Search conversation" onPress={onSearch} style={styles.headerIconButton}>
+              {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+            </IconButton>
+            <IconButton label="Close thread" onPress={onClose} style={styles.headerIconButton}>
+              {({ active }) => <Ionicons name="close" size={18} color={active ? theme.text : theme.icon} />}
+            </IconButton>
+          </>
+        ) : <>
+        <QueuePosition />
+        <View style={[styles.vsep, { backgroundColor: theme.divider }]} />
+        <FaceTimeButton
+          conversationId={conversationId}
+          isGroup={isGroup}
+          address={isGroup ? null : (chat.participants[0]?.address ?? null)}
+          color={theme.icon}
+          compact
+          onSent={onSent}
+        />
+        <IconButton label="Search conversation" onPress={onSearch} style={styles.headerIconButton}>
+          {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+        </IconButton>
+        {agentEnabled ? (
+          <IconButton label="Ask the agent (⌘J)" onPress={() => openAgentPane(conversationId)} style={styles.headerIconButton}>
+            {({ active }) => <HugeiconsIcon icon={SparklesIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+          </IconButton>
+        ) : null}
+        <IconButton label="Conversation info" onPress={() => openChatInfo(conversationId)} style={styles.headerIconButton}>
+          {({ active }) => <HugeiconsIcon icon={SidebarRightIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+        </IconButton>
+        </>}
+      </View>
+    </View>
+  );
+});
+
+/** Everything it is given stays the same while pages load, so it is drawn again only when something in it changes. */
+const SteadyComposer = memo(Composer);
+
+/** The loaded messages, for the one line in the composer that reads them. Handed down as a prop they drew all of it again. */
+const LoadedMessages = createContext<{ messages: readonly Message[]; complete: boolean }>({ messages: [], complete: false });
+
+function LoadedStateStrip({ conversationId }: { conversationId: ConversationId }) {
+  const { messages, complete } = useContext(LoadedMessages);
+  return <StateStrip conversationId={conversationId} messages={messages} historyComplete={complete} />;
 }
 
 interface ThreadRowProps {

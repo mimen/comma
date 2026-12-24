@@ -1,8 +1,8 @@
 /**
  * Commits, every component that ran, then per component: the thread, list cells, the row a cell draws,
- * bubbles and the composer.
+ * bubbles, the composer and the thread's header.
  */
-export interface Renders { commits: number; components: number; threadView: number; cells: number; rows: number; bubbles: number; composer: number }
+export interface Renders { commits: number; components: number; threadView: number; cells: number; rows: number; bubbles: number; composer: number; header: number }
 
 /**
  * Page init script: a stand-in React DevTools hook that counts, per commit, the thread components that
@@ -14,7 +14,7 @@ export interface Renders { commits: number; components: number; threadView: numb
 export const renderCounter = (): void => {
   type Fiber = { tag: number; type: unknown; return: Fiber | null; flags: number; memoizedProps: Record<string, unknown> | null; child: Fiber | null; sibling: Fiber | null; alternate: Fiber | null };
   const w = window as unknown as { __renders: Renders; __renderNames?: Record<string, number>; __renderRoots?: Record<string, number>; __renderWhy?: { name: string; log: string[] }; __renderCommitLog?: string[][]; __REACT_DEVTOOLS_GLOBAL_HOOK__: unknown };
-  w.__renders = { commits: 0, components: 0, threadView: 0, cells: 0, rows: 0, bubbles: 0, composer: 0 };
+  w.__renders = { commits: 0, components: 0, threadView: 0, cells: 0, rows: 0, bubbles: 0, composer: 0, header: 0 };
   const COMPONENT_TAGS = new Set([0, 1, 11, 15]);
   const PERFORMED_WORK = 1;
   const kind = (props: Record<string, unknown>): keyof Renders | null => {
@@ -25,6 +25,7 @@ export const renderCounter = (): void => {
     }
     if ("onLongPress" in props && "groupStart" in props && "message" in props) return "bubbles";
     if ("onOptimistic" in props && "chat" in props) return "composer";
+    if ("onSearch" in props && "agentEnabled" in props) return "header";
     if ("jumpTarget" in props && "conversationId" in props && "isGroup" in props) {
       // ThreadView only listens, and hands what it heard to the body that draws the thread. The body is what counts.
       const child = fiber.child?.memoizedProps;
