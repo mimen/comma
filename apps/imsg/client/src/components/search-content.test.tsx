@@ -78,6 +78,17 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
     }
   }
 
+  test("asks the server for contacts once the typing stops, not on every key", async () => {
+    held = [{ guid: "m-1", text: "the lantern" }];
+    await screen({ loaded: true, filled: true, caughtUp: true }, async (type, text) => {
+      for (const query of ["l", "la", "lan", "lant", "lante"]) await type(query);
+      expect(text()).toContain("the lantern");
+      expect(searchesAsked).toEqual([]);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+      expect(contactsAsked).toEqual(["lante"]);
+    });
+  });
+
   test("a search typed while the copy is catching up is answered again once it has", async () => {
     held = [{ guid: "m-unsent", text: "lantern, unsent overnight" }];
     await screen({ loaded: true, filled: true, caughtUp: false }, async (type, text) => {

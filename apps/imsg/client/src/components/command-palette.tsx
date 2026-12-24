@@ -194,22 +194,27 @@ function PaletteRoot({
         .catch(() => {
           if (seq === searchSeqRef.current) setSearching(false);
         });
-      if (nextSearch.length >= 2) {
-        void api.contacts(nextSearch)
-          .then((contactHits) => {
-            if (seq === searchSeqRef.current) setContacts(contactHits);
-          })
-          .catch(() => undefined);
-      }
+    };
+    // The server reads every contact for each search, so contacts wait until the typing stops, also when the copy
+    // answers every key.
+    const askContacts = () => {
+      searchTimerRef.current = null;
+      if (nextSearch.length < 2) return;
+      void api.contacts(nextSearch)
+        .then((contactHits) => {
+          if (nextSearch === lastSearchTextRef.current) setContacts(contactHits);
+        })
+        .catch(() => undefined);
     };
     if (copyReady) {
       run();
+      searchTimerRef.current = setTimeout(askContacts, 250);
       stopWatchingRef.current = onSearchOutdated(run);
       return;
     }
     searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null;
       run();
+      askContacts();
     }, 250);
   };
 
