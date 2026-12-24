@@ -642,6 +642,9 @@ class Copy implements DeviceCopy {
       ...[...html].map(([id, text]) => this.write("html", id, text)),
     ]);
     if (this.stopped) return;
+    // Said first: if the app quits before the write, the change comes again and says it again.
+    const gone = this.photosGoneWith(changes);
+    if (gone.length > 0) this.deps.photosGone?.(gone);
     await this.commit(writes, next);
     if (this.stopped) return;
 
@@ -669,6 +672,31 @@ class Copy implements DeviceCopy {
     }
     this.generation++;
     this.changed();
+  }
+
+  /** The attachments no message will show once `changes` are in. */
+  private photosGoneWith(changes: readonly Change[]): string[] {
+    const attachments = this.tables.get("comma_attachments")!;
+    const changed = new Map(changes.map((change) => [change.id, change.row]));
+    const gone = new Set<string>();
+    for (const { table, id, row } of changes) {
+      if (table === "comma_attachments") {
+        if (row) continue;
+        const guid = attachments.rows.get(id)?.guid as string | undefined;
+        // Stored again under the same guid, it is not gone.
+        const again = changes.some((other) => other.table === "comma_attachments" && other.row?.guid === guid)
+          || attachments.find("by_guid", ["guid"], [guid]).some((other) => other._id !== id && changed.get(other._id) !== null);
+        if (guid !== undefined && !again) gone.add(guid);
+      } else if (table === "comma_messages" && (!row || row.retracted === true)) {
+        const guid = (row?.guid as string | undefined) ?? this.facts.get(id)?.guid as string | undefined;
+        if (guid === undefined) continue;
+        // The same message can be kept under two conversations while they merge.
+        const elsewhere = [...this.byGuid.get(guid) ?? []].some((other) => other !== id && this.facts.has(other) && changed.get(other) !== null);
+        if (!row && elsewhere) continue;
+        for (const attachment of attachments.find("by_messageGuid", ["messageGuid"], [guid])) gone.add(attachment.guid as string);
+      }
+    }
+    return [...gone];
   }
 
   /**

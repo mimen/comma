@@ -305,6 +305,28 @@ describe("thumbnail-cache", () => {
     expect([...fake.map.keys()].filter((id) => id !== THUMBNAIL_INDEX_ID)).toEqual([]);
   });
 
+  test("a dropped photo is gone from the screen and the disk, and a fetch under way doesn't bring it back", async () => {
+    const fake = makeFakeStore();
+    const urls = makeFakeUrls();
+    let answer = () => {};
+    const cache = createThumbnailCache({
+      keyOf: async () => makeKey(3), openStore: async () => fake.store, now: () => BASE_NOW, isOnline: () => true, ...urls,
+      fetchImpl: () => new Promise((resolve) => { answer = () => resolve(new Response(new Uint8Array([9]))); }),
+    });
+    const listener = () => undefined;
+    await cache.putBytes("kept", new Uint8Array([1]), "image/jpeg", BASE_NOW);
+    cache.retain("kept", "https://convex.test/kept.jpg", BASE_NOW, listener);
+    cache.retain("coming", "https://convex.test/coming.jpg", BASE_NOW, listener);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(cache.getCachedUrl("kept")).not.toBeNull();
+    await cache.drop(["kept", "coming"]);
+    answer();
+    await cache.drain();
+    expect([cache.getCachedUrl("kept"), cache.getCachedUrl("coming")]).toEqual([null, null]);
+    expect(urls.revoked).toEqual(urls.created);
+    expect([...fake.map.keys()]).toEqual([THUMBNAIL_INDEX_ID]);
+  });
+
   test("throttles background warming to maxConcurrent and skips > 30d photos", async () => {
     const fake = makeFakeStore();
     const key = makeKey(23);

@@ -6,7 +6,7 @@ import type { ChatSummary } from "@shared/types";
 import { SHARDS } from "../../../../../convex/comma/followed";
 import { saveChatSnapshot } from "@/lib/chat-snapshot";
 import { startCopy } from "./link";
-import { createThumbnailCache, resetThumbnailCacheForTests, THUMBNAIL_DB_NAME } from "./thumbnail-cache";
+import { createThumbnailCache, hashThumbnailId, resetThumbnailCacheForTests, THUMBNAIL_DB_NAME } from "./thumbnail-cache";
 import { openDatabase, webCipher, webSecrets, webStorage } from "./web-storage";
 import type { FromWorker, ToWorker } from "./wire";
 
@@ -87,15 +87,27 @@ function fakeIndexedDb() {
 
 function fakeServer() {
   let version = 1;
+  // One conversation of two messages with a photo each, until one is deleted.
+  let deleted = 0;
+  const row = (id: string, rest: Record<string, unknown>) => ({ _id: id, _creationTime: 1, conversationId: "c1", platform: "imessage", accountId: "a", ...rest });
+  const tables: Record<string, { _id: string }[]> = {
+    comma_messages: [1, 2].map((n) => row(`m${n}`, { guid: `g${n}`, text: "", dateCreated: n, isFromMe: false, retracted: false })),
+    comma_attachments: [1, 2].map((n) => row(`a${n}`, { guid: `photo-${n}`, messageGuid: `g${n}`, mimeType: "image/jpeg" })),
+  };
   const watching = new Set<() => void>();
-  const follow = () => ({ version, place: Array<number>(SHARDS).fill(0), rows: [], urls: {}, more: false, refill: false });
+  const follow = (args: { after?: number[] } = {}) => ({
+    version, place: Array<number>(SHARDS).fill(deleted), urls: {}, more: false, refill: false,
+    rows: (args.after?.[0] ?? deleted) < deleted ? [{ table: "comma_messages", id: "m1", row: null }] : [],
+  });
   const client = {
-    query: async (reference: FunctionReference<"query">) => getFunctionName(reference) === "comma/copy:fill" ? { rows: [], urls: {}, cursor: "", done: true } : follow(),
-    watchQuery: () => ({ localQueryResult: follow, onUpdate: (run: () => void) => { watching.add(run); return () => { watching.delete(run); }; } }),
+    query: async (reference: FunctionReference<"query">, args: { table?: string; after?: number[] }) => getFunctionName(reference) === "comma/copy:fill"
+      ? { rows: (tables[args.table!] ?? []).filter(({ _id }) => !deleted || !_id.endsWith("1")), urls: {}, cursor: "", done: true } : follow(args),
+    watchQuery: (_reference: unknown, args: { after?: number[] }) => ({ localQueryResult: () => follow(args), onUpdate: (run: () => void) => { watching.add(run); return () => { watching.delete(run); }; } }),
     connectionState: () => ({ isWebSocketConnected: true, connectionRetries: 0 }),
     subscribeToConnectionState: () => () => undefined,
   } as unknown as ConvexReactClient;
-  return { client, raiseVersion: () => { version++; for (const run of [...watching]) run(); } };
+  const tell = () => { for (const run of [...watching]) run(); };
+  return { client, raiseVersion: () => { version++; tell(); }, deleteFirstMessage: () => { deleted = 1; tell(); } };
 }
 
 async function until(done: () => boolean): Promise<void> {
@@ -120,7 +132,7 @@ const DRAFTS = "imsg.drafts.v2";
 const WAITING = "imsg.pendingSend.v1:key-1";
 const list = (name: string) => [{ displayName: name }] as unknown as ChatSummary[];
 
-test("raising the copy version erases the photos and the saved list with the messages, and keeps unsent drafts", async () => {
+test("a deleted message takes its photo along, and raising the copy version erases the photos and the saved list with the messages, and keeps unsent drafts", async () => {
   const { disk, api } = fakeIndexedDb();
   replaceGlobal("indexedDB", api);
   replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa(String.fromCharCode(...KEY)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
@@ -161,7 +173,8 @@ test("raising the copy version erases the photos and the saved list with the mes
   const items = webSecrets(await openDatabase(), await webCipher(KEY));
   await items.setItem(DRAFTS, "an unsent draft");
   // Another window has the thumbnails open and has kept a photo. This page never opened them.
-  await createThumbnailCache().putBytes("photo-1", new Uint8Array([1, 2, 3]), "image/jpeg", Date.now());
+  const otherWindow = createThumbnailCache();
+  for (const id of ["photo-1", "photo-2"]) await otherWindow.putBytes(id, new Uint8Array([1, 2, 3]), "image/jpeg", Date.now());
   await items.setItem(WAITING, "a waiting send");
 
   const server = fakeServer();
@@ -170,10 +183,16 @@ test("raising the copy version erases the photos and the saved list with the mes
   const saved = disk.get("comma-copy")!.get("secrets")!;
   saveChatSnapshot(list("as last shown"));
   await until(() => saved.has(LIST));
-  const filled = disk.get("comma-copy")!.get("meta")!.get("meta");
 
   const photos = disk.get(THUMBNAIL_DB_NAME)!.get("thumbs")!;
-  expect(photos.size).toBeGreaterThan(0);
+  server.deleteFirstMessage();
+  const [first, second] = [await hashThumbnailId("photo-1"), await hashThumbnailId("photo-2")];
+  await until(() => !photos.has(first));
+  expect(photos.has(second)).toBe(true);
+  await until(() => link!.status().caughtUp);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const filled = disk.get("comma-copy")!.get("meta")!.get("meta");
+
   server.raiseVersion();
   await until(() => link!.status().caughtUp && disk.get("comma-copy")!.get("meta")!.get("meta") !== filled);
   await new Promise((resolve) => setTimeout(resolve, 50));

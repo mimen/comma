@@ -31,6 +31,7 @@ async function run(key: Uint8Array): Promise<void> {
       const timer = setTimeout(step, ms);
       return () => clearTimeout(timer);
     },
+    photosGone: (guids) => page.postMessage({ type: "photos_gone", guids }),
   });
   copy.onStatus(() => page.postMessage({ type: "status", status: copy.status() }));
 

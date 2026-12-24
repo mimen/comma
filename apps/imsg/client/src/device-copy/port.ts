@@ -60,6 +60,8 @@ export interface DeviceDeps {
   now(): number;
   /** Runs once, later. Returns a function that cancels it. */
   after(ms: number, run: () => void): () => void;
+  /** Attachments, by guid, whose message was deleted or unsent. For whoever keeps their pictures. May repeat itself. */
+  photosGone?(guids: readonly string[]): void;
 }
 
 /* ------------------------------------------------------------------ what a person can see */

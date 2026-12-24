@@ -3,7 +3,7 @@ import type { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 
 import { clearPlaintextSnapshots, forgetChatSnapshot, keepChatSnapshot } from "@/lib/chat-snapshot";
-import { clearCopyThumbnails } from "@/lib/copy-start";
+import { clearCopyThumbnails, dropCopyThumbnails } from "@/lib/copy-start";
 import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
@@ -105,6 +105,9 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         void clearCopyThumbnails();
         void forgetChatSnapshot();
         void forgetTodaySnapshot();
+        return;
+      case "photos_gone":
+        void dropCopyThumbnails(message.guids);
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);
