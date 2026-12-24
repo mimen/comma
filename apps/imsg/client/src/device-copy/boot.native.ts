@@ -3,7 +3,7 @@
  * Metro resolves this file on native and `boot.ts` on web, keeping web bundle impact at 0 B.
  *
  * Runs the exact same `createDeviceCopy` engine, sync, and search in-process over `nativeStorage`
- * (`expo-file-system` under `Paths.document/comma-copy/`) and `convexDeviceServer`.
+ * (`expo-file-system` under `Paths.cache/comma-copy/`) and `convexDeviceServer`.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { flushTimings } from "@/lib/timings";
