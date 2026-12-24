@@ -11,6 +11,7 @@ import { serviceOf } from "@shared/imessage";
 import type { ConversationId, Message, SpecialContent } from "@shared/types";
 import type { MentionAnnotation } from "@shared/mentions";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
+import { useCachedThumbnail } from "@/hooks/use-cached-thumbnail";
 import { useTheme } from "@/hooks/use-theme";
 import { HOVER_DIM, Radii } from "@/constants/theme";
 import { AudioBubble, FileCard, VideoBubble, MediaUnavailable } from "./media";
@@ -112,16 +113,75 @@ function ImageSkeleton() {
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: theme.skeleton }]} />;
 }
 
-function Attachments({ message, conversationId, mine, paneWidth = 0 }: { message: Message; conversationId: ConversationId; mine: boolean; paneWidth?: number }) {
+function ImageAttachmentTile({
+  att,
+  mediaW,
+  messageDateCreated,
+  state,
+  onSetImage,
+  onOpen,
+}: {
+  readonly att: Message["attachments"][number];
+  readonly mediaW: number;
+  readonly messageDateCreated: number;
+  readonly state: { status: "loading" | "loaded" | "failed"; attempt: number; uri?: string } | undefined;
+  readonly onSetImage: (guid: string, status: "loading" | "loaded" | "failed", nextAttempt?: boolean, uri?: string) => void;
+  readonly onOpen: (guid: string) => void;
+}) {
   const theme = useTheme();
+  const resolved = useCachedThumbnail(att, mediaW, messageDateCreated);
+  const ratio =
+    att.width && att.height && att.width > 0 && att.height > 0
+      ? att.width / att.height
+      : 4 / 3;
+  const failed = state?.status === "failed" && (!state.uri || state.uri === resolved);
+  if (failed) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Photo unavailable. Retry"
+        onPress={() => onSetImage(att.guid, "loading", true)}
+        style={[styles.imageUnavailable, { backgroundColor: theme.backgroundElement }]}
+      >
+        <Ionicons name="image-outline" size={16} color={theme.textSecondary} />
+        <Text style={[styles.imageUnavailableText, { color: theme.textSecondary }]}>Photo unavailable</Text>
+        <Ionicons name="refresh" size={14} color={theme.accent} />
+      </Pressable>
+    );
+  }
+  const tile = { width: mediaW, aspectRatio: ratio, borderRadius: 14 };
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Open photo"
+      onPress={() => onOpen(att.guid)}
+      style={[tile, { overflow: "hidden" }]}
+    >
+      {(state?.status !== "loaded" || !resolved) && <ImageSkeleton />}
+      {resolved ? (
+        <Image
+          key={state?.attempt ?? 0}
+          source={{ uri: resolved }}
+          style={tile}
+          contentFit="cover"
+          transition={150}
+          onLoad={() => onSetImage(att.guid, "loaded", false, resolved)}
+          onError={() => onSetImage(att.guid, "failed", false, resolved)}
+        />
+      ) : null}
+    </Pressable>
+  );
+}
+
+function Attachments({ message, conversationId, mine, paneWidth = 0 }: { message: Message; conversationId: ConversationId; mine: boolean; paneWidth?: number }) {
   const { width: winW } = useLayoutMode();
   const openLightbox = useLightbox();
   // Absent means a first load. A retry bumps the attempt, which remounts the Image.
-  const [imageState, setImageState] = useState<Record<string, { status: "loading" | "loaded" | "failed"; attempt: number }>>({});
-  const setImage = (guid: string, status: "loading" | "loaded" | "failed", nextAttempt = false) =>
+  const [imageState, setImageState] = useState<Record<string, { status: "loading" | "loaded" | "failed"; attempt: number; uri?: string }>>({});
+  const setImage = (guid: string, status: "loading" | "loaded" | "failed", nextAttempt = false, uri?: string) =>
     setImageState((current) => {
       const attempt = (current[guid]?.attempt ?? 0) + (nextAttempt ? 1 : 0);
-      return { ...current, [guid]: { status, attempt } };
+      return { ...current, [guid]: { status, attempt, uri } };
     });
   // Cap thumbnails so desktop doesn't blow them up huge — pane-relative too.
   const base = paneWidth > 0 ? paneWidth : winW;
@@ -161,46 +221,16 @@ function Attachments({ message, conversationId, mine, paneWidth = 0 }: { message
           );
         }
         if (att.mimeType?.startsWith("image/")) {
-          const ratio =
-            att.width && att.height && att.width > 0 && att.height > 0
-              ? att.width / att.height
-              : 4 / 3;
-          const state = imageState[att.guid];
-          if (state?.status === "failed") {
-            return (
-              <Pressable
-                key={att.guid}
-                accessibilityRole="button"
-                accessibilityLabel="Photo unavailable. Retry"
-                onPress={() => setImage(att.guid, "loading", true)}
-                style={[styles.imageUnavailable, { backgroundColor: theme.backgroundElement }]}
-              >
-                <Ionicons name="image-outline" size={16} color={theme.textSecondary} />
-                <Text style={[styles.imageUnavailableText, { color: theme.textSecondary }]}>Photo unavailable</Text>
-                <Ionicons name="refresh" size={14} color={theme.accent} />
-              </Pressable>
-            );
-          }
-          const tile = { width: mediaW, aspectRatio: ratio, borderRadius: 14 };
           return (
-            <Pressable
+            <ImageAttachmentTile
               key={att.guid}
-              accessibilityRole="button"
-              accessibilityLabel="Open photo"
-              onPress={() => openViewer(att.guid)}
-              style={[tile, { overflow: "hidden" }]}
-            >
-              {state?.status !== "loaded" && <ImageSkeleton />}
-              <Image
-                key={state?.attempt ?? 0}
-                source={{ uri: thumbnail! }}
-                style={tile}
-                contentFit="cover"
-                transition={150}
-                onLoad={() => setImage(att.guid, "loaded")}
-                onError={() => setImage(att.guid, "failed")}
-              />
-            </Pressable>
+              att={att}
+              mediaW={mediaW}
+              messageDateCreated={message.dateCreated}
+              state={imageState[att.guid]}
+              onSetImage={setImage}
+              onOpen={openViewer}
+            />
           );
         }
         return (

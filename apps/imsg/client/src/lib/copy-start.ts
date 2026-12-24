@@ -231,4 +231,11 @@ export function resetCopyForTests(): void {
   for (const fn of bootListeners) fn();
 }
 
+/** Wipes the encrypted thumbnail cache alongside a device-copy wipe or revocation. */
+export function clearCopyThumbnails(): Promise<void> {
+  return import("@/device-copy/thumbnail-cache")
+    .then(({ clearThumbnailCache }) => clearThumbnailCache())
+    .catch(() => undefined);
+}
+
 export type { CopyLink, SideBySide };
