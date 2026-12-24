@@ -180,3 +180,18 @@ describe("a row that changes height after the list opened", () => {
     });
   });
 });
+
+describe("reading older messages", () => {
+  test("a photo that gets its height above the screen moves nothing on it", () => {
+    const items = messages(60);
+    mount(thread(items), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-1000);
+      stage.frames(4);
+      const before = stage.row("m32")!.top;
+      stage.render(thread(grow(items, "m24", 250)));
+      const seen = Array.from({ length: 6 }, () => { stage.frames(); return stage.row("m32")!.top; });
+      expect(seen).toEqual(seen.map(() => before));
+    });
+  });
+});

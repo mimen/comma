@@ -192,26 +192,17 @@ function MacMessageListInner<T>(
     const itemObs = typeof ResizeObserver === "function"
       ? new ResizeObserver((entries) => {
           let changed = false;
-          let deltaAbove = 0;
-          const curKeys = keysRef.current;
-          const curLayout = layoutRef.current;
-          const curTop = el.scrollTop;
           for (const entry of entries) {
             const key = (entry.target as HTMLElement).dataset.macRowKey;
             const nextH = entry.contentRect.height;
             if (!key || nextH <= 0) continue;
             const prevH = heightsRef.current.get(key);
-            const idx = curKeys.indexOf(key);
-            const oldH = prevH ?? (idx >= 0 ? curLayout.heights[idx]! : nextH);
-            if (prevH === undefined || Math.abs(prevH - nextH) >= 0.5) {
-              heightsRef.current.set(key, nextH);
-              changed = true;
-              if (!pinnedRef.current && idx >= 0 && padVRef.current + curLayout.offsets[idx]! + oldH <= curTop + 1) {
-                deltaAbove += nextH - oldH;
-              }
-            }
+            if (prevH !== undefined && Math.abs(prevH - nextH) < 0.5) continue;
+            // The rows move on the next draw, and `syncAnchorRef` moves the scroll with them. Moving it here as well
+            // counted a row above the screen twice, and what was being read jumped by its height.
+            heightsRef.current.set(key, nextH);
+            changed = true;
           }
-          if (deltaAbove !== 0) el.scrollTop = Math.max(0, el.scrollTop + deltaAbove);
           if (changed) measureFrame.schedule();
         })
       : null;
