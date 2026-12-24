@@ -1,10 +1,10 @@
 import { mostUrgent } from "@shared/agent-attention";
 import type { ConversationId } from "@shared/types";
 import { useConvex } from "convex/react";
-import { useEffect, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
-import { AppState, Platform } from "react-native";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 
 import { useLayoutMode } from "@/hooks/use-layout-mode";
+import { useWindowWatched } from "@/hooks/use-window-watched";
 import { agentApi, type AgentChatId, type AgentChatSummary } from "@/lib/agent-api";
 import type { PaneSelection } from "@/lib/agent-chats";
 import { onOpenAgentPane, takeRequestedAgentChat } from "@/lib/agent-pane";
@@ -41,30 +41,10 @@ export function usePaneSelection(
   return [chosen, setChosen];
 }
 
-function windowWatched(): boolean {
-  if (Platform.OS !== "web") return AppState.currentState === "active";
-  return document.visibilityState === "visible" && document.hasFocus();
-}
-
-function subscribeWatched(onChange: () => void): () => void {
-  if (Platform.OS !== "web") {
-    const subscription = AppState.addEventListener("change", onChange);
-    return () => subscription.remove();
-  }
-  window.addEventListener("focus", onChange);
-  window.addEventListener("blur", onChange);
-  document.addEventListener("visibilitychange", onChange);
-  return () => {
-    window.removeEventListener("focus", onChange);
-    window.removeEventListener("blur", onChange);
-    document.removeEventListener("visibilitychange", onChange);
-  };
-}
-
 /** Marks the shown chat seen whenever a turn has ended since the last look and the window has the user's eyes. */
 export function useMarkSeen(chat: AgentChatSummary | undefined): void {
   const convex = useConvex();
-  const watched = useSyncExternalStore(subscribeWatched, windowWatched);
+  const watched = useWindowWatched();
   const chatId = chat?._id;
   const unseen = chat !== undefined && (chat.lastTurnEndedAt ?? 0) > (chat.seenAt ?? 0);
   useEffect(() => {
