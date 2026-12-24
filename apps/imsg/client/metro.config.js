@@ -9,9 +9,12 @@ process.env.EXPO_UNSTABLE_TREE_SHAKING ??= "1";
 
 const config = getDefaultConfig(__dirname);
 
-// Let Metro bundle files from ../shared (outside the client project root). Its dev server also serves
-// any asset in these folders, so name only what the app needs.
-config.watchFolders = [path.resolve(__dirname, "../shared")];
+// Let Metro bundle files from ../shared (outside the client project root), and Convex's view code, which the iPhone's
+// device copy runs. Its dev server also serves any asset in these folders, so name only what the app needs.
+config.watchFolders = ["../shared", "../../../convex/comma", "../../../convex/identity", "../../../convex/schema"]
+  .map((folder) => path.resolve(__dirname, folder));
+// Packages that code asks for come from here: Metro doesn't look in the repo's own node_modules.
+config.resolver.nodeModulesPaths = [path.resolve(__dirname, "node_modules")];
 
 const webShims = {
   "react-native-reanimated": path.resolve(__dirname, "src/lib/reanimated.web.tsx"),
