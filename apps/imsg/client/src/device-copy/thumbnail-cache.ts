@@ -46,6 +46,7 @@ export interface RawThumbStore {
   put(id: string, value: Uint8Array): Promise<void>;
   remove(id: string): Promise<void>;
   clear(): Promise<void>;
+  ids(): Promise<string[]>;
 }
 
 export interface ThumbnailCacheDeps {
@@ -202,6 +203,7 @@ async function openDefaultThumbStore(): Promise<RawThumbStore> {
     put: (id, value) => runWrite((store) => { store.put(value, id); }),
     remove: (id) => runWrite((store) => { store.delete(id); }),
     clear: () => runWrite((store) => { store.clear(); }),
+    ids: async () => (await idbResult(db.transaction(THUMBNAIL_STORE_NAME, "readonly").objectStore(THUMBNAIL_STORE_NAME).getAllKeys())).map(String),
   };
 }
 
@@ -269,6 +271,9 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
             await store.clear().catch(() => undefined);
           }
         }
+        // Two windows each write the index they know, so one can drop the other's photos from it, and so can a quit between
+        // the two writes. What isn't listed would never age out or count against the limit.
+        await Promise.all((await store.ids()).filter((id) => id !== THUMBNAIL_INDEX_ID && !index.has(id)).map((id) => store.remove(id)));
         const disk: DiskBackend = { mode: "disk", store, cipher, index };
         await evictDisk(disk);
         return disk;
