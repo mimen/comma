@@ -1,6 +1,6 @@
 /** The copy's records in IndexedDB, and how they are sealed. */
 import type { DeviceCipher, DeviceStorage, StoredWrite } from "./port";
-import { SAVED_LIST } from "./saved-list";
+import { SAVED_LIST, SAVED_TODAY } from "./saved-list";
 
 const DATABASE = "comma-copy";
 const STORES = ["meta", "rows", "messages", "html"] as const;
@@ -57,8 +57,8 @@ export function webStorage(db: IDBDatabase): DeviceStorage {
     clear: () => new Promise<void>((resolve, reject) => {
       const transaction = db.transaction([...STORES, SECRETS], "readwrite");
       for (const store of STORES) transaction.objectStore(store).clear();
-      // In the same transaction: with the copy gone, nothing would ever ask for this to go.
-      transaction.objectStore(SECRETS).delete(SAVED_LIST);
+      // In the same transaction: with the copy gone, nothing would ever ask for these to go.
+      for (const name of [SAVED_LIST, SAVED_TODAY]) transaction.objectStore(SECRETS).delete(name);
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error ?? new Error("Clearing was refused"));
     }),

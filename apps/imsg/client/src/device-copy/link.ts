@@ -3,6 +3,7 @@ import type { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 
 import { clearPlaintextSnapshots, forgetChatSnapshot, keepChatSnapshot } from "@/lib/chat-snapshot";
+import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
@@ -73,7 +74,10 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         watches.delete(message.id);
         return;
       case "status":
-        if (message.status.filled && !status.filled) keepChatSnapshot();
+        if (message.status.filled && !status.filled) {
+          keepChatSnapshot();
+          keepTodaySnapshot();
+        }
         status = message.status;
         for (const listener of listeners) listener();
         return;
@@ -98,6 +102,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       case "erased":
         void forgetChatSnapshot();
+        void forgetTodaySnapshot();
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);
