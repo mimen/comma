@@ -105,10 +105,6 @@ function MacConversationListInner<T>(
   const endReachedLenRef = useRef(-1);
   const lastContentHRef = useRef(-1);
   const contentHeight = headerOffset + layout.totalHeight + padBottom;
-  if (onContentSizeChange && Math.abs(lastContentHRef.current - contentHeight) >= 1) {
-    lastContentHRef.current = contentHeight;
-    onContentSizeChange(scrollElRef.current?.clientWidth ?? 0, contentHeight);
-  }
 
   const checkEnd = (): void => {
     const el = scrollElRef.current;
@@ -125,9 +121,15 @@ function MacConversationListInner<T>(
   checkEndRef.current = checkEnd;
   // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
   const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
-  // A new function for each layout, so React calls it again and the check follows every one.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const contentRef = useCallback((el: HTMLDivElement | null) => { if (el) endFrame.schedule(); }, [data, layout.totalHeight]);
+  // A new function for each layout, so React calls it again and what follows a draw runs after every one.
+  const contentRef = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    endFrame.schedule();
+    if (!onContentSizeChange || Math.abs(lastContentHRef.current - contentHeight) < 1) return;
+    lastContentHRef.current = contentHeight;
+    onContentSizeChange(scrollElRef.current?.clientWidth ?? 0, contentHeight);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, contentHeight]);
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -281,7 +283,7 @@ function MacConversationListInner<T>(
     >
       {ListHeaderComponent ? <div data-mac-row-key="__header__" ref={measureNodeRef}>{ListHeaderComponent}</div> : null}
       {data.length === 0 ? (
-        ListEmptyComponent ?? null
+        <div ref={contentRef} style={{ display: "contents" }}>{ListEmptyComponent ?? null}</div>
       ) : (
         <div ref={contentRef} style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>{visibleNodes}</div>
       )}
