@@ -1,6 +1,6 @@
 // Forbids screens and hooks from directly reading the legacy Convex message/conversation queries
-// outside the explicit bridge hooks and core adapter/API allowlist (GOAL.md rung 5).
-const FORBIDDEN_API_PROPS = new Set(["listConversations", "listMessages", "getConversation"]);
+// outside the explicit bridge hooks and core adapter/API allowlist (GOAL.md rungs 5 and 7).
+const FORBIDDEN_API_PROPS = new Set(["listConversations", "listEmailThreads", "listMessages", "getConversation"]);
 
 const ALLOWED_SUFFIXES = [
   // Bridge hooks that read the device copy and compare side-by-side against Convex:
@@ -8,6 +8,8 @@ const ALLOWED_SUFFIXES = [
   "/client/src/hooks/use-chat-directory.ts",
   "/client/src/hooks/use-messages.ts",
   "/client/src/hooks/use-message-window.ts",
+  "/client/src/hooks/use-email-thread.ts",
+  "/client/src/hooks/use-today.ts",
   // Core API definitions, adapters, and optimistic state updaters:
   "/client/src/lib/convex-adapters.ts",
   "/client/src/lib/convex-api.ts",
@@ -17,8 +19,6 @@ const ALLOWED_SUFFIXES = [
   "/client/src/lib/held-reads.ts",
   "/client/src/lib/identity-optimistic.ts",
   "/client/src/lib/mail-send-optimistic.ts",
-  // Rung 7 will migrate Mail to the device copy:
-  "/client/src/components/mail-workspace.tsx",
 ];
 
 function isAllowedFile(rawFilename) {

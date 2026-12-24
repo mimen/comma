@@ -19,6 +19,7 @@ import {
   type ContactRow,
   type DuplicatePair,
 } from "@/lib/contact-order";
+import { directoryContactRows } from "@/lib/directory-contacts-list";
 import { headerFace } from "@/lib/header-font";
 import { type AirtableHumanRow, type ContactListRow, primaryHandle } from "@/lib/identity";
 import { useNameOrder } from "@/lib/settings";
@@ -70,7 +71,7 @@ export function ContactsListPane({ wide, selectedId, hasSelection = false, onSel
   const topBarH = wide ? 0 : SIDEBAR_TITLE_HEIGHT;
   const needle = query.trim().toLowerCase();
 
-  const { results: airtableResults, people, add: addAirtableContact, addingId, search: searchAirtable, cancel: cancelAirtable } = useAirtableSearch(
+  const { results: airtableResults, people: livePeople, add: addAirtableContact, addingId, search: searchAirtable, cancel: cancelAirtable } = useAirtableSearch(
     (personId, human) =>
       onSelectPerson({
         _id: personId,
@@ -79,6 +80,13 @@ export function ContactsListPane({ wide, selectedId, hasSelection = false, onSel
         normalized_emails: human.email ? [human.email] : [],
       }),
   );
+
+  // Offline or while listPeople is loading, populate from the device-copy chat directory so Contacts never stalls.
+  const directoryPeople = useMemo(
+    () => (livePeople === undefined && chats !== null ? directoryContactRows(chats) : undefined),
+    [livePeople, chats],
+  );
+  const people = livePeople ?? directoryPeople;
 
   const handleQueryChange = useCallback((next: string) => {
     setQuery(next);

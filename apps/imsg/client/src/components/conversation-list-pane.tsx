@@ -506,7 +506,7 @@ export function ConversationListPane({
     </View>
   );
 
-  const listEmpty = loading ? (
+  const listEmpty = loading || (onToday && !search.active && today.view === undefined) ? (
     <SkeletonList />
   ) : emptyLens ? (
     <EmptyLens
