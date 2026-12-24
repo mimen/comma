@@ -48,7 +48,10 @@ import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { pressAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openAgentPane } from "@/lib/agent-pane";
+import { searchConversationIdsFromCopy } from "@/device-copy/search-client";
 import { api } from "@/lib/api";
+import { isCopyReady } from "@/lib/copy-start";
+import { startWait } from "@/lib/timings";
 import { markChatUnread, readChat, undoLastAction } from "@/lib/chat-actions";
 import { hasEveryWord, normalizeSearchQuery } from "@/lib/conversation-search";
 import { conversationToChat } from "@/lib/convex-adapters";
@@ -150,17 +153,42 @@ export function MailWorkspace({ wide, active = false }: {
     if (nextNeedle === lastNeedleRef.current) return;
     lastNeedleRef.current = nextNeedle;
     cancelDeepSearch();
-    if (nextNeedle.length < 2) return;
     const seq = searchSeqRef.current;
-    searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null;
+    const copyReady = isCopyReady();
+    if (nextNeedle.length < (copyReady ? 1 : 2)) return;
+    const landed = startWait("search");
+    const runServer = () => {
+      if (nextNeedle.length < 2) {
+        if (seq === searchSeqRef.current) {
+          setDeep({ query: nextNeedle, ids: new Set() });
+          landed();
+        }
+        return;
+      }
       api.search(nextNeedle, { platform: "gmail" })
         .then((hits) => {
           if (seq === searchSeqRef.current) {
             setDeep({ query: nextNeedle, ids: new Set(hits.filter((hit) => hasEveryWord(hit.text, nextNeedle)).map((hit) => hit.conversationId)) });
+            landed();
           }
         })
         .catch(() => undefined);
+    };
+    if (copyReady) {
+      void searchConversationIdsFromCopy(nextNeedle, { platform: "gmail" }).then((ids) => {
+        if (seq !== searchSeqRef.current) return;
+        if (ids === null) {
+          runServer();
+          return;
+        }
+        setDeep({ query: nextNeedle, ids: new Set(ids) });
+        landed();
+      });
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      runServer();
     }, 250);
   }, [cancelDeepSearch]);
   const deepIds = deep?.query === needle ? deep.ids : null;

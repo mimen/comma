@@ -5,20 +5,23 @@ import type { Contact, ConversationId, Platform } from "@shared/types";
 import { useConvexAuth, useQuery } from "convex/react";
 import { anyApi } from "convex/server";
 import { router } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ListRow } from "./list-row";
 
+import { localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useTheme } from "@/hooks/use-theme";
 import { api, type SearchHit } from "@/lib/api";
+import { useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
 
 const accountsApi = anyApi.comma.accounts as unknown as typeof convexApi.comma.accounts;
+const PAGE_SIZE = 50;
 
 type SearchRow =
   | { kind: "header"; key: string; label: string }
@@ -46,10 +49,17 @@ export function SearchContent({
     setPrevInitialQuery(initialQuery);
     if (initialQuery !== undefined) setQuery(initialQuery);
   }
-  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [remoteContacts, setRemoteContacts] = useState<Contact[]>([]);
   const [messages, setMessages] = useState<SearchHit[]>([]);
+  const [total, setTotal] = useState(0);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [searching, setSearching] = useState(false);
+  const lastContactsQueryRef = useRef("");
   const directory = useChatDirectory();
+  const copyStatus = useCopyStatus();
+  const fallenBack = useSideBySideFallenBack();
+  const copyReady = copyStatus.filled && !fallenBack;
+  const minLength = copyReady ? 1 : 2;
   const { isAuthenticated } = useConvexAuth();
   // Mail is not in the Messages directory, so a connected mailbox offers Gmail by its account.
   const mailbox = useQuery(accountsApi.listAccounts, isAuthenticated && !scopeConversation ? {} : "skip")
@@ -59,34 +69,77 @@ export function SearchContent({
     : [...new Set([...(directory ?? []).map((chat) => chat.route.platform), ...(mailbox ? ["gmail" as const] : [])])];
   const [platform, setPlatform] = useState<Platform | null>(null);
 
+  const trimmed = query.trim();
+  const searchKey = `${trimmed}|${scopeConversation ?? ""}|${platform ?? ""}`;
+  const [prevSearchKey, setPrevSearchKey] = useState(searchKey);
+  if (searchKey !== prevSearchKey) {
+    setPrevSearchKey(searchKey);
+    setPageSize(PAGE_SIZE);
+  }
+
+  const localContacts = useMemo(
+    () => (!scopeConversation && !platform && trimmed.length >= minLength ? localDirectoryContacts(directory, trimmed, 6) : []),
+    [directory, scopeConversation, platform, trimmed, minLength],
+  );
+  const contacts = useMemo(() => mergeContacts(localContacts, remoteContacts, 6), [localContacts, remoteContacts]);
+
   useEffect(() => {
-    if (query.trim().length < 2) {
-      setContacts([]);
+    if (trimmed.length < minLength) {
+      lastContactsQueryRef.current = "";
+      setRemoteContacts([]);
       setMessages([]);
+      setTotal(0);
+      setSearching(false);
       return;
     }
     // A search still in flight when the query changes lands nothing: an older query never overwrites a newer one.
     let current = true;
     const landed = startWait("search");
-    const handle = setTimeout(() => {
+    const run = () => {
       setSearching(true);
-      Promise.all([
-        api.search(query.trim(), scopeConversation ? { conversationId: scopeConversation } : platform ? { platform } : {}).catch(() => []),
-        scopeConversation || platform ? Promise.resolve([]) : api.contacts(query.trim()).catch(() => []),
-      ])
-        .then(([messageResults, contactResults]) => {
+      // Message search runs independently of api.contacts so device-copy hits paint immediately even offline.
+      const opts = {
+        count: pageSize,
+        ...(scopeConversation ? { conversationId: scopeConversation } : platform ? { platform } : {}),
+      };
+      void searchMessagesFromCopy(trimmed, opts, api.search)
+        .then((result) => {
           if (!current) return;
-          setMessages(messageResults);
-          setContacts(contactResults.slice(0, 6));
+          setMessages(result.hits);
+          setTotal(result.total);
+          setSearching(false);
           landed();
         })
-        .finally(() => current && setSearching(false));
-    }, 350);
+        .catch(() => {
+          if (current) setSearching(false);
+        });
+      if (scopeConversation || platform) {
+        lastContactsQueryRef.current = "";
+        setRemoteContacts([]);
+      } else if (lastContactsQueryRef.current !== trimmed) {
+        lastContactsQueryRef.current = trimmed;
+        setRemoteContacts([]);
+        if (trimmed.length >= 2) {
+          void api.contacts(trimmed)
+            .then((contactResults) => {
+              if (current) setRemoteContacts(contactResults.slice(0, 6));
+            })
+            .catch(() => undefined);
+        }
+      }
+    };
+    if (copyReady) {
+      run();
+      return () => {
+        current = false;
+      };
+    }
+    const handle = setTimeout(run, 350);
     return () => {
       current = false;
       clearTimeout(handle);
     };
-  }, [query, scopeConversation, platform]);
+  }, [trimmed, minLength, scopeConversation, platform, pageSize, copyReady]);
 
   const open = (conversationId: ConversationId, name: string) => {
     onClose();
@@ -114,6 +167,11 @@ export function SearchContent({
     if (!selectChat({ conversationId: message.conversationId, jumpTarget })) router.push(conversationRoute(message.conversationId, jumpTarget));
   };
 
+  const hasMore = messages.length > 0 && messages.length < total;
+  const loadMore = () => {
+    if (hasMore && !searching) setPageSize((n) => Math.min(total, n + PAGE_SIZE));
+  };
+
   const rows: SearchRow[] = [
     ...(contacts.length > 0
       ? [
@@ -126,7 +184,11 @@ export function SearchContent({
       : []),
     ...(messages.length > 0
       ? [
-          { kind: "header", key: "h-messages", label: "Messages" } as const,
+          {
+            kind: "header",
+            key: "h-messages",
+            label: total > messages.length ? `Messages (${messages.length} of ${total})` : "Messages",
+          } as const,
           ...messages.map((message) => ({ kind: "message", key: message.guid, message }) as const),
         ]
       : []),
@@ -166,8 +228,27 @@ export function SearchContent({
         data={rows}
         keyExtractor={(row) => row.key}
         keyboardShouldPersistTaps="handled"
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={
+          hasMore ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={loadMore}
+              style={({ hovered, pressed }) => [
+                styles.loadMore,
+                hovered && !pressed && { backgroundColor: theme.rowHover },
+                pressed && { backgroundColor: theme.rowSelected },
+              ]}
+            >
+              <Text style={[styles.loadMoreLabel, { color: theme.accent }]}>
+                Show more ({messages.length} of {total})
+              </Text>
+            </Pressable>
+          ) : null
+        }
         ListEmptyComponent={
-          query.trim().length >= 2 ? (
+          trimmed.length >= minLength ? (
             searching ? (
               <Text style={[styles.emptyDetail, styles.emptyBlock, { color: theme.textSecondary }]}>Searching…</Text>
             ) : (
@@ -275,5 +356,14 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 17.5,
     textAlign: "center",
+  },
+  loadMore: {
+    alignItems: "center",
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+  },
+  loadMoreLabel: {
+    fontSize: 13.5,
+    fontWeight: "600",
   },
 });
