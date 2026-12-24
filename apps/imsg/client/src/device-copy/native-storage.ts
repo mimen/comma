@@ -15,7 +15,7 @@ import type { DeviceCipher, DeviceStorage, StoredWrite } from "./port";
 export const NATIVE_COPY_DIR = "comma-copy";
 
 const MAGIC = [0x43, 0x4d, 0x43, 0x31] as const; // "CMC1"
-const HEADER_BYTES = 16;
+const HEADER_BYTES = 12;
 const STORES_DIR = "stores";
 const STAGE_DIR = "stage";
 const TX_LOG_TMP = "tx-log.tmp";
@@ -26,94 +26,43 @@ const TMP_SUFFIX = ".tmp";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-/** Standard IEEE 802.3 CRC-32 lookup table. */
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(bytes: Uint8Array, start = 0, end = bytes.length): number {
-  let crc = 0xffffffff;
-  for (let i = start; i < end; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function fnv1a32(bytes: Uint8Array, start = 0, end = bytes.length): number {
-  let hash = 0x811c9dc5;
-  for (let i = start; i < end; i++) {
-    hash ^= bytes[i]!;
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
+/**
+ * A check over a record, four bytes at a time: the phone's engine runs this uncompiled, and one byte at a time a long
+ * conversation spent longer here than on everything else. Every step can be undone, so a change to any one word always shows.
+ */
+function checkOf(payload: Uint8Array): number {
+  const bytes = payload.byteOffset % 4 === 0 ? payload : payload.slice();
+  const count = bytes.length >>> 2;
+  const words = new Uint32Array(bytes.buffer, bytes.byteOffset, count);
+  let check = bytes.length;
+  for (let i = 0; i < count; i++) check = Math.imul((check << 13 | check >>> 19) + words[i]! | 0, 0x9e3779b1);
+  for (let i = count * 4; i < bytes.length; i++) check = Math.imul((check << 13 | check >>> 19) + bytes[i]! | 0, 0x9e3779b1);
+  return check >>> 0;
 }
 
 /**
  * Native cipher relying on iOS Data Protection at rest while framing every stored record with a
- * versioned header + dual 32-bit checksums (CRC-32 + FNV-1a) so truncated or corrupted files fail closed.
+ * versioned header, its length and a check, so truncated or corrupted files fail closed.
  */
 export function nativeCipher(): DeviceCipher {
   return {
     async seal(bytes: Uint8Array): Promise<Uint8Array> {
       const out = new Uint8Array(HEADER_BYTES + bytes.length);
-      out[0] = MAGIC[0];
-      out[1] = MAGIC[1];
-      out[2] = MAGIC[2];
-      out[3] = MAGIC[3];
-      const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-      view.setUint32(4, bytes.length, false);
+      out.set(MAGIC);
       out.set(bytes, HEADER_BYTES);
-      // Integrity over [magic + length] + payload bytes.
-      const crcHead = crc32(out, 0, 8);
-      let crc = (crcHead ^ 0xffffffff) >>> 0;
-      for (let i = HEADER_BYTES; i < out.length; i++) {
-        crc = CRC32_TABLE[(crc ^ out[i]!) & 0xff]! ^ (crc >>> 8);
-      }
-      crc = (crc ^ 0xffffffff) >>> 0;
-      const fnvHead = fnv1a32(out, 0, 8);
-      let fnv = fnvHead;
-      for (let i = HEADER_BYTES; i < out.length; i++) {
-        fnv ^= out[i]!;
-        fnv = Math.imul(fnv, 0x01000193);
-      }
-      view.setUint32(8, crc >>> 0, false);
-      view.setUint32(12, fnv >>> 0, false);
+      const view = new DataView(out.buffer);
+      view.setUint32(4, bytes.length, false);
+      view.setUint32(8, checkOf(bytes), false);
       return out;
     },
     async open(bytes: Uint8Array): Promise<Uint8Array> {
       if (bytes.length < HEADER_BYTES) throw new Error("Corrupted native record: truncated header");
-      if (bytes[0] !== MAGIC[0] || bytes[1] !== MAGIC[1] || bytes[2] !== MAGIC[2] || bytes[3] !== MAGIC[3]) {
-        throw new Error("Corrupted native record: invalid magic");
-      }
+      if (MAGIC.some((byte, i) => bytes[i] !== byte)) throw new Error("Corrupted native record: invalid magic");
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const payloadLen = view.getUint32(4, false);
-      if (bytes.length !== HEADER_BYTES + payloadLen) {
-        throw new Error("Corrupted native record: length mismatch");
-      }
-      const expectedCrc = view.getUint32(8, false);
-      const expectedFnv = view.getUint32(12, false);
-      const crcHead = crc32(bytes, 0, 8);
-      let crc = (crcHead ^ 0xffffffff) >>> 0;
-      for (let i = HEADER_BYTES; i < bytes.length; i++) {
-        crc = CRC32_TABLE[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8);
-      }
-      crc = (crc ^ 0xffffffff) >>> 0;
-      const fnvHead = fnv1a32(bytes, 0, 8);
-      let fnv = fnvHead;
-      for (let i = HEADER_BYTES; i < bytes.length; i++) {
-        fnv ^= bytes[i]!;
-        fnv = Math.imul(fnv, 0x01000193);
-      }
-      if ((crc >>> 0) !== expectedCrc || (fnv >>> 0) !== expectedFnv) {
-        throw new Error("Corrupted native record: checksum mismatch");
-      }
-      return bytes.slice(HEADER_BYTES);
+      if (bytes.length !== HEADER_BYTES + view.getUint32(4, false)) throw new Error("Corrupted native record: length mismatch");
+      const payload = bytes.slice(HEADER_BYTES);
+      if (view.getUint32(8, false) !== checkOf(payload)) throw new Error("Corrupted native record: checksum mismatch");
+      return payload;
     },
   };
 }
@@ -213,7 +162,7 @@ interface TxOp {
   key: string;
   /** Staged filename inside `stage/<txId>/`, or null for a delete. */
   staged: string | null;
-  /** The staged file's first bytes, which hold its length and checksums. Empty for a delete. */
+  /** The staged file's first bytes, which hold its length and check. Empty for a delete. */
   head: number[];
 }
 
