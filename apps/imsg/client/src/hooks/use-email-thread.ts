@@ -1,5 +1,5 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ConversationId } from "@shared/types";
 import type { Question } from "@/device-copy/port";
 import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
@@ -95,7 +95,12 @@ export function useEmailThread(
     ready: copyStatus.caughtUp,
   }));
 
-  const conversation = listedConversation ?? (usingCopyConv ? copyConv : liveConv);
+  const known = listedConversation ?? (usingCopyConv ? copyConv : liveConv);
+  // Archiving takes the thread off the list that handed its row over, and the row itself is a new question. Until that is
+  // answered the last row stays, or the Archive button would go and a loaded image be blocked again.
+  const [held, setHeld] = useState(known);
+  if (known !== undefined && known !== held) setHeld(known);
+  const conversation = known === undefined && held?._id === conversationId ? applyCopyOverlayToRow(held, overlays) : known;
   rememberCopyEmailRow(listedConversation ?? copyConv ?? liveConv);
 
   const loadMore = useCallback((numItems = EMAIL_PAGE_SIZE) => {
