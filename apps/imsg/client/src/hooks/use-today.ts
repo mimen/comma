@@ -39,6 +39,7 @@ interface TodayContextValue {
 
 const TodayContext = createContext<TodayContextValue | null>(null);
 const EMAIL_THREADS_QUESTION: Question = { ask: "emailThreads" };
+const MAIL_PAGE = 50;
 const NO_THREADS: readonly ConvexConversation[] = [];
 const NO_MAIL: readonly ChatSummary[] = [];
 const NOOP_LOAD = () => undefined;
@@ -134,8 +135,9 @@ function useTodayMail(): {
   const { results, status, loadMore } = usePaginatedQuery(
     commaApi.listEmailThreads,
     isAuthenticated ? {} : "skip",
-    { initialNumItems: 50 },
+    { initialNumItems: MAIL_PAGE },
   );
+  const [counted, setCounted] = useState(MAIL_PAGE);
 
   const usingCopy = useMemo(() => {
     if (!copyRows) return false;
@@ -160,14 +162,24 @@ function useTodayMail(): {
     () => (usingCopy && copyRows ? copyRows : correcting && copyRows ? withOlder(results, copyRows) : results),
     [usingCopy, correcting, copyRows, results],
   );
-  const emailThreadsStatus: EmailThreadsStatus = usingCopy || correcting ? "Exhausted" : status;
+  const showsCopy = usingCopy || correcting;
+  const emailThreadsStatus: EmailThreadsStatus = showsCopy ? "Exhausted" : status;
   // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
   // same stays the same object: the list pane and the composer hang off this, and drew again for each one.
   const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));
   const mail = useSameList(useMemo(() => emailThreads.filter((row) => inLens(row, "people")).map(summaryOf), [emailThreads, summaryOf]));
-  const senders = useSameList(useMemo(() => [...regularSenders(emailThreads)].sort(), [emailThreads]));
+  // Images load without asking for a sender with three threads among those Mail had loaded. The copy holds the whole
+  // inbox at once, and counting all of it would let more senders see that an email was opened.
+  const senders = useSameList(useMemo(() => [...regularSenders(emailThreads.slice(0, counted))].sort(), [emailThreads, counted]));
   const regular = useMemo(() => new Set(senders), [senders]);
-  return { mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads: loadMore };
+  const shownCount = emailThreads.length;
+  const loadMoreEmailThreads = useCallback((numItems: number) => {
+    if (showsCopy) return setCounted((held) => (held < shownCount ? held + numItems : held));
+    if (status !== "CanLoadMore") return;
+    setCounted((held) => held + numItems);
+    loadMore(numItems);
+  }, [showsCopy, shownCount, status, loadMore]);
+  return { mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads };
 }
 
 const OUTSIDE: TodayContextValue = {
