@@ -360,6 +360,29 @@ describe("native in-process device copy boot, offline reopen, and search", () =>
     offline.dispose();
   });
 
+  test("the app gets turns while a big copy is read at launch", async () => {
+    const fs = makeMemoryFs();
+    const srv = makeFakeConvexServer(true);
+    for (let c = 0; c < 60; c++) for (let m = 0; m < 200; m++) {
+      const row = makeMessageRow({ id: `m${c}-${m}`, conversationId: `c${c}`, text: "made up words ".repeat(20), dateCreated: m });
+      srv.tables.get("comma_messages")!.set(row._id, row);
+    }
+    const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+    await first.copy.idle();
+    first.dispose();
+    srv.setConnected(false);
+
+    let turns = 0;
+    const timer = setInterval(() => { turns++; }, 1);
+    const again = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+    // Search needs every message, so it answers once all of them have been read.
+    const found = await again.copy.ask({ ask: "search", query: "words", count: 1 });
+    clearInterval(timer);
+    expect((found.value as { total: number }).total).toBe(12_000);
+    expect(turns).toBeGreaterThan(2);
+    again.dispose();
+  });
+
   test("matches ground truth across 50 randomized sync histories with disconnects and restarts on nativeStorage", async () => {
     const WORDS = ["alpha", "bravo", "café", "delta", "lemon", "mango", "pixel", "zebra"];
 

@@ -39,6 +39,23 @@ function defaultAfter(ms: number, run: () => void): () => void {
   return () => clearTimeout(id);
 }
 
+/** How long reading or writing the copy may hold the app before touches and drawing get a turn. */
+const HOLD_MS = 12;
+
+/** On the Mac the copy has a thread of its own. Here it shares the app's, and reading all of it at launch takes seconds. */
+function givingTurns(cipher: DeviceCipher): DeviceCipher {
+  let since = Date.now();
+  const turn = async () => {
+    if (Date.now() - since < HOLD_MS) return;
+    await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+    since = Date.now();
+  };
+  return {
+    seal: async (bytes) => { await turn(); return await cipher.seal(bytes); },
+    open: async (bytes) => { await turn(); return await cipher.open(bytes); },
+  };
+}
+
 /** Starts `createDeviceCopy` in-process and resolves as soon as stored answers are ready (even offline). */
 export async function startNativeCopy(
   client: ConvexLikeClient,
@@ -46,7 +63,7 @@ export async function startNativeCopy(
 ): Promise<StartedNativeCopy> {
   const server = convexDeviceServer(client, { fillPauseMs: deps.fillPauseMs });
   const storage = deps.storage ?? nativeStorage(deps.fs);
-  const cipher = deps.cipher ?? nativeCipher();
+  const cipher = deps.cipher ?? givingTurns(nativeCipher());
   const copy = createDeviceCopy({
     server,
     storage,
