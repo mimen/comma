@@ -8,7 +8,9 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
+import { searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
+import { isCopyReady } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
 import {
   agentChatsSection,
@@ -169,23 +171,40 @@ function PaletteRoot({
     const seq = ++searchSeqRef.current;
     setMessages([]);
     setContacts([]);
-    if (nextSearch.length < 2) {
+    const copyReady = isCopyReady();
+    if (nextSearch.length < (copyReady ? 1 : 2)) {
       setSearching(false);
       return;
     }
     setSearching(true);
     const landed = startWait("search");
-    searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null;
-      Promise.all([api.search(nextSearch).catch(() => []), api.contacts(nextSearch).catch(() => [])]).then(
-        ([messageHits, contactHits]) => {
+    const run = () => {
+      // Message search runs independently of api.contacts so copy hits paint immediately even offline.
+      void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search)
+        .then((result) => {
           if (seq !== searchSeqRef.current) return;
-          setMessages(messageHits);
-          setContacts(contactHits);
+          setMessages(result.hits);
           setSearching(false);
           landed();
-        },
-      );
+        })
+        .catch(() => {
+          if (seq === searchSeqRef.current) setSearching(false);
+        });
+      if (nextSearch.length >= 2) {
+        void api.contacts(nextSearch)
+          .then((contactHits) => {
+            if (seq === searchSeqRef.current) setContacts(contactHits);
+          })
+          .catch(() => undefined);
+      }
+    };
+    if (copyReady) {
+      run();
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      run();
     }, 250);
   };
 
@@ -328,7 +347,7 @@ function PaletteRoot({
         contentContainerStyle={styles.listContent}
         {...({ id: "command-palette-results", role: "listbox", "aria-label": "Results" } as object)}
       >
-        {sections.length === 0 && searchText.length >= 2 && (
+        {sections.length === 0 && searchText.length >= (isCopyReady() ? 1 : 2) && (
           <Text style={[paletteStyles.empty, { color: theme.textSecondary }]}>
             {searching ? "Searching…" : `No results for “${searchText}”`}
           </Text>

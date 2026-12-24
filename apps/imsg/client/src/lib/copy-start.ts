@@ -35,6 +35,7 @@ export function startCopyNow(): void {
 }
 
 export const getCopyLink = (): CopyLink | null => runtime?.getLink() ?? null;
+export const isCopyReady = (): boolean => runtime !== null && runtime.getStatus().filled && !runtime.isFallenBack();
 
 function subscribeState(listener: () => void): () => void {
   startCopyNow();
