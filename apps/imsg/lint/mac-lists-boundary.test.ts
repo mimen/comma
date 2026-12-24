@@ -49,6 +49,22 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
     }
   });
 
+  test("only the conversation list and the message list may use Mac list code", () => {
+    const from = (filename: string, source: string) => {
+      const reported: unknown[] = [];
+      const visitor = plugin.rules["only-two-lists"].create({ filename, report: (entry: unknown) => reported.push(entry) });
+      visitor.ImportDeclaration?.({ source: { value: source } });
+      return reported.length;
+    };
+    const list = "./mac-lists/mac-conversation-list";
+    expect(["search-content", "composer", "mail-workspace"].map((name) => from(`client/src/components/${name}.tsx`, list))).toEqual([1, 1, 1]);
+    expect(from("client/src/lib/anything.ts", "@/components/mac-lists/virtual-window")).toBe(1);
+    expect(["conversation-list-pane", "thread-view"].map((name) => from(`client/src/components/${name}.tsx`, list))).toEqual([0, 0]);
+    expect(from("client/src/components/search-content.tsx", "react-native")).toBe(0);
+    const result = spawnSync("bunx", ["oxlint", "client/src"], { cwd: IMSG_DIR, encoding: "utf8" });
+    expect(result.stdout).not.toContain("only-two-lists");
+  });
+
   test("plugin visitor reports forbidden symbols and ignores clean drawing helpers", () => {
     const reported: Array<{ messageId: string; data?: Record<string, string> }> = [];
     const visitor = plugin.rules["no-business-logic"].create({

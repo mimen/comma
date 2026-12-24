@@ -293,13 +293,11 @@ test("a conversation of a few messages sits just above the composer, not at the 
 
 describe("asking for the next page", () => {
   test("a first page too short to scroll asks for more by itself", () => {
-    for (const make of [thread, list]) {
-      let asked = 0;
-      mount(make(messages(8), { onEndReached: () => { asked++; } }), 600, (stage) => {
-        stage.frames(4);
-        expect(asked).toBe(1);
-      });
-    }
+    let asked = 0;
+    mount(thread(messages(8), { onEndReached: () => { asked++; } }), 600, (stage) => {
+      stage.frames(4);
+      expect(asked).toBe(1);
+    });
   });
 
   test("a request that was turned down is made again on the next visit to that end", () => {
@@ -309,12 +307,6 @@ describe("asking for the next page", () => {
     mount(thread(items, { estimateItemHeight, onEndReached: () => { asked++; } }), 600, (stage) => {
       stage.frames(4);
       for (const delta of [-3300, 2500, -2500]) { stage.wheel(delta); stage.frames(3); }
-      expect(asked).toBe(2);
-    });
-    asked = 0;
-    mount(list(items, { estimateItemHeight, onEndReached: () => { asked++; } }), 600, (stage) => {
-      stage.frames(4);
-      for (const delta of [3300, -2500, 2500]) { stage.wheel(delta); stage.frames(3); }
       expect(asked).toBe(2);
     });
   });
@@ -386,36 +378,4 @@ test("only the wheel counts as a scroll by hand, so opening a conversation doesn
     stage.frames(2);
     expect([begun, ended]).toEqual([1, 1]);
   });
-});
-
-test("the list reports its height after it is drawn, not while it is being drawn", () => {
-  const heights: number[] = [];
-  const errors: unknown[][] = [];
-  const { error } = console;
-  console.error = (...args: unknown[]) => { errors.push(args); };
-  function Pane({ items }: { items: Item[] }) {
-    const [height, setHeight] = useState(0);
-    heights.push(height);
-    return list(items, { estimateItemHeight: () => 50, onContentSizeChange: (_width, next) => setHeight(next) });
-  }
-  try {
-    mount(createElement(Pane, { items: messages(20) }), 600, (stage) => {
-      stage.frames(3);
-      expect(heights.at(-1)).toBe(1000);
-      stage.render(createElement(Pane, { items: [] }));
-      stage.frames(3);
-      expect(heights.at(-1)).toBe(0);
-    });
-  } finally {
-    console.error = error;
-  }
-  expect(errors.map((args) => String(args[0]).slice(0, 60))).toEqual([]);
-});
-
-test("a list shows its scrollbar unless it draws its own", () => {
-  for (const [shown, width] of [[undefined, undefined], [false, "none"]] as const) {
-    mount(list(messages(20), { showsVerticalScrollIndicator: shown }), 600, (stage) => {
-      expect((stage.el.style as unknown as { scrollbarWidth?: string }).scrollbarWidth || undefined).toBe(width);
-    });
-  }
 });

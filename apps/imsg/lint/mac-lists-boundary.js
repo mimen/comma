@@ -84,7 +84,29 @@ const noBusinessLogic = {
   },
 };
 
+/** The two lists, and the only files that may draw with Mac-only code. Every other screen uses the shared list. */
+const TWO_LISTS = /(^|\/)components\/(conversation-list-pane|thread-view)\.tsx$/;
+const MAC_LISTS = /(^|\/)mac-lists\//;
+
+const onlyTwoLists = {
+  meta: {
+    type: "problem",
+    messages: {
+      onlyTwoLists: "Only the conversation list and the message list may use `{{source}}`. Use react-native's FlatList here, so this screen has one list for the Mac and the iPhone.",
+    },
+  },
+  create(context) {
+    const filename = String(context.filename ?? "").replaceAll("\\", "/");
+    if (isTestFile(filename) || TWO_LISTS.test(filename) || MAC_LISTS.test(filename)) return {};
+    const check = (node) => {
+      const source = node.source?.value;
+      if (typeof source === "string" && MAC_LISTS.test(source)) context.report({ node: node.source, messageId: "onlyTwoLists", data: { source } });
+    };
+    return { ImportDeclaration: check, ImportExpression: check, ExportNamedDeclaration: check, ExportAllDeclaration: check };
+  },
+};
+
 export default {
   meta: { name: "mac-lists-boundary" },
-  rules: { "no-business-logic": noBusinessLogic },
+  rules: { "no-business-logic": noBusinessLogic, "only-two-lists": onlyTwoLists },
 };
