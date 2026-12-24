@@ -80,6 +80,8 @@ function MacMessageListInner<T>(
   const [, bumpMeasure] = useState(0);
   const pinnedRef = useRef(true);
   const anchorRef = useRef<ScrollAnchor | null>(null);
+  /** Where a smooth scroll is headed: a row, or the newest message when `key` is null. Gone once there, or once a hand takes over. */
+  const goalRef = useRef<{ key: string | null; viewPosition: number } | null>(null);
   const prevResetRef = useRef(resetKey);
   const endReachedLenRef = useRef(-1);
   const itemObsRef = useRef<ResizeObserver | null>(null);
@@ -89,6 +91,7 @@ function MacMessageListInner<T>(
     prevResetRef.current = resetKey;
     pinnedRef.current = true;
     anchorRef.current = null;
+    goalRef.current = null;
     endReachedLenRef.current = -1;
     heightsRef.current.clear();
   }
@@ -130,6 +133,15 @@ function MacMessageListInner<T>(
   const viewportHRef = useRef(viewportH);
   viewportHRef.current = viewportH;
 
+  const [goalTop] = useState(() => (el: HTMLDivElement): number | null => {
+    const goal = goalRef.current;
+    if (!goal) return null;
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (goal.key === null) return maxTop;
+    const d = keysRef.current.indexOf(goal.key);
+    return d < 0 ? null : Math.min(maxTop, scrollOffsetForIndex(layoutRef.current, d, el.clientHeight, goal.viewPosition, padVRef.current));
+  });
+
   const checkEnd = (): void => {
     const el = scrollElRef.current;
     if (!el || el.clientHeight === 0 || !onEndReached || n === 0) return;
@@ -167,6 +179,9 @@ function MacMessageListInner<T>(
           setScrollTop(nextTop);
         }
       }
+      // Rows measured on the way move the goal, and the write above ends a smooth scroll, so it sets off again.
+      const goal = goalTop(el);
+      if (goal !== null) scrollElementTo(el, goal, true);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [layoutSig],
@@ -177,9 +192,13 @@ function MacMessageListInner<T>(
       const el = scrollElRef.current;
       if (!el) return;
       const target = Math.max(0, Math.max(0, el.scrollHeight - el.clientHeight) - offset);
+      const smooth = animated === true && Math.abs(el.scrollTop - target) > 1;
+      goalRef.current = smooth && offset <= 2 ? { key: null, viewPosition: 1 } : null;
+      scrollElementTo(el, target, smooth);
+      // A smooth scroll draws the rows it passes as it passes them.
+      if (smooth) return;
       pinnedRef.current = offset <= 2;
       anchorRef.current = null;
-      scrollElementTo(el, target, animated);
       setScrollTop(target);
     },
     scrollToIndex({ index, viewPosition = 0.5, animated }) {
@@ -187,10 +206,14 @@ function MacMessageListInner<T>(
       const count = keysRef.current.length;
       if (!el || count === 0) return;
       const d = Math.max(0, Math.min(count - 1, count - 1 - index));
-      pinnedRef.current = index === 0;
+      const key = keysRef.current[d]!;
       const target = scrollOffsetForIndex(layoutRef.current, d, el.clientHeight || viewportHRef.current, 1 - viewPosition, padVRef.current);
-      anchorRef.current = { key: keysRef.current[d]!, offsetInViewport: padVRef.current + layoutRef.current.offsets[d]! - target };
-      scrollElementTo(el, target, animated);
+      const smooth = animated === true && Math.abs(el.scrollTop - target) > 1;
+      goalRef.current = smooth ? { key, viewPosition: 1 - viewPosition } : null;
+      pinnedRef.current = !smooth && index === 0;
+      scrollElementTo(el, target, smooth);
+      if (smooth) return;
+      anchorRef.current = { key, offsetInViewport: padVRef.current + layoutRef.current.offsets[d]! - target };
       setScrollTop(target);
     },
     getScrollableNode: () => scrollElRef.current,
@@ -266,14 +289,21 @@ function MacMessageListInner<T>(
     const y = el.scrollTop;
     const h = el.clientHeight || viewportHRef.current;
     const distBottom = Math.max(0, el.scrollHeight - h) - y;
-    pinnedRef.current = distBottom <= PIN_THRESHOLD_PX;
-
     const curLayout = layoutRef.current;
     const curKeys = keysRef.current;
+    const goal = goalTop(el);
+    if (goal !== null && Math.abs(goal - y) <= 1) {
+      const key = goalRef.current?.key;
+      goalRef.current = null;
+      if (key) anchorRef.current = { key, offsetInViewport: padVRef.current + curLayout.offsets[curKeys.indexOf(key)]! - y };
+    }
+    pinnedRef.current = goalRef.current === null && distBottom <= PIN_THRESHOLD_PX;
     if (curKeys.length > 0) {
       const vis = visibleRange(curLayout, Math.max(0, y - padVRef.current), h, 0);
       const anchorKey = curKeys[vis.firstVisible];
-      if (anchorKey) {
+      // While the held row is still where it was put, it stays the one held: this event may be the list's own scroll to it.
+      const held = anchorRef.current && anchoredScrollTop(curKeys, curLayout, anchorRef.current, padVRef.current);
+      if (anchorKey && (held === null || Math.abs(held - y) > 1)) {
         anchorRef.current = { key: anchorKey, offsetInViewport: padVRef.current + curLayout.offsets[vis.firstVisible]! - y };
       }
       if (onViewableItemsChanged) {
@@ -291,6 +321,8 @@ function MacMessageListInner<T>(
     if (onStartReached && n > 0 && distBottom <= h * onStartReachedThreshold) onStartReached();
     scrollFrame.schedule();
   }, [data, n, onScrollBeginDrag, onScrollEndDrag, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
+
+  const dropGoal = useCallback(() => { goalRef.current = null; }, []);
 
   const visibleNodes: ReactNode[] = [];
   for (let d = slice.start; d < slice.end; d++) {
@@ -313,6 +345,8 @@ function MacMessageListInner<T>(
       ref={assignScrollRef}
       data-testid={testID}
       onScroll={handleScroll}
+      onWheel={dropGoal}
+      onPointerDown={dropGoal}
       style={{
         flex: 1,
         display: "flex",
