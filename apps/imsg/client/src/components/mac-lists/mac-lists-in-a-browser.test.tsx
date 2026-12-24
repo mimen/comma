@@ -181,6 +181,30 @@ describe("a row that changes height after the list opened", () => {
   });
 });
 
+describe("rows that arrive after the list opened empty", () => {
+  const gaps = (stage: Stage) => {
+    const rows = [...stage.el.querySelectorAll<HTMLElement>("[data-row]")].map((el) => stage.row(el.dataset.row!)!);
+    return rows.slice(1).map((row, i) => row.top - rows[i]!.bottom);
+  };
+
+  test("conversations sit under each other at once, not at a guess that is put right a frame later", () => {
+    mount(list([]), 600, (stage) => {
+      stage.frames(3);
+      stage.render(list(messages(40, () => 88)));
+      expect(gaps(stage).every((gap) => gap === 0)).toBe(true);
+    });
+  });
+
+  test("so do messages, with the newest one at the bottom of the pane", () => {
+    mount(thread([]), 600, (stage) => {
+      stage.frames(3);
+      stage.render(thread(messages(40, varied)));
+      expect(gaps(stage).every((gap) => gap === 0)).toBe(true);
+      expect(stage.row("m39")!.bottom).toBe(600);
+    });
+  });
+});
+
 describe("reading older messages", () => {
   test("a photo that gets its height above the screen moves nothing on it", () => {
     const items = messages(60);

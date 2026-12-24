@@ -279,13 +279,14 @@ function MacMessageListInner<T>(
     if (key) {
       const h = el.getBoundingClientRect().height;
       const prev = heightsRef.current.get(key);
+      // Drawn at a guessed height so far. A state change made here is drawn before the browser paints, so nobody sees the guess.
       if (h > 0 && (prev === undefined || Math.abs(prev - h) >= 0.5)) {
         heightsRef.current.set(key, h);
-        measureFrame.schedule();
+        bumpMeasure((v) => v + 1);
       }
     }
     return () => { obs?.unobserve(el); };
-  }, [measureFrame]);
+  }, []);
 
   const handleScroll = useCallback(() => {
     const el = scrollElRef.current;
