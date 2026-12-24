@@ -588,15 +588,8 @@ export async function clearThumbnailCache(): Promise<void> {
     await shared.clear();
     return;
   }
-  // Even if never opened in this session, delete the IDB database on web if present.
-  if (typeof indexedDB !== "undefined") {
-    await new Promise<void>((resolve) => {
-      const req = indexedDB.deleteDatabase(THUMBNAIL_DB_NAME);
-      req.onsuccess = () => resolve();
-      req.onerror = () => resolve();
-      req.onblocked = () => resolve();
-    });
-  }
+  // Never opened by this page. Emptied, not deleted: a database another window has open can't be deleted.
+  if (typeof indexedDB !== "undefined") await (await openDefaultThumbStore()).clear();
 }
 
 export function setThumbnailCacheForTests(next: ThumbnailCache | null): void {

@@ -6,6 +6,7 @@ import type { ChatSummary } from "@shared/types";
 import { SHARDS } from "../../../../../convex/comma/followed";
 import { saveChatSnapshot } from "@/lib/chat-snapshot";
 import { startCopy } from "./link";
+import { createThumbnailCache, resetThumbnailCacheForTests, THUMBNAIL_DB_NAME } from "./thumbnail-cache";
 import { openDatabase, webCipher, webSecrets, webStorage } from "./web-storage";
 import type { FromWorker, ToWorker } from "./wire";
 
@@ -14,7 +15,7 @@ mock.module("@react-native-async-storage/async-storage", () => ({ default: { get
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 
-/** Enough of IndexedDB for the copy. Like the real one, it won't delete a database someone has open. */
+/** Enough of IndexedDB for the copy and the thumbnails. Like the real one, it won't delete a database someone has open. */
 function fakeIndexedDb() {
   const disk = new Map<string, Map<string, Map<string, unknown>>>();
   const connections = new Map<string, number>();
@@ -111,6 +112,7 @@ function replaceGlobal(name: string, value: unknown): void {
 afterEach(() => {
   for (const [name, was] of replaced) if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name);
   replaced.clear();
+  resetThumbnailCacheForTests();
 });
 
 const LIST = "imsg.chatSnapshot.v1";
@@ -118,7 +120,7 @@ const DRAFTS = "imsg.drafts.v2";
 const WAITING = "imsg.pendingSend.v1:key-1";
 const list = (name: string) => [{ displayName: name }] as unknown as ChatSummary[];
 
-test("raising the copy version erases the saved list with the messages, and keeps unsent drafts", async () => {
+test("raising the copy version erases the photos and the saved list with the messages, and keeps unsent drafts", async () => {
   const { disk, api } = fakeIndexedDb();
   replaceGlobal("indexedDB", api);
   replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa(String.fromCharCode(...KEY)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
@@ -158,6 +160,8 @@ test("raising the copy version erases the saved list with the messages, and keep
 
   const items = webSecrets(await openDatabase(), await webCipher(KEY));
   await items.setItem(DRAFTS, "an unsent draft");
+  // Another window has the thumbnails open and has kept a photo. This page never opened them.
+  await createThumbnailCache().putBytes("photo-1", new Uint8Array([1, 2, 3]), "image/jpeg", Date.now());
   await items.setItem(WAITING, "a waiting send");
 
   const server = fakeServer();
@@ -168,11 +172,14 @@ test("raising the copy version erases the saved list with the messages, and keep
   await until(() => saved.has(LIST));
   const filled = disk.get("comma-copy")!.get("meta")!.get("meta");
 
+  const photos = disk.get(THUMBNAIL_DB_NAME)!.get("thumbs")!;
+  expect(photos.size).toBeGreaterThan(0);
   server.raiseVersion();
   await until(() => link!.status().caughtUp && disk.get("comma-copy")!.get("meta")!.get("meta") !== filled);
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   expect(saved.has(LIST)).toBe(false);
+  expect(photos.size).toBe(0);
   expect(erasures).toBe(1);
   expect(await items.getItem(DRAFTS)).toBe("an unsent draft");
   expect(await items.getItem(WAITING)).toBe("a waiting send");
