@@ -1,8 +1,10 @@
 /**
  * Crash-safe native file storage and integrity-checked cipher for the iPhone/React Native device copy.
  *
- * - Files live under `Paths.document/comma-copy/` using `expo-file-system` (protected at rest by
- *   iOS Data Protection since Hermes has no WebCrypto).
+ * - Files live under `Paths.cache/comma-copy/` (Library/Caches) using `expo-file-system` (protected at rest by iOS Data
+ *   Protection since Hermes has no WebCrypto). iOS leaves that folder out of backups, and may clear all or part of it when
+ *   space is short; what is missing then reads as damage and is filled again. Nothing the user wrote may live here:
+ *   drafts, waiting sends and the login are in AsyncStorage.
  * - Multi-file `commit(writes, only)` is strictly all-or-nothing via a staged redo log:
  *     1. Check optional CAS `only` against live disk bytes inside the serialized mutex.
  *     2. Write every non-null payload into `stage/<txId>/<i>.bin`.
@@ -78,14 +80,14 @@ export interface NativeFs {
   listNames(parts: readonly string[]): Promise<string[]>;
 }
 
-/** Backs `NativeFs` with Expo SDK 57 `expo-file-system` (`Paths.document/comma-copy/`). */
+/** Backs `NativeFs` with Expo SDK 57 `expo-file-system` (`Paths.cache/comma-copy/`). */
 export function expoNativeFs(rootName = NATIVE_COPY_DIR): NativeFs {
   let modPromise: Promise<typeof import("expo-file-system")> | null = null;
   const load = () => (modPromise ??= import("expo-file-system"));
 
   const getRoot = async () => {
     const { Directory, Paths } = await load();
-    return new Directory(Paths.document, rootName);
+    return new Directory(Paths.cache, rootName);
   };
 
   return {

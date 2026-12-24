@@ -10,8 +10,7 @@ import { fold } from "./search";
 
 type Row = { _id: string; _creationTime: number } & Record<string, unknown>;
 
-function makeMemoryFs(): NativeFs {
-  const files = new Map<string, Uint8Array>();
+function makeMemoryFs(files = new Map<string, Uint8Array>()): NativeFs {
   const keyOf = (parts: readonly string[]) => parts.join("/");
   return {
     async readBytes(parts) {
@@ -360,6 +359,52 @@ describe("native in-process device copy boot, offline reopen, and search", () =>
     offline.dispose();
   });
 
+  test("whatever iOS clears from the folder, nothing incomplete is called complete, and it fills again", async () => {
+    const srv = makeFakeConvexServer(true);
+    for (const c of ["c1", "c2", "c3"]) {
+      srv.upsert("comma_conversations", makeConversationRow(c, c, 1_000, "word"));
+      for (let i = 0; i < 4; i++) srv.upsert("comma_messages", makeMessageRow({ id: `${c}-${i}`, conversationId: c, text: `word ${i}`, dateCreated: 1_000 + i }));
+    }
+    const start = (files: Map<string, Uint8Array>) => startNativeCopy(srv.client, {
+      fs: makeMemoryFs(files), fillPauseMs: 0,
+      after: (ms, run) => { const timer = setTimeout(run, Math.min(ms, 5)); return () => clearTimeout(timer); },
+    });
+    type Copy = Awaited<ReturnType<typeof start>>["copy"];
+    const look = async (copy: Copy) => {
+      const list = await copy.ask({ ask: "conversations" });
+      const found = await copy.ask({ ask: "search", query: "word", count: 50 });
+      const threads = await Promise.all(["c1", "c2", "c3"].map((conversationId) => copy.ask({ ask: "messages", conversationId, count: 50 })));
+      return { complete: [list, found, ...threads].every((answer) => answer.complete), shown: JSON.stringify([list, found, ...threads].map((answer) => answer.value)) };
+    };
+    const settle = async (copy: Copy) => {
+      for (let i = 0; i < 200 && !copy.status().caughtUp; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      await copy.idle();
+    };
+    const whole = new Map<string, Uint8Array>();
+    const first = await start(whole);
+    await settle(first.copy);
+    const right = await look(first.copy);
+    first.dispose();
+    expect(right.complete).toBe(true);
+
+    const random = makeRng(20261224);
+    const names = [...whole.keys()];
+    const cleared = [names, ...names.map((name) => [name]), ...Array.from({ length: 40 }, () => names.filter(() => random() < 0.5))];
+    for (const gone of cleared) for (const whileOpen of [false, true]) {
+      const files = new Map([...whole].map(([name, bytes]) => [name, bytes.slice()] as const));
+      srv.setConnected(false);
+      if (!whileOpen) for (const name of gone) files.delete(name);
+      const again = await start(files);
+      if (whileOpen) for (const name of gone) files.delete(name);
+      const offline = await look(again.copy);
+      if (offline.complete) expect({ gone, whileOpen, shown: offline.shown }).toEqual({ gone, whileOpen, shown: right.shown });
+      srv.setConnected(true);
+      await settle(again.copy);
+      expect({ gone, whileOpen, ...await look(again.copy) }).toEqual({ gone, whileOpen, ...right });
+      again.dispose();
+    }
+  }, 60_000);
+
   test("the app gets turns while a big copy is read at launch", async () => {
     const fs = makeMemoryFs();
     const srv = makeFakeConvexServer(true);
@@ -373,13 +418,19 @@ describe("native in-process device copy boot, offline reopen, and search", () =>
     srv.setConnected(false);
 
     let turns = 0;
-    const timer = setInterval(() => { turns++; }, 1);
+    let timer = setTimeout(function tick() { turns++; timer = setTimeout(tick, 0); }, 0);
+    // A slow phone, whatever runs this: every look at the clock finds it 5 ms later.
+    const realNow = Date.now;
+    let clock = realNow();
+    Date.now = () => (clock += 5);
     const again = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
     // Search needs every message, so it answers once all of them have been read.
-    const found = await again.copy.ask({ ask: "search", query: "words", count: 1 });
-    clearInterval(timer);
+    const found = await again.copy.ask({ ask: "search", query: "words", count: 1 }).finally(() => {
+      clearTimeout(timer);
+      Date.now = realNow;
+    });
     expect((found.value as { total: number }).total).toBe(12_000);
-    expect(turns).toBeGreaterThan(2);
+    expect(turns).toBeGreaterThan(10);
     again.dispose();
   });
 
