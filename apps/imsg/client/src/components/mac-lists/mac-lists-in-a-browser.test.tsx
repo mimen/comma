@@ -260,3 +260,50 @@ describe("asking for the next page", () => {
     });
   });
 });
+
+describe("scrolling somewhere on purpose", () => {
+  test("sending from deep in the history ends at the sent message", () => {
+    const ref = createRef<MacMessageListHandle>();
+    const items = messages(100, varied);
+    mount(thread(items, { ref } as object), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-5000);
+      stage.frames(4);
+      stage.render(thread([{ id: "sent", h: 44 }, ...items], { ref } as object));
+      act(() => { ref.current!.scrollToOffset({ offset: 0, animated: true }); });
+      stage.frames(60);
+      expect(stage.below()).toBe(0);
+      expect(stage.row("sent")!.bottom).toBe(600);
+    });
+  });
+
+  test("a found message ends up on screen, however tall the ones around it turn out to be", () => {
+    for (const animated of [false, true]) {
+      const ref = createRef<MacMessageListHandle>();
+      const items = messages(100, varied);
+      mount(thread(items, { ref } as object), 600, (stage) => {
+        stage.frames(4);
+        act(() => { ref.current!.scrollToIndex({ index: items.findIndex(({ id }) => id === "m40"), viewPosition: 0.5, animated }); });
+        stage.frames(60);
+        const found = stage.row("m40")!;
+        expect(found.top).toBeGreaterThan(200);
+        expect(found.bottom).toBeLessThan(400);
+      });
+    }
+  });
+
+  test("the wheel takes over from a scroll that is still under way", () => {
+    const ref = createRef<MacMessageListHandle>();
+    const items = messages(100, varied);
+    mount(thread(items, { ref } as object), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-8000);
+      stage.frames(4);
+      act(() => { ref.current!.scrollToOffset({ offset: 0, animated: true }); });
+      stage.frames(3);
+      stage.wheel(-300);
+      stage.frames(30);
+      expect(stage.below()).toBeGreaterThan(2000);
+    });
+  });
+});
