@@ -7,7 +7,7 @@
  *     1. Check optional CAS `only` against live disk bytes inside the serialized mutex.
  *     2. Write every non-null payload into `stage/<txId>/<i>.bin`.
  *     3. Write a checksummed manifest to `tx-log.tmp` and atomically rename to `tx-log.bin` (commit point).
- *     4. Replay every op into `stores/<store>/<encKey>.bin` via temp + rename, then delete `tx-log.bin` and `stage/<txId>`.
+ *     4. Move every staged file to `stores/<store>/<encKey>.bin`, then delete `tx-log.bin` and `stage/<txId>`.
  *   A crash before step 3 rolls back cleanly on next open; a crash at or after step 3 replays to completion.
  */
 import type { DeviceCipher, DeviceStorage, StoredWrite } from "./port";
@@ -213,6 +213,8 @@ interface TxOp {
   key: string;
   /** Staged filename inside `stage/<txId>/`, or null for a delete. */
   staged: string | null;
+  /** The staged file's first bytes, which hold its length and checksums. Empty for a delete. */
+  head: number[];
 }
 
 interface TxManifest {
@@ -231,6 +233,7 @@ function parseManifest(bytes: Uint8Array): TxManifest | null {
         || typeof op.store !== "string"
         || typeof op.key !== "string"
         || (op.staged !== null && typeof op.staged !== "string")
+        || !Array.isArray(op.head)
       ) {
         return null;
       }
@@ -278,25 +281,21 @@ export function nativeStorage(
     `${encodeSegment(key)}${RECORD_SUFFIX}`,
   ];
 
-  const recordTmpPath = (store: string, key: string): [string, string, string] => [
-    STORES_DIR,
-    encodeSegment(store),
-    `${encodeSegment(key)}${TMP_SUFFIX}`,
-  ];
-
   const applyManifest = async (manifest: TxManifest): Promise<void> => {
+    const staged = new Set(await fs.listNames([STAGE_DIR, manifest.txId]));
     for (const op of manifest.ops) {
       const storeSeg = encodeSegment(op.store);
       if (op.staged !== null) {
-        const bytes = await fs.readBytes([STAGE_DIR, manifest.txId, op.staged]);
-        if (!bytes) {
-          throw new Error(`Missing staged payload ${manifest.txId}/${op.staged}`);
+        if (!staged.has(op.staged)) {
+          // Moved before the app was killed, or lost. An older record left under the new place would pass for current,
+          // so anything but the file that was staged goes, and the copy notices and fills again.
+          const held = await fs.readBytes(recordPath(op.store, op.key));
+          if (!sameBytes(held?.slice(0, HEADER_BYTES) ?? null, Uint8Array.from(op.head))) await fs.removeFile(recordPath(op.store, op.key));
+          continue;
         }
+        // Moved, not copied: that needs no room, so a disk that fills up here still finishes.
         await fs.ensureDir([STORES_DIR, storeSeg]);
-        const tmp = recordTmpPath(op.store, op.key);
-        const target = recordPath(op.store, op.key);
-        await fs.writeBytes(tmp, bytes);
-        await fs.renameFile(tmp, target);
+        await fs.renameFile([STAGE_DIR, manifest.txId, op.staged], recordPath(op.store, op.key));
       } else {
         await fs.removeFile(recordPath(op.store, op.key));
       }
@@ -390,9 +389,9 @@ export function nativeStorage(
             if (write.value !== null) {
               const staged = `${i}${RECORD_SUFFIX}`;
               await fs.writeBytes([STAGE_DIR, txId, staged], write.value);
-              ops.push({ store: write.store, key: write.key, staged });
+              ops.push({ store: write.store, key: write.key, staged, head: [...write.value.subarray(0, HEADER_BYTES)] });
             } else {
-              ops.push({ store: write.store, key: write.key, staged: null });
+              ops.push({ store: write.store, key: write.key, staged: null, head: [] });
             }
           }
           const manifest: TxManifest = { txId, ops };
