@@ -13,7 +13,7 @@ import {
 } from "./search-client";
 import { createSideBySide, LONG_DIFF_MS } from "./side-by-side";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
-import type { ConvexSearchMessage } from "@/lib/convex-adapters";
+import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
 
 function makeSearchRow(
   id: string,
@@ -272,6 +272,15 @@ describe("searchMessagesFromCopy", () => {
     expect(res.fromCopy).toBe(false);
     expect(srv.getCalls()).toBe(0);
     expect(res.hits).toEqual([]);
+  });
+
+  test("shows newest first when the server answers, too", async () => {
+    const ranked = [makeSearchRow("m-old", "c-1", 1000, "lemon lemon"), makeSearchRow("m-new", "c-2", 3000, "lemon"), makeSearchRow("m-mid", "c-1", 2000, "a lemon")];
+    makeIndexedCopy([], { complete: false });
+    const result = await searchMessagesFromCopy("lemon", { count: 50 }, async () => ranked.map((row) => ({ ...messageToMessage(row), conversationId: row.conversationId })));
+    expect(result.fromCopy).toBe(false);
+    expect(result.hits.map((hit) => hit.guid)).toEqual(["m-new", "m-mid", "m-old"]);
+    expect(result.conversationIds).toEqual(["c-2", "c-1"] as ConversationId[]);
   });
 });
 
