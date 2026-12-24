@@ -5,7 +5,7 @@ import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 
 /**
- * Who may be marked read when the screen shows a device copy that is behind the server. `server` stands in for Convex,
+ * What may be marked read when the screen shows a device copy that is behind the server, or nobody is looking. `server` stands in for Convex,
  * `copy` for the device copy, and a read is as wide as the real one: it covers everything the server holds when it
  * lands, because the receipt it queues has no time: Messages marks the whole chat, Slack up to the newest message. The
  * hooks, the copy's runtime and the write are real.
@@ -72,6 +72,11 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
       },
     }),
   };
+  /** Whether the window has the user's eyes, and Messages is the workspace in front. */
+  const eyes = { focused: true, visible: true, front: true };
+  dom.window.document.hasFocus = () => eyes.focused;
+  Object.defineProperty(dom.window.document, "visibilityState", { configurable: true, get: () => (eyes.visible ? "visible" : "hidden") });
+  mock.module("react-native", () => ({ Platform: { OS: "web" }, AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
   const toasts: string[] = [];
   mock.module("@/lib/toast", () => ({ showToast: (message: string) => { toasts.push(message); } }));
   mock.module("@/lib/identity", () => ({ convexClient: client }));
@@ -162,7 +167,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   let row: ReturnType<typeof useConversation>;
   let seen: string[] = [];
   function Thread({ id, previewOnly = false }: { id: ConversationId; previewOnly?: boolean }) {
-    const { thread } = useThread({ conversationId: id, previewOnly });
+    const { thread } = useThread({ conversationId: id, previewOnly, active: eyes.front });
     row = useConversation(id);
     seen = thread.messages.map((message) => message.guid);
     return null;
@@ -183,6 +188,22 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     await settle();
   };
 
+  const look = async (next: Partial<typeof eyes>, id: ConversationId | null = A) => {
+    await act(async () => {
+      Object.assign(eyes, next);
+      window.dispatchEvent(new dom.window.Event(eyes.focused ? "focus" : "blur"));
+      document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    });
+    await open(id);
+  };
+  /** A message lands on the server and, through a copy that keeps up, on screen. */
+  const lands = async (guid: string, dateCreated = Date.now() + 1_000) => {
+    await arrives(guid, A, dateCreated);
+    pull();
+    await show();
+    await settle();
+  };
+
   let sideBySide: ReturnType<typeof createSideBySide>;
   beforeEach(() => {
     server.rows = [
@@ -193,6 +214,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     Object.assign(server, { connected: true, refuses: false, silent: false, reads: [], waiting: [] });
     toasts.length = 0;
     copy.oldPage = null;
+    Object.assign(eyes, { focused: true, visible: true, front: true });
     pull();
     copy.status = { loaded: true, filled: true, caughtUp: true };
     sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
@@ -449,6 +471,77 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     expect(Object.values(sideBySide.readRecord().days).reduce((sum, day) => sum + day.shortDiffs + day.longDiffs, 0)).toBe(0);
   });
 
+  for (const [name, away, back] of [
+    ["the window is behind another app", { focused: false }, { focused: true }],
+    ["the window is hidden", { visible: false }, { visible: true }],
+    ["Mail is in front", { front: false }, { front: true }],
+  ] as const) {
+    test(`${name}: a message in the open conversation stays unread until the person is back`, async () => {
+      await open(A);
+      expect(server.reads).toHaveLength(1);
+      await look(away);
+      await lands("a2");
+      expect(seen).toEqual(["a1", "a2"]);
+      expect(server.unread(A)).toEqual(["a2"]);
+      await look(back);
+      expect(server.unread(A)).toEqual([]);
+      expect(server.reads, "one read for coming back").toHaveLength(2);
+      await look(away);
+      await look(back);
+      expect(server.reads, "nothing new, so nothing to read").toHaveLength(2);
+    });
+
+    test(`${name}: a conversation that opens is read once the person looks`, async () => {
+      await look(away, null);
+      await open(A);
+      expect(seen).toEqual(["a1"]);
+      expect(server.unread(A)).toEqual(["a1"]);
+      await look(back);
+      expect(server.unread(A)).toEqual([]);
+      expect(server.reads).toHaveLength(1);
+    });
+  }
+
+  test("left before the messages had loaded: one that came meanwhile is read on coming back", async () => {
+    copy.rows = [];
+    await open(A);
+    expect(seen).toEqual([]);
+    await look({ focused: false });
+    await lands("a2");
+    expect(server.unread(A)).toEqual(["a2"]);
+    await look({ focused: true });
+    expect(seen).toEqual(["a1", "a2"]);
+    expect(server.unread(A)).toEqual([]);
+  });
+
+  test("back before the messages had loaded: one that came meanwhile is read when they show", async () => {
+    copy.rows = [];
+    await open(A);
+    await look({ focused: false });
+    await arrives("a2", A, Date.now() + 1_000);
+    await look({ focused: true });
+    expect(seen).toEqual([]);
+    expect(server.unread(A)).toEqual(["a2"]);
+    pull();
+    await show();
+    await settle();
+    expect(seen).toEqual(["a1", "a2"]);
+    expect(server.unread(A)).toEqual([]);
+  });
+
+  test("opened offline, and the copy caught up while the window was behind another app: unread until the person is back", async () => {
+    await drop();
+    await arrives("a2", A, 2_000);
+    await open(A);
+    await look({ focused: false });
+    await reconnect();
+    await catchUp();
+    expect(seen).toEqual(["a1", "a2"]);
+    expect(server.unread(A)).toEqual(["a1", "a2"]);
+    await look({ focused: true });
+    expect(server.unread(A)).toEqual([]);
+  });
+
   for (const [name, prepare] of [
     ["caught up", () => undefined],
     ["without a copy", () => setCopyRuntimeForTests(null)],
@@ -474,14 +567,6 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
       expect(server.reads).toHaveLength(2);
     });
   }
-
-  /** A message lands in the open thread, from the server and through the copy. */
-  const lands = async (guid: string, dateCreated: number) => {
-    await arrives(guid, A, dateCreated);
-    pull();
-    await show();
-    await settle();
-  };
 
   test("a message sent before the thread was opened that lands after it is read on screen", async () => {
     await open(A);
@@ -538,7 +623,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   test("a thread that opens empty and fills in pieces is read once, and again for what lands after", async () => {
     const message = (guid: string, dateCreated: number, isFromMe = false) => ({ guid, dateCreated, isFromMe, isGroupEvent: false, retracted: false }) as Message;
     function Filling({ messages }: { messages: readonly Message[] }) {
-      useThreadReads({ conversationId: A, exists: true, listed: null, messages, newestMessages: [], previewOnly: false });
+      useThreadReads({ conversationId: A, exists: true, listed: null, messages, newestMessages: [], previewOnly: false, active: true });
       return null;
     }
     const fill = async (...messages: Message[]) => {
@@ -558,7 +643,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   test("a thread opened again shows its old page first: one read covers what the list already had, and the next arrival gets its own", async () => {
     const message = (guid: string, dateCreated: number) => ({ guid, dateCreated, isFromMe: false, isGroupEvent: false, retracted: false }) as Message;
     function Again({ messages, listed }: { messages: readonly Message[]; listed: Message }) {
-      useThreadReads({ conversationId: A, exists: true, listed, messages, newestMessages: [], previewOnly: false });
+      useThreadReads({ conversationId: A, exists: true, listed, messages, newestMessages: [], previewOnly: false, active: true });
       return null;
     }
     const shows = async (listed: Message, ...messages: Message[]) => {

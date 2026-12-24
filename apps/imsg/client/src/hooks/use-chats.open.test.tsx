@@ -16,7 +16,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
   }, 60_000);
 } else {
-  mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+  mock.module("react-native", () => ({ Platform: { OS: "web" }, AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
   mock.module("@/lib/toast", () => ({ showToast: () => undefined }));
   const { JSDOM } = await import("jsdom");
   const { createElement, memo, Profiler } = await import("react");
@@ -31,6 +31,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
 
   const dom = new JSDOM("<div id='root'></div>", { pretendToBeVisual: true });
   Object.assign(globalThis, { window: dom.window, document: dom.window.document });
+  dom.window.document.hasFocus = () => true;
 
   /** How often each step ran over the whole list, and how many rows were turned into summaries. */
   const ran: Record<string, number> = {};

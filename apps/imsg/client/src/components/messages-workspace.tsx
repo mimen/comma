@@ -493,7 +493,7 @@ export function MessagesWorkspace({
                 jumpTarget={jumpTarget}
                 lensLabel={desktopInboxTitle({ state, type })}
                 previewOnly={selectionIntent === "preview"}
-                toastActive={active}
+                active={active}
                 onClose={openChat}
               />
             ) : <ThreadView
@@ -504,7 +504,7 @@ export function MessagesWorkspace({
               lensLabel={desktopInboxTitle({ state, type })}
               previewOnly={selectionIntent === "preview"}
               advancedFrom={selected.conversationId === advanced?.conversationId ? advanced.from : undefined}
-              toastActive={active}
+              active={active}
             />}
             <UnknownSenderBanner key={selected.conversationId} chat={selected} />
           </ThreadEnter>

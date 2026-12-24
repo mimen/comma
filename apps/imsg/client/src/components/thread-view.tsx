@@ -130,7 +130,8 @@ interface ThreadViewProps {
   previewOnly?: boolean;
   /** Auto-advance: the name this conversation replaced, which the breadcrumb blur-swaps out. */
   advancedFrom?: string;
-  toastActive?: boolean;
+  /** Its workspace is in front. A thread behind another one shows no toasts and reads nothing. */
+  active?: boolean;
   /** A Slack thread beside its channel or DM: the header closes it, and keeps only search beside the close. */
   onClose?: () => void;
   /** The channel or DM a thread panel sits beside. Triage belongs to the thread, so it shows no strip. */
@@ -151,7 +152,7 @@ const ThreadBody = memo(function ThreadBody({
   headerChat,
   lensLabel,
   advancedFrom,
-  toastActive = true,
+  active = true,
   onClose,
   besideThread = false,
   conversation,
@@ -777,7 +778,7 @@ const ThreadBody = memo(function ThreadBody({
           </View>
         </View>
       )}
-      <ToastAnchor active={toastActive}>
+      <ToastAnchor active={active}>
         <LoadedMessages.Provider value={loaded}>
           {conversation ? <SteadyComposer
             key={conversationId}
@@ -1047,13 +1048,13 @@ const THREAD_PANEL_WIDTH = 420;
  * A Slack thread on desk: its channel or DM, read without marking it read, with the thread in a panel beside it. The
  * thread is the selection, so settling and auto-advance act on it; closing the panel opens the channel or DM.
  */
-export function ThreadBeside({ thread, parentId, jumpTarget, lensLabel, previewOnly, toastActive, onClose }: {
+export function ThreadBeside({ thread, parentId, jumpTarget, lensLabel, previewOnly, active, onClose }: {
   thread: ChatSummary;
   parentId: ConversationId;
   jumpTarget?: JumpTarget | null;
   lensLabel?: string;
   previewOnly?: boolean;
-  toastActive?: boolean;
+  active?: boolean;
   onClose: (parent: ChatSummary) => void;
 }) {
   const theme = useTheme();
@@ -1061,7 +1062,7 @@ export function ThreadBeside({ thread, parentId, jumpTarget, lensLabel, previewO
   return (
     <View style={styles.beside}>
       <View style={styles.besideParent}>
-        {parent ? <ThreadView conversationId={parentId} isGroup={parent.isGroup} headerChat={parent} lensLabel={lensLabel} previewOnly toastActive={false} besideThread /> : null}
+        {parent ? <ThreadView conversationId={parentId} isGroup={parent.isGroup} headerChat={parent} lensLabel={lensLabel} previewOnly active={false} besideThread /> : null}
       </View>
       <View style={[styles.besidePanel, { borderLeftColor: theme.divider }]}>
         <ThreadView
@@ -1071,7 +1072,7 @@ export function ThreadBeside({ thread, parentId, jumpTarget, lensLabel, previewO
           headerChat={thread}
           lensLabel="Thread"
           previewOnly={previewOnly}
-          toastActive={toastActive}
+          active={active}
           onClose={parent ? () => onClose(parent) : undefined}
         />
       </View>

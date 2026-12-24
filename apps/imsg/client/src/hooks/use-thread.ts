@@ -28,6 +28,8 @@ interface OpenThread {
   conversationId: ConversationId;
   jumpTarget?: JumpTarget | null;
   previewOnly?: boolean;
+  /** Its workspace is in front. */
+  active?: boolean;
   headerChat?: ChatSummary | null;
 }
 
@@ -36,7 +38,7 @@ interface OpenThread {
  * until something the thread shows has changed, so a body behind a memo is not drawn again for its own read, nor for a
  * server that says what the copy did.
  */
-export function useThread({ conversationId, jumpTarget = null, previewOnly = false, headerChat = null }: OpenThread) {
+export function useThread({ conversationId, jumpTarget = null, previewOnly = false, active = true, headerChat = null }: OpenThread) {
   const conversation = useConversation(conversationId);
   const { target, leave } = useJump(jumpTarget);
   const { newestMessages, loadOlder, loadNewer, ...rest } = useMessages(conversationId, target);
@@ -47,7 +49,7 @@ export function useThread({ conversationId, jumpTarget = null, previewOnly = fal
     setOpened({ conversationId, firstUnreadAt: conversation?.firstUnreadAt ?? null, unreadCount: conversation?.unreadCount ?? 0 });
   }
   useThreadReads({
-    conversationId, exists: conversation !== undefined && conversation !== null, listed: conversation?.lastMessage ?? null, messages: rest.messages, newestMessages, previewOnly,
+    conversationId, exists: conversation !== undefined && conversation !== null, listed: conversation?.lastMessage ?? null, messages: rest.messages, newestMessages, previewOnly, active,
   });
   return {
     conversation: useKept(conversation && threadChat(conversation)),
