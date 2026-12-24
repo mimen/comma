@@ -33,7 +33,7 @@ export function useEmailThread(
   const fallenBack = useSideBySideFallenBack();
   const copyStatus = useCopyStatus();
   const acts = useMailSendActs();
-  const { count, answer, page, showMore } = useCopyPage(conversationId, EMAIL_PAGE_SIZE);
+  const { count, answer, page, showMore } = useCopyPage(conversationId, EMAIL_PAGE_SIZE, true);
   const copyAnswer = useMemo(() => answer && { ...answer, rows: applyMailSendActs(answer.rows, acts) }, [answer, acts]);
   const copyPage = useMemo(() => page && { ...page, rows: applyMailSendActs(page.rows, acts) }, [page, acts]);
 
