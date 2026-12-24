@@ -209,6 +209,16 @@ describe("the Mail list over the device copy", () => {
     });
   });
 
+  test("a wrong thread past the first 50 is found and falls back", async () => {
+    await withInbox(async ({ seen, time, sideBySide, copyShows, threads }) => {
+      const wrong = threads.map((row, i) => i === 80 ? { ...row, displayName: "stale name" } : row);
+      await act(async () => { copyShows(wrong); await settle(); });
+      await act(async () => { time.advance(LONG_DIFF_MS * 3); await settle(); });
+      expect(seen().emailThreads[80]!.displayName).toBe("em-80");
+      expect(sideBySide.isFallenBack()).toBe(true);
+    });
+  });
+
   test("a sender deep in the inbox does not start loading remote images by itself", async () => {
     const threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i, i >= 60 && i < 63 ? "list@example.test" : undefined));
     await withInbox(async ({ seen }) => {
@@ -227,7 +237,8 @@ describe("the Mail list over the device copy", () => {
       await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
       expect(sideBySide.isFallenBack()).toBe(true);
       expect(seen().emailThreads[4]!.displayName).toBe("em-4");
-      expect(seen().emailThreadsStatus).toBe("CanLoadMore");
+      expect(seen().emailThreads).toHaveLength(120);
+      expect(seen().emailThreadsStatus).toBe("Exhausted");
     });
   });
 
