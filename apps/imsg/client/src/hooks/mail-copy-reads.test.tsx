@@ -209,6 +209,28 @@ describe("the Mail list over the device copy", () => {
     });
   });
 
+  test("a sender deep in the inbox does not start loading remote images by itself", async () => {
+    const threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i, i >= 60 && i < 63 ? "list@example.test" : undefined));
+    await withInbox(async ({ seen }) => {
+      // The live list, as before: its loaded page holds none of the sender's threads.
+      expect(seen().regularSenders.has("list@example.test")).toBe(false);
+      // Mail asks for more at the end of its list, and then those threads count, as they did.
+      await act(async () => { seen().loadMoreEmailThreads(50); await settle(); });
+      expect(seen().regularSenders.has("list@example.test")).toBe(true);
+    }, threads);
+  });
+
+  test("a difference that lasts trips the 10 second fallback and shows the live list", async () => {
+    await withInbox(async ({ seen, time, sideBySide, copyShows, threads }) => {
+      await act(async () => { copyShows(threads.map((row, i) => i === 4 ? { ...row, displayName: "stale name" } : row)); await settle(); });
+      expect(seen().emailThreads[4]!.displayName).toBe("em-4");
+      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
+      expect(sideBySide.isFallenBack()).toBe(true);
+      expect(seen().emailThreads[4]!.displayName).toBe("em-4");
+      expect(seen().emailThreadsStatus).toBe("CanLoadMore");
+    });
+  });
+
 });
 
 describe("an email thread over the device copy", () => {

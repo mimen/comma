@@ -68,7 +68,7 @@ import { runEscapeClosers, setKeyboardRuntime } from "@/lib/keyboard/controller"
 import { shortcutFor } from "@/lib/keyboard/registry";
 import { EMAIL_SANDBOX, emailDocument, foldQuotes, messageFiles, openByDefault, threadFiles, type MailFile } from "@/lib/mail";
 import { openDeferMenu, skipToday } from "@/lib/later";
-import { inLens, regularSenders, type MailLens } from "@/lib/mail-lens";
+import { inLens, type MailLens } from "@/lib/mail-lens";
 import { setMailSelection } from "@/lib/mail-selection";
 import { conversationRoute } from "@/lib/selection";
 import { SIDEBAR_TITLE_HEIGHT } from "@/lib/sidebar-metrics";
@@ -123,7 +123,7 @@ export function MailWorkspace({ wide, active = false }: {
     setMailSelection(wide ? selectedId : null);
     return () => setMailSelection(null);
   }, [wide, selectedId]);
-  const { emailThreads: results, emailThreadsStatus: status, loadMoreEmailThreads: loadMore } = useToday();
+  const { emailThreads: results, emailThreadsStatus: status, loadMoreEmailThreads: loadMore, regularSenders: regular } = useToday();
   // Later takes a thread out of Mail until it comes back, as it leaves every Messages queue.
   const inbox = useMemo(() => results.filter((row) => !isSnoozed(row)), [results]);
   const accounts = useQuery(accountsApi.listAccounts, isAuthenticated ? {} : "skip");
@@ -230,8 +230,6 @@ export function MailWorkspace({ wide, active = false }: {
   };
   const setMailbox = (next: string | null) => narrowTo(next, lens);
   const more = shown.length - counts.people;
-  // ponytail: counts the loaded pages only; a per-sender count in Convex if a monthly list keeps reading as irregular.
-  const regular = useMemo(() => regularSenders(results), [results]);
 
   // Keyboard (docs/keyboard-design.md), the way Contacts and Messages register theirs: ⌘E archives the open thread,
   // H snoozes it, j/k walk the list, ⌘J asks the agent, Esc closes what is on top. Handlers use useEffectEvent so the
@@ -437,7 +435,7 @@ export function MailWorkspace({ wide, active = false }: {
               {needle ? emptySearchText(deep, offline, "No matches.") : lens === "people" ? "No one is waiting on a reply." : "The inbox is empty."}
             </Text>
           }
-          onEndReached={() => status === "CanLoadMore" && loadMore(50)}
+          onEndReached={() => loadMore(50)}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[styles.listContent, { paddingBottom: wide ? 12 : PHONE_TAB_BAR_CLEARANCE }]}
         />
