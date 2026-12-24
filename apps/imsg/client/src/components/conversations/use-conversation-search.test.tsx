@@ -58,7 +58,8 @@ function mountSearch() {
   return {
     get: () => current,
     unmount() {
-      act(() => { root.unmount(); });
+      // The search field cancels as it goes (conversation-list-pane.tsx).
+      act(() => { current.cancelDeepSearch(); root.unmount(); });
       (globalThis as unknown as { window: unknown }).window = prevWindow;
       (globalThis as unknown as { document: unknown }).document = prevDocument;
       dom.window.close();
@@ -199,6 +200,71 @@ describe("useConversationSearch with device copy", () => {
       expect([...mounted.get().deepMatches]).toEqual(["c-fallback" as ConversationId]);
     } finally {
       apiSpy.mockRestore();
+      mounted.unmount();
+    }
+  });
+
+  test("a search typed while the copy is catching up is answered again once it has", async () => {
+    let status: CopyStatus = { loaded: true, filled: true, caughtUp: false };
+    const listeners = new Set<() => void>();
+    let held = ["c-deleted"];
+    const link: CopyLink = {
+      ask: async (question) => ({ value: { rows: [], total: held.length, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : held }, complete: true }),
+      act: async () => null,
+      follow: () => () => undefined,
+      status: () => status,
+      onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+    };
+    setCopyRuntimeForTests(createCopyRuntime(link, createSideBySide({ store: null, now: () => 0, after: () => () => undefined })));
+    const mounted = mountSearch();
+    try {
+      await act(async () => {
+        mounted.get().setQuery("lantern");
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect([...mounted.get().deepMatches]).toEqual(["c-deleted" as ConversationId]);
+      // Overnight the match was deleted and another arrived. The copy learns both a moment later.
+      await act(async () => {
+        held = ["c-new"];
+        status = { loaded: true, filled: true, caughtUp: true };
+        for (const run of [...listeners]) run();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect([...mounted.get().deepMatches]).toEqual(["c-new" as ConversationId]);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  test("a copy set aside in the middle of a search has the server answer it", async () => {
+    let time = 0;
+    const sideBySide = createSideBySide({ store: null, now: () => time, after: () => () => undefined });
+    const link: CopyLink = {
+      ask: async (question) => ({ value: { rows: [], total: 1, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : ["c-wrong"] }, complete: true }),
+      act: async () => null,
+      follow: () => () => undefined,
+      status: () => ({ loaded: true, filled: true, caughtUp: true }),
+      onStatus: () => () => undefined,
+    };
+    setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
+    const search = spyOn(api, "search").mockImplementation(async (_query, opts) => (opts?.platform === "gmail" ? [] : [{ text: "the lantern", conversationId: "c-right" }]) as never);
+    const mounted = mountSearch();
+    try {
+      await act(async () => {
+        mounted.get().setQuery("lantern");
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect([...mounted.get().deepMatches]).toEqual(["c-wrong" as ConversationId]);
+      await act(async () => {
+        sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
+        time = 11_000;
+        sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+      });
+      expect(sideBySide.isFallenBack()).toBe(true);
+      expect([...mounted.get().deepMatches]).toEqual(["c-right" as ConversationId]);
+    } finally {
+      search.mockRestore();
       mounted.unmount();
     }
   });
