@@ -300,6 +300,8 @@ function MacMessageListInner<T>(
       onScroll={handleScroll}
       style={{
         flex: 1,
+        display: "flex",
+        flexDirection: "column",
         overflowY: "auto",
         overflowX: "hidden",
         scrollbarGutter: "stable",
@@ -311,10 +313,11 @@ function MacMessageListInner<T>(
         boxSizing: "border-box",
       }}
     >
-      <div ref={syncAnchorRef} style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>
+      {/* The room a short conversation leaves goes above it, so its newest message sits by the composer. */}
+      <div ref={syncAnchorRef} style={{ position: "relative", flexShrink: 0, marginTop: "auto", height: layout.totalHeight, width: "100%" }}>
         {visibleNodes}
       </div>
-      <div>{ListHeaderComponent ?? null}</div>
+      <div style={{ flexShrink: 0 }}>{ListHeaderComponent ?? null}</div>
     </div>
   );
 }
