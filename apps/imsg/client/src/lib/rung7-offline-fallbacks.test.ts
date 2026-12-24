@@ -136,4 +136,12 @@ describe("directoryContactRows and directoryWhoIsFallback (Contacts offline)", (
     expect(rows).toHaveLength(people + 1);
     expect(new Set(rows.map((row) => row._id)).size).toBe(people + 1);
   });
+
+  test("directoryWhoIsFallback says nothing about a stranger, as the server finds no one", () => {
+    const chats: ChatSummary[] = [makeChat("dm-9", "(555) 111-9999", [{ address: "+15551119999", name: null }], { known: false })];
+    expect(directoryWhoIsFallback(chats, "+15551119999")).toBeUndefined();
+    // The thread header and Details pass the number itself as the name.
+    expect(directoryWhoIsFallback(chats, "+15551119999", "(555) 111-9999")).toBeUndefined();
+    expect(directoryWhoIsFallback(chats, "+15551119999", "Dana")).toMatchObject({ found: true, person: { display_name: "Dana" } });
+  });
 });
