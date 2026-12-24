@@ -85,7 +85,6 @@ function MacMessageListInner<T>(
   const prevResetRef = useRef(resetKey);
   const endReachedLenRef = useRef(-1);
   const itemObsRef = useRef<ResizeObserver | null>(null);
-  const dragTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (prevResetRef.current !== resetKey) {
     prevResetRef.current = resetKey;
@@ -262,7 +261,6 @@ function MacMessageListInner<T>(
       scrollFrame.cancel();
       measureFrame.cancel();
       endFrame.cancel();
-      if (dragTimerRef.current !== null) { clearTimeout(dragTimerRef.current); dragTimerRef.current = null; }
       if (scrollElRef.current === el) scrollElRef.current = null;
     };
   }, [endFrame, measureFrame, scrollFrame]);
@@ -309,20 +307,21 @@ function MacMessageListInner<T>(
       if (onViewableItemsChanged) {
         const topIdx = data.length - 1 - vis.firstVisible;
         const topItem = data[topIdx];
-        if (topItem !== undefined) {
-          onScrollBeginDrag?.();
-          onViewableItemsChanged({ viewableItems: [{ item: topItem, index: topIdx }] });
-          if (dragTimerRef.current !== null) clearTimeout(dragTimerRef.current);
-          dragTimerRef.current = setTimeout(() => { dragTimerRef.current = null; onScrollEndDrag?.(); }, 180);
-        }
+        if (topItem !== undefined) onViewableItemsChanged({ viewableItems: [{ item: topItem, index: topIdx }] });
       }
     }
     checkEndRef.current();
     if (onStartReached && n > 0 && distBottom <= h * onStartReachedThreshold) onStartReached();
     scrollFrame.schedule();
-  }, [data, n, onScrollBeginDrag, onScrollEndDrag, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
+  }, [data, n, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
 
   const dropGoal = useCallback(() => { goalRef.current = null; }, []);
+  // Only the wheel is a scroll by hand. The list also scrolls itself, on every open and arrival.
+  const handleWheel = (): void => {
+    dropGoal();
+    onScrollBeginDrag?.();
+    onScrollEndDrag?.();
+  };
 
   const visibleNodes: ReactNode[] = [];
   for (let d = slice.start; d < slice.end; d++) {
@@ -345,7 +344,7 @@ function MacMessageListInner<T>(
       ref={assignScrollRef}
       data-testid={testID}
       onScroll={handleScroll}
-      onWheel={dropGoal}
+      onWheel={handleWheel}
       onPointerDown={dropGoal}
       style={{
         flex: 1,

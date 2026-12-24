@@ -307,3 +307,16 @@ describe("scrolling somewhere on purpose", () => {
     });
   });
 });
+
+test("only the wheel counts as a scroll by hand, so opening a conversation doesn't flash the floating date", () => {
+  let begun = 0;
+  let ended = 0;
+  const props = { onScrollBeginDrag: () => { begun++; }, onScrollEndDrag: () => { ended++; }, onViewableItemsChanged: () => undefined };
+  mount(thread(messages(40), props), 600, (stage) => {
+    stage.frames(4);
+    expect([begun, ended]).toEqual([0, 0]);
+    stage.wheel(-100);
+    stage.frames(2);
+    expect([begun, ended]).toEqual([1, 1]);
+  });
+});
