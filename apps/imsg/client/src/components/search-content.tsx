@@ -22,6 +22,8 @@ import { startWait } from "@/lib/timings";
 
 const accountsApi = anyApi.comma.accounts as unknown as typeof convexApi.comma.accounts;
 const PAGE_SIZE = 50;
+/** How long the typing has to stop before the server is asked. */
+const TYPING_PAUSE_MS = 350;
 
 type SearchRow =
   | { kind: "header"; key: string; label: string }
@@ -96,6 +98,7 @@ export function SearchContent({
     let current = true;
     let asked = 0;
     const landed = startWait("search");
+    let contactsTimer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       setSearching(true);
       const ask = ++asked;
@@ -119,14 +122,19 @@ export function SearchContent({
         lastContactsQueryRef.current = "";
         setRemoteContacts([]);
       } else if (lastContactsQueryRef.current !== trimmed) {
-        lastContactsQueryRef.current = trimmed;
         setRemoteContacts([]);
         if (trimmed.length >= 2) {
-          void api.contacts(trimmed)
-            .then((contactResults) => {
-              if (current) setRemoteContacts(contactResults.slice(0, 6));
-            })
-            .catch(() => undefined);
+          // The copy answers every key by itself. Contacts are the server's, which reads all of them for each search, so
+          // they wait until the typing stops.
+          clearTimeout(contactsTimer);
+          contactsTimer = setTimeout(() => {
+            lastContactsQueryRef.current = trimmed;
+            void api.contacts(trimmed)
+              .then((contactResults) => {
+                if (lastContactsQueryRef.current === trimmed) setRemoteContacts(contactResults.slice(0, 6));
+              })
+              .catch(() => undefined);
+          }, copyReady ? TYPING_PAUSE_MS : 0);
         }
       }
     };
@@ -135,12 +143,14 @@ export function SearchContent({
       const stop = onSearchOutdated(run);
       return () => {
         current = false;
+        clearTimeout(contactsTimer);
         stop();
       };
     }
-    const handle = setTimeout(run, 350);
+    const handle = setTimeout(run, TYPING_PAUSE_MS);
     return () => {
       current = false;
+      clearTimeout(contactsTimer);
       clearTimeout(handle);
     };
   }, [trimmed, minLength, scopeConversation, platform, pageSize, copyReady]);
