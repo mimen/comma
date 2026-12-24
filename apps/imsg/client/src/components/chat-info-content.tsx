@@ -23,6 +23,7 @@ import { copyHandleAction } from "@/lib/copy-handle";
 import { pinChat, renameChat } from "@/lib/chat-actions";
 import { addParticipantOptimistic, removeParticipantOptimistic, type ChatInfoData } from "@/lib/chat-info-optimistic";
 import { chatInfoSnapshot, refreshChatInfo, subscribeChatInfo, updateChatInfo } from "@/lib/chat-info-store";
+import { resolveChatInfo } from "@/lib/chat-info-fallback";
 import { contactService } from "@/lib/contact-service";
 import { useAddChatTag, useWhoIs } from "@/lib/identity";
 import { useLightbox } from "@/lib/lightbox";
@@ -88,12 +89,8 @@ export function ChatInfoContent({
     [conversationId],
   );
   const fetched = useSyncExternalStore(subscribeInfo, getInfoSnapshot, getInfoSnapshot);
-  // The directory already holds the name and people, so Details paints on open; chatInfo refines it.
-  const info = fetched ?? (summary ? {
-    displayName: summary.isGroup ? summary.displayName : null,
-    isGroup: summary.isGroup,
-    participants: summary.participants.map((p) => ({ address: p.address, name: p.name ?? formatAddress(p.address) })),
-  } : null);
+  // The directory / device copy already holds the name, people, and photos, so Details paints on open; chatInfo refines it.
+  const { info, photoByAddress } = resolveChatInfo(summary, fetched);
   const gallery = useQuery(mediaApi.gallery, { conversationId }) ?? [];
   const [gridWidth, setGridWidth] = useState(0);
   const onGridLayout = useCallback((width: number): void => {
@@ -391,7 +388,7 @@ export function ChatInfoContent({
                   style={styles.memberRow}
                   onPress={() => openPerson(p)}
                   onLongPress={() => memberMenu(p)}
-                  leading={<PersonAvatar address={p.address} name={p.name ?? formatAddress(p.address)} size={36} />}
+                  leading={<PersonAvatar address={p.address} name={p.name ?? formatAddress(p.address)} size={36} photoUrl={photoByAddress.get(p.address.toLowerCase())} />}
                   title={p.name ?? formatAddress(p.address)}
                   subtitle={p.name ? formatAddress(p.address) : undefined}
                   trailing={badge ? <SourceIcon badge={badge} /> : undefined}

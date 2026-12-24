@@ -13,7 +13,7 @@ import { pendingClientKey } from "@shared/pending-send";
 import { loadsRemoteImages } from "@shared/platform-profile";
 import type { ChatSummary, ConversationId } from "@shared/types";
 import { isSnoozed, settleActionFor } from "@shared/chat-state";
-import { useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
+import { useConvexAuth, useQuery } from "convex/react";
 import { anyApi, type FunctionReturnType } from "convex/server";
 import { router, useGlobalSearchParams } from "expo-router";
 import { createElement, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type JSX } from "react";
@@ -43,6 +43,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { TriageGeometry } from "@/constants/triage-theme";
 import { useAgentEnabled } from "@/hooks/use-agent";
 import { useConversation } from "@/hooks/use-chat-directory";
+import { useEmailThread } from "@/hooks/use-email-thread";
 import { useTheme } from "@/hooks/use-theme";
 import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
@@ -54,7 +55,7 @@ import { isCopyReady } from "@/lib/copy-start";
 import { startWait } from "@/lib/timings";
 import { markChatUnread, readChat, undoLastAction } from "@/lib/chat-actions";
 import { hasEveryWord, normalizeSearchQuery } from "@/lib/conversation-search";
-import { conversationToChat } from "@/lib/convex-adapters";
+import { conversationToChat, type ConvexConversation, type ConvexMessage } from "@/lib/convex-adapters";
 import { commaApi } from "@/lib/convex-api";
 import { mailSendActionsVia } from "@/lib/mail-send-optimistic";
 import { formatReceiptTime } from "@/lib/format";
@@ -81,8 +82,8 @@ import { showToast } from "@/lib/toast";
  * one line and quoted history behind "•••". A snoozed thread leaves the list until Later brings it back.
  */
 
-type Thread = FunctionReturnType<typeof commaApi.listEmailThreads>["page"][number];
-type Email = FunctionReturnType<typeof commaApi.listMessages>["page"][number];
+type Thread = ConvexConversation;
+type Email = ConvexMessage;
 /** Who a reply that did not go out was to, its subject and its files. */
 type UnsentEmail = NonNullable<FunctionReturnType<typeof commaApi.outboxStatusFor>[number]["email"]>;
 
@@ -120,7 +121,7 @@ export function MailWorkspace({ wide, active = false }: {
     setMailSelection(wide ? selectedId : null);
     return () => setMailSelection(null);
   }, [wide, selectedId]);
-  const { results, status, loadMore } = usePaginatedQuery(commaApi.listEmailThreads, isAuthenticated ? {} : "skip", { initialNumItems: 50 });
+  const { emailThreads: results, emailThreadsStatus: status, loadMoreEmailThreads: loadMore } = useToday();
   // Later takes a thread out of Mail until it comes back, as it leaves every Messages queue.
   const inbox = useMemo(() => results.filter((row) => !isSnoozed(row)), [results]);
   const accounts = useQuery(accountsApi.listAccounts, isAuthenticated ? {} : "skip");
@@ -478,9 +479,11 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
   // Opened from Today, the reader judges images by the same inbox threads Mail does.
   const today = useToday();
   const regular = listed ?? today.regularSenders;
-  const { results, status, loadMore } = usePaginatedQuery(commaApi.listMessages, { conversationId }, { initialNumItems: 25 });
-  const messages = useMemo(() => [...results].sort((a, b) => a.dateCreated - b.dateCreated), [results]);
-  const conversation = useQuery(commaApi.getConversation, { conversationId });
+  const listedConversation = useMemo(
+    () => today.emailThreads.find((row) => row._id === conversationId),
+    [today.emailThreads, conversationId],
+  );
+  const { messages, conversation, status, loadMore } = useEmailThread(conversationId, listedConversation);
   const draft = useQuery(commaApi.getDraft, { conversationId });
   const accounts = useQuery(accountsApi.listAccounts, {});
   const [composing, setComposing] = useState<ComposerStart | null>(() => keptReply(conversationId));
@@ -876,13 +879,24 @@ function SendState({ clientKey, state, onEdit }: { clientKey: string; state: Non
 /** The cleaned HTML in a sandboxed iframe that runs no scripts, its quotes folded, sized to its content as they open. */
 function EmailFrame({ html, images, inline, title }: { html: string; images: boolean; inline: Readonly<Record<string, string>>; title: string }): JSX.Element {
   const [height, setHeight] = useState(120);
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const iframeRef = useCallback((node: HTMLIFrameElement | null) => {
+    if (!node) return;
+    return () => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
+    };
+  }, []);
   return createElement("iframe", {
+    ref: iframeRef,
     title,
     srcDoc: emailDocument(html, { images, inline }),
     sandbox: EMAIL_SANDBOX,
     referrerPolicy: "no-referrer",
     style: { border: 0, width: "100%", height, background: "transparent", borderRadius: 8 },
     onLoad: (event: { currentTarget: HTMLIFrameElement }) => {
+      observerRef.current?.disconnect();
+      observerRef.current = null;
       const doc = event.currentTarget.contentDocument;
       if (!doc) return;
       foldQuotes(doc);
@@ -890,7 +904,9 @@ function EmailFrame({ html, images, inline, title }: { html: string; images: boo
       const fit = () => setHeight(doc.body.scrollHeight + 4);
       // An observer, not a `toggle` listener: WebKit (the desktop app, iOS) runs no listener in a document whose sandbox
       // bars scripts, so an opened quote stayed clipped at the folded height. It also follows a reflow and a late image.
-      new ResizeObserver(fit).observe(doc.body);
+      const observer = new ResizeObserver(fit);
+      observer.observe(doc.body);
+      observerRef.current = observer;
       fit();
     },
   });
