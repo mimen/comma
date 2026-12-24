@@ -46,6 +46,7 @@ function makeFakeStore() {
       clears += 1;
       map.clear();
     },
+    ids: async () => [...map.keys()],
   };
   return {
     store,
@@ -288,6 +289,20 @@ describe("thumbnail-cache", () => {
     expect(fakeBytes.map.has(await hashThumbnailId("p1"))).toBe(false);
     expect(fakeBytes.map.has(await hashThumbnailId("p2"))).toBe(true);
     expect(fakeBytes.map.has(await hashThumbnailId("p3"))).toBe(true);
+  });
+
+  test("photos kept by two windows at once are all gone after 30 days", async () => {
+    const fake = makeFakeStore();
+    const open = (now: number) => createThumbnailCache({ keyOf: async () => makeKey(9), openStore: async () => fake.store, now: () => now });
+    const [first, second] = [open(BASE_NOW), open(BASE_NOW)];
+    await first.readEntry("nothing");
+    await second.readEntry("nothing");
+    for (let i = 0; i < 3; i++) {
+      await first.putBytes(`first-${i}`, new Uint8Array([1]), "image/jpeg", BASE_NOW);
+      await second.putBytes(`second-${i}`, new Uint8Array([2]), "image/jpeg", BASE_NOW);
+    }
+    await open(BASE_NOW + 31 * DAY_MS).readEntry("nothing");
+    expect([...fake.map.keys()].filter((id) => id !== THUMBNAIL_INDEX_ID)).toEqual([]);
   });
 
   test("throttles background warming to maxConcurrent and skips > 30d photos", async () => {
