@@ -75,6 +75,8 @@ export interface ThumbnailCache {
   putBytes(rawId: string, bytes: Uint8Array, mimeType: string, messageDateCreated: number): Promise<boolean>;
   /** Reads and decrypts a cached entry (null if absent, expired, or undecryptable). */
   readEntry(rawId: string): Promise<{ bytes: Uint8Array; mimeType: string; messageDateCreated: number; cachedAt: number } | null>;
+  /** Forgets these for good, from memory and from disk, even if one is still being fetched. */
+  drop(rawIds: readonly string[]): Promise<void>;
   /** Wipes every in-memory and on-disk thumbnail entry and revokes all active object URLs. */
   clear(): Promise<void>;
   /** Waits for all queued background fetches/writes to settle (primarily for tests). */
@@ -233,6 +235,8 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
   let activeFetches = 0;
   const inflightOps = new Set<Promise<unknown>>();
   let generation = 0;
+  /** Dropped while this page is open. A fetch under way may still come back with one. */
+  const dropped = new Set<string>();
 
   const track = <T>(p: Promise<T>): Promise<T> => {
     inflightOps.add(p);
@@ -359,6 +363,7 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
   ): Promise<boolean> => {
     const runGen = generation;
     const currentNow = now();
+    if (dropped.has(rawId)) return false;
     if (bytes.length === 0 || bytes.length > maxBytes || !isWithinThumbnailWindow(messageDateCreated, currentNow, maxAgeMs)) {
       return false;
     }
@@ -389,8 +394,12 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
     if (runGen !== generation || backend.mode !== "disk") return true;
     const hashed = await hashThumbnailId(rawId);
     const sealed = await backend.cipher.seal(encodeEnvelope(bytes, { m: mimeType, d: messageDateCreated, c: currentNow }));
-    if (runGen !== generation) return false;
+    if (runGen !== generation || dropped.has(rawId)) return false;
     await backend.store.put(hashed, sealed);
+    if (dropped.has(rawId)) {
+      await backend.store.remove(hashed);
+      return false;
+    }
     backend.index.set(hashed, { h: hashed, d: messageDateCreated, c: currentNow, b: bytes.length });
     await evictDisk(backend, false);
     await persistIndex(backend);
@@ -472,7 +481,7 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
   };
 
   const enqueueWarm = (rawId: string, remoteUrl: string, messageDateCreated: number): void => {
-    if (!remoteUrl || queuedFetches.has(rawId)) return;
+    if (!remoteUrl || queuedFetches.has(rawId) || dropped.has(rawId)) return;
     if (!isOnline() || !isWithinThumbnailWindow(messageDateCreated, now(), maxAgeMs)) return;
     queuedFetches.add(rawId);
     fetchQueue.push({ rawId, remoteUrl, messageDateCreated });
@@ -547,6 +556,26 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
     },
     putBytes,
     readEntry,
+    async drop(rawIds) {
+      for (const rawId of rawIds) {
+        dropped.add(rawId);
+        const slot = slots.get(rawId);
+        if (!slot) continue;
+        if (slot.objectUrl) revokeObjectUrl(slot.objectUrl);
+        slot.objectUrl = null;
+        slot.bytes = new Uint8Array(0);
+        if (slot.refs === 0) slots.delete(rawId);
+        emit(slot);
+      }
+      const backend = await loadBackend();
+      if (backend.mode !== "disk") return;
+      await Promise.all(rawIds.map(async (rawId) => {
+        const hashed = await hashThumbnailId(rawId);
+        await backend.store.remove(hashed);
+        backend.index.delete(hashed);
+      }));
+      await persistIndex(backend);
+    },
     async clear() {
       generation += 1;
       fetchQueue.length = 0;

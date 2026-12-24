@@ -238,4 +238,11 @@ export function clearCopyThumbnails(): Promise<void> {
     .catch(() => undefined);
 }
 
+/** Drops the kept thumbnails of messages that were deleted or unsent. */
+export function dropCopyThumbnails(guids: readonly string[]): Promise<void> {
+  return import("@/device-copy/thumbnail-cache")
+    .then(({ sharedThumbnailCache }) => sharedThumbnailCache().drop(guids))
+    .catch(() => undefined);
+}
+
 export type { CopyLink, SideBySide };

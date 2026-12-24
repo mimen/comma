@@ -24,6 +24,8 @@ export type FromWorker =
   | { type: "rows"; id: number; ids: string[]; changed: { _id: string }[]; rest: unknown; complete: boolean }
   /** The copy is erasing itself, and what the page keeps beside it goes too. */
   | { type: "erased" }
+  /** Attachments, by guid, whose message was deleted or unsent. */
+  | { type: "photos_gone"; guids: readonly string[] }
   /** The copy can't run here, so nothing should wait for it. `neverOpens`: the database said so three times in a row. */
   | { type: "unavailable"; message: string; neverOpens?: boolean };
 
