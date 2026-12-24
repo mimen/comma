@@ -340,3 +340,95 @@ describe("nativeStorage", () => {
     expect(dec(await w2.get("meta", "meta"))).toBe("after-crash");
   });
 });
+
+/** A disk as Expo's is on iOS: a write lands in two halves, an overwriting move removes the old file first, and room runs out. */
+function phoneDisk() {
+  const files = new Map<string, Uint8Array>();
+  const at = (parts: readonly string[]) => parts.join("/");
+  const used = () => [...files.values()].reduce((sum, file) => sum + file.length, 0);
+  let steps = 0;
+  let killAt = Infinity;
+  let room = Infinity;
+  const step = () => { if (++steps >= killAt) throw new Error("killed"); };
+  const fs: NativeFs = {
+    async readBytes(parts) { if (steps >= killAt) throw new Error("killed"); return files.get(at(parts))?.slice() ?? null; },
+    async writeBytes(parts, bytes) {
+      step();
+      if (used() - (files.get(at(parts))?.length ?? 0) + bytes.length > room) throw new Error("No space left on device");
+      files.set(at(parts), bytes.slice(0, bytes.length >> 1));
+      step();
+      files.set(at(parts), bytes.slice());
+    },
+    async renameFile(from, to) {
+      step();
+      const bytes = files.get(at(from));
+      if (!bytes) throw new Error(`no file ${at(from)}`);
+      files.delete(at(to));
+      step();
+      files.set(at(to), bytes);
+      files.delete(at(from));
+    },
+    async removeFile(parts) { step(); files.delete(at(parts)); },
+    async removeDir(parts) { for (const key of [...files.keys()]) if (key.startsWith(`${at(parts)}/`)) { step(); files.delete(key); } },
+    async ensureDir() {},
+    async listNames(parts) { return [...new Set([...files.keys()].filter((key) => key.startsWith(`${at(parts)}/`)).map((key) => key.slice(at(parts).length + 1).split("/")[0]!))]; },
+  };
+  return { fs, files, used, killAfter(count: number) { steps = 0; killAt = count; }, steps: () => steps, setRoom(bytes: number) { room = bytes; } };
+}
+
+describe("on a phone", () => {
+  const cipher = nativeCipher();
+  const put = async (store: string, key: string, text: string | null) => ({ store, key, value: text === null ? null : await cipher.seal(enc(text)) });
+  const read = async (fs: NativeFs) => {
+    const storage = nativeStorage(fs);
+    const out: string[] = [];
+    for (const store of ["meta", "rows", "messages"]) for (const [key, value] of await storage.entries(store)) out.push(`${key}=${dec(await cipher.open(value))}`);
+    return out.sort().join(" ");
+  };
+  const started = async () => {
+    const disk = phoneDisk();
+    await nativeStorage(disk.fs).commit([await put("meta", "meta", "place 1"), await put("rows", "a", "a1"), await put("rows", "gone", "g1"), await put("messages", "c1", "one")]);
+    return disk;
+  };
+  const change = async () => [await put("rows", "a", "a2"), await put("rows", "gone", null), await put("rows", "new", "n2"), await put("messages", "c1", "one two"), await put("meta", "meta", "place 2")];
+  const OLD = "a=a1 c1=one gone=g1 meta=place 1";
+  const NEW = "a=a2 c1=one two meta=place 2 new=n2";
+
+  test("killed at any step of a write, and again while putting it right, it holds the old copy or the new one", async () => {
+    const seen = new Set<string>();
+    for (let first = 1; first <= 30; first++) for (let second = 1; second <= 30; second++) {
+      const disk = await started();
+      disk.killAfter(first);
+      await nativeStorage(disk.fs).commit(await change()).catch(() => undefined);
+      disk.killAfter(second);
+      await read(disk.fs).catch(() => undefined);
+      disk.killAfter(Infinity);
+      seen.add(await read(disk.fs));
+    }
+    expect([...seen].sort()).toEqual([OLD, NEW]);
+  });
+
+  test("a disk that fills up in the middle of a write leaves everything readable", async () => {
+    const seen = new Set<string>();
+    for (let spare = 0; spare < 1_000; spare += 10) {
+      const disk = await started();
+      disk.setRoom(disk.used() + spare);
+      await nativeStorage(disk.fs).commit(await change()).catch(() => undefined);
+      seen.add(await read(disk.fs));
+    }
+    expect([...seen].sort()).toEqual([OLD, NEW]);
+  });
+
+  test("a staged file that was lost takes its old record with it, and the storage still opens", async () => {
+    const disk = await started();
+    // Killed one step later each time, until it is killed just after the log is written.
+    let kill = 1;
+    for (; !disk.files.has("tx-log.bin"); kill++) {
+      disk.killAfter(kill);
+      await nativeStorage(disk.fs).commit(await change()).catch(() => undefined);
+    }
+    disk.killAfter(Infinity);
+    for (const key of [...disk.files.keys()]) if (key.startsWith("stage/") && key.endsWith("/0.bin")) disk.files.delete(key);
+    expect(await read(disk.fs)).toBe("c1=one two meta=place 2 new=n2");
+  });
+});
