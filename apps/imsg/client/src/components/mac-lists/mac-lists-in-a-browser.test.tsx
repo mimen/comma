@@ -216,3 +216,10 @@ describe("resting at the newest message", () => {
     });
   });
 });
+
+test("a conversation of a few messages sits just above the composer, not at the top of the pane", () => {
+  mount(thread(messages(3, () => 40), { contentContainerStyle: { paddingVertical: 16 } }), 600, (stage) => {
+    stage.frames(4);
+    expect(stage.row("m2")!.bottom).toBe(600 - 16);
+  });
+});
