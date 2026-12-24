@@ -35,23 +35,15 @@ export interface MacConversationListProps<T> {
   readonly renderItem: (info: { item: T; index: number }) => ReactNode;
   readonly estimateItemHeight?: (item: T) => number;
   readonly ListHeaderComponent?: ReactNode;
-  readonly ListFooterComponent?: ReactNode;
   readonly ListEmptyComponent?: ReactNode;
   readonly contentContainerStyle?: {
     readonly paddingTop?: number;
     readonly paddingBottom?: number;
     readonly paddingHorizontal?: number;
-    readonly paddingLeft?: number;
-    readonly paddingRight?: number;
   };
   readonly onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
-  readonly onContentSizeChange?: (width: number, height: number) => void;
   readonly onScroll?: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
   readonly onViewableItemsChanged?: (info: { viewableItems: ViewToken[] }) => void;
-  readonly onEndReached?: () => void;
-  readonly onEndReachedThreshold?: number;
-  /** False where the pane draws a scrollbar of its own. */
-  readonly showsVerticalScrollIndicator?: boolean;
 }
 
 function MacConversationListInner<T>(
@@ -62,16 +54,11 @@ function MacConversationListInner<T>(
     renderItem,
     estimateItemHeight,
     ListHeaderComponent,
-    ListFooterComponent,
     ListEmptyComponent,
     contentContainerStyle,
     onLayout,
-    onContentSizeChange,
     onScroll,
     onViewableItemsChanged,
-    onEndReached,
-    onEndReachedThreshold = 0.5,
-    showsVerticalScrollIndicator = true,
   }: MacConversationListProps<T>,
   ref: Ref<MacConversationListHandle>,
 ): ReactElement {
@@ -101,37 +88,8 @@ function MacConversationListInner<T>(
   const padTop = contentContainerStyle?.paddingTop ?? 0;
   const padBottom = contentContainerStyle?.paddingBottom ?? 0;
   const padH = contentContainerStyle?.paddingHorizontal ?? 0;
-  const padLeft = contentContainerStyle?.paddingLeft ?? padH;
-  const padRight = contentContainerStyle?.paddingRight ?? padH;
   const headerOffset = headerHRef.current + padTop;
   const slice = visibleRange(layout, Math.max(0, scrollTop - headerOffset), viewportH, OVERSCAN);
-  const endReachedLenRef = useRef(-1);
-  const lastContentHRef = useRef(-1);
-  const contentHeight = headerOffset + layout.totalHeight + padBottom;
-
-  const checkEnd = (): void => {
-    const el = scrollElRef.current;
-    if (!el || el.clientHeight === 0 || !onEndReached || data.length === 0) return;
-    const left = el.scrollHeight - el.clientHeight - el.scrollTop;
-    // Leaving the end asks again on the next visit: the last request may have been turned down or lost.
-    if (left > el.clientHeight * onEndReachedThreshold) endReachedLenRef.current = -1;
-    else if (endReachedLenRef.current !== data.length) {
-      endReachedLenRef.current = data.length;
-      onEndReached();
-    }
-  };
-  const checkEndRef = useRef(checkEnd);
-  checkEndRef.current = checkEnd;
-  // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
-  const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
-  // A new function for each draw, so React calls it again and what follows a draw runs after every one.
-  const contentRef = (el: HTMLDivElement | null): void => {
-    if (!el) return;
-    endFrame.schedule();
-    if (!onContentSizeChange || Math.abs(lastContentHRef.current - contentHeight) < 1) return;
-    lastContentHRef.current = contentHeight;
-    onContentSizeChange(scrollElRef.current?.clientWidth ?? 0, contentHeight);
-  };
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -178,7 +136,6 @@ function MacConversationListInner<T>(
       const h = el.clientHeight;
       if (h > 0) {
         setViewportH((prev) => (Math.abs(prev - h) >= 1 ? h : prev));
-        endFrame.schedule();
         onLayoutRef.current?.({ nativeEvent: { layout: { width: el.clientWidth, height: h } } });
       }
     };
@@ -204,10 +161,9 @@ function MacConversationListInner<T>(
       if (itemObsRef.current === itemObs) itemObsRef.current = null;
       scrollFrame.cancel();
       measureFrame.cancel();
-      endFrame.cancel();
       if (scrollElRef.current === el) scrollElRef.current = null;
     };
-  }, [endFrame, measureFrame, recordHeight, scrollFrame]);
+  }, [measureFrame, recordHeight, scrollFrame]);
 
   const measureNodeRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
@@ -247,7 +203,6 @@ function MacConversationListInner<T>(
       }
       onViewableItemsChanged({ viewableItems });
     }
-    checkEndRef.current();
     scrollFrame.schedule();
   }, [data, keys, onScroll, onViewableItemsChanged, scrollFrame]);
 
@@ -275,10 +230,11 @@ function MacConversationListInner<T>(
         flex: 1,
         overflowY: "auto",
         overflowX: "hidden",
-        scrollbarWidth: showsVerticalScrollIndicator ? undefined : "none",
+        // The pane draws its own.
+        scrollbarWidth: "none",
         position: "relative",
-        paddingLeft: padLeft,
-        paddingRight: padRight,
+        paddingLeft: padH,
+        paddingRight: padH,
         paddingTop: padTop,
         paddingBottom: padBottom,
         boxSizing: "border-box",
@@ -286,11 +242,10 @@ function MacConversationListInner<T>(
     >
       {ListHeaderComponent ? <div data-mac-row-key="__header__" ref={measureNodeRef}>{ListHeaderComponent}</div> : null}
       {data.length === 0 ? (
-        <div ref={contentRef} style={{ display: "contents" }}>{ListEmptyComponent ?? null}</div>
+        ListEmptyComponent ?? null
       ) : (
-        <div ref={contentRef} style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>{visibleNodes}</div>
+        <div style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>{visibleNodes}</div>
       )}
-      {ListFooterComponent ?? null}
     </div>
   );
 }

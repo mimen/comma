@@ -549,7 +549,6 @@ export function ConversationListPane({
           data={loading ? EMPTY_LIST : rows}
           keyExtractor={rowKey}
           estimateItemHeight={estimateInboxRowHeight}
-          showsVerticalScrollIndicator={false}
           contentContainerStyle={listContentStyle}
           onLayout={(e) => viewport.onLayout(e.nativeEvent.layout.height)}
           onScroll={viewport.onScroll}
