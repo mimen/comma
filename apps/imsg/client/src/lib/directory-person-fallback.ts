@@ -20,7 +20,11 @@ export function directoryWhoIsFallback(
   const matchedParticipant = matchingChats
     .flatMap((c) => c.participants)
     .find((p) => addressesMatch(p.address, trimmed) && p.name);
-  const displayName = matchedParticipant?.name ?? (direct?.known ? direct.displayName : undefined) ?? name ?? formatAddress(trimmed);
+  // A header without a name passes the number for one.
+  const givenName = name && name !== formatAddress(trimmed) && !addressesMatch(name, trimmed) ? name : undefined;
+  const displayName = matchedParticipant?.name ?? (direct?.known ? direct.displayName : undefined) ?? givenName;
+  // Nobody the device knows. Only the server can say whether this is someone.
+  if (!displayName) return undefined;
   const isEmail = trimmed.includes("@");
   return {
     found: true,
