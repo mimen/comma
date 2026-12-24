@@ -292,6 +292,18 @@ describe("an email thread over the device copy", () => {
     });
   });
 
+  test("archiving the open thread never leaves the reader without its conversation", async () => {
+    const listed = thread(MAIL, 5_000);
+    await withThread(mails(2), async ({ renders, list }) => {
+      expect(renders.at(-1)!.conversation?._id).toBe(listed._id);
+      const from = renders.length;
+      // Archive takes the thread out of the inbox list the reader was handed its row from.
+      await list(undefined);
+      // Without it the Archive button goes, and an email with images loads again with them blocked.
+      expect(renders.slice(from).map((shown) => shown.conversation?._id as string)).toEqual(renders.slice(from).map(() => MAIL));
+    }, undefined, listed);
+  });
+
   test("rows the server has answered are still corrected after the copy has paged further back", async () => {
     const rows = mails(120);
     await withThread(rows, async ({ seen, server, copyHolds, time, sideBySide }) => {
