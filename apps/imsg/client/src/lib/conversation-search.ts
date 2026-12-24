@@ -1,4 +1,6 @@
 import type { ConversationId } from "@shared/types";
+import { fold, searchWords } from "./search-words";
+
 /**
  * Pure state machine for Messages (inbox) search — the policy half of the
  * search feature, extracted so "what clears search" and "which deep results
@@ -44,8 +46,8 @@ export function normalizeSearchQuery(query: string): string {
  * message saying "Nick" or "chase". A deep match must contain every word.
  */
 export function hasEveryWord(text: string, query: string): boolean {
-  const haystack = text.toLowerCase();
-  return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
+  const haystack = fold(text);
+  return searchWords(query).every((word) => haystack.includes(word));
 }
 
 export function conversationSearchReducer(

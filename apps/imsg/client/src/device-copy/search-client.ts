@@ -3,6 +3,7 @@ import type { ChatSummary, Contact, ConversationId, Platform } from "@shared/typ
 import type { SearchHit } from "@/lib/api";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
 import { getCopyLink, isCopyCaughtUp, isCopyReady, onCopyState } from "@/lib/copy-start";
+import { fold, searchWords } from "@/lib/search-words";
 
 export interface CopySearchOpts {
   readonly count: number;
@@ -134,22 +135,20 @@ export function onSearchOutdated(again: () => void): () => void {
   return stop;
 }
 
-const foldText = (text: string): string => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
 /** Matches contacts locally from the loaded conversation directory so Contacts paint offline and immediately. */
 export function localDirectoryContacts(
   directory: readonly ChatSummary[] | null | undefined,
   query: string,
   limit = 6,
 ): Contact[] {
-  const words = foldText(query).split(/\s+/).filter(Boolean);
+  const words = searchWords(query);
   if (words.length === 0 || !directory?.length) return [];
   const out: Contact[] = [];
   for (const chat of directory) {
     for (const participant of chat.participants) {
       const name = participant.name ?? (!chat.isGroup && chat.known ? chat.displayName : null);
       const address = participant.address;
-      const hay = foldText(`${name ?? ""} ${address}`);
+      const hay = fold(`${name ?? ""} ${address}`);
       if (!words.every((w) => hay.includes(w))) continue;
       if (out.some((existing) => addressesMatch(existing.address, address))) continue;
       out.push({

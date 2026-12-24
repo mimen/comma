@@ -108,7 +108,9 @@ export interface Answer {
 
 /**
  * Search. The query is split on whitespace. A message matches when its `text` contains every word, ignoring case and
- * accents (NFD with marks removed, then lower case). Words match anywhere in the text, so "lem" finds "lemon".
+ * accents (NFD with marks removed, then lower case) and which form of a quote, apostrophe or hyphen was written.
+ * Punctuation around a word is not part of it, and a word that is only punctuation counts when there is no other
+ * (lib/search-words.ts). Words match anywhere in the text, so "lem" finds "lemon".
  * Unsent messages and associated ones (tapbacks) never match. Equal dates order by `_creationTime`, newest first.
  * Everything the old search returns must be in the answer, except where it matched by its own stemming or typo rules.
  */
