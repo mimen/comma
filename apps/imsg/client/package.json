@@ -29,6 +29,7 @@
     "expo-system-ui": "~57.0.4",
     "expo-updates": "~57.0.29",
     "expo-video": "~57.0.5",
+    "libphonenumber-js": "1.13.14",
     "marked": "^18.1.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
