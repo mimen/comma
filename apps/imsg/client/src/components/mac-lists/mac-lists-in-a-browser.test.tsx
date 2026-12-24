@@ -223,3 +223,40 @@ test("a conversation of a few messages sits just above the composer, not at the 
     expect(stage.row("m2")!.bottom).toBe(600 - 16);
   });
 });
+
+describe("asking for the next page", () => {
+  test("a first page too short to scroll asks for more by itself", () => {
+    for (const make of [thread, list]) {
+      let asked = 0;
+      mount(make(messages(8), { onEndReached: () => { asked++; } }), 600, (stage) => {
+        stage.frames(4);
+        expect(asked).toBe(1);
+      });
+    }
+  });
+
+  test("a request that was turned down is made again on the next visit to that end", () => {
+    let asked = 0;
+    const items = messages(80);
+    const estimateItemHeight = () => 50;
+    mount(thread(items, { estimateItemHeight, onEndReached: () => { asked++; } }), 600, (stage) => {
+      stage.frames(4);
+      for (const delta of [-3300, 2500, -2500]) { stage.wheel(delta); stage.frames(3); }
+      expect(asked).toBe(2);
+    });
+    asked = 0;
+    mount(list(items, { estimateItemHeight, onEndReached: () => { asked++; } }), 600, (stage) => {
+      stage.frames(4);
+      for (const delta of [3300, -2500, 2500]) { stage.wheel(delta); stage.frames(3); }
+      expect(asked).toBe(2);
+    });
+  });
+
+  test("a hidden pane asks for nothing", () => {
+    let asked = 0;
+    mount(thread(messages(8), { onEndReached: () => { asked++; } }), 0, (stage) => {
+      stage.frames(4);
+      expect(asked).toBe(0);
+    });
+  });
+});
