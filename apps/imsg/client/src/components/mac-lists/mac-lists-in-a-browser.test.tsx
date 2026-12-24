@@ -196,6 +196,23 @@ describe("reading older messages", () => {
   });
 });
 
+test("one row above the screen grows as another below it shrinks by as much, and what is being read stays put", () => {
+  const items = messages(60);
+  mount(thread(items), 600, (stage) => {
+    stage.frames(3);
+    stage.wheel(-1_000);
+    stage.frames(3);
+    const drawn = [...stage.el.querySelectorAll<HTMLElement>("[data-row]")].map((el) => el.dataset.row!);
+    const above = drawn.filter((id) => stage.row(id)!.bottom < 0)[0]!;
+    const below = drawn.filter((id) => stage.row(id)!.top > 600).at(-1)!;
+    const reading = drawn.find((id) => stage.row(id)!.top > 100)!;
+    const before = stage.row(reading)!.top;
+    stage.render(thread(grow(grow(items, above, 90), below, 10)));
+    stage.frames(3);
+    expect(stage.row(reading)!.top).toBe(before);
+  });
+});
+
 test("scrolling back through the pages builds each message about once, not again with every page", () => {
   const built = new Map<string, number>();
   function Row({ item }: { item: Item }): ReactNode {

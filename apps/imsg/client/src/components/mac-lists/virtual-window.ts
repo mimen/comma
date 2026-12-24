@@ -40,6 +40,12 @@ export function computeOffsets(
   return { offsets, heights, totalHeight: y };
 }
 
+/** Whether every row is where it was. Equal totals are not enough: one row can grow as another shrinks. */
+export function samePlaces(keysA: readonly string[], a: OffsetLayout, keysB: readonly string[], b: OffsetLayout): boolean {
+  return a.totalHeight === b.totalHeight && keysA.length === keysB.length
+    && keysB.every((key, i) => key === keysA[i] && b.offsets[i] === a.offsets[i]);
+}
+
 export function findIndexAtOffset(layout: OffsetLayout, targetY: number): number {
   const { offsets, heights } = layout;
   const n = offsets.length;
