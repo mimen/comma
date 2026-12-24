@@ -91,6 +91,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   await import("@/lib/conversation-state");
   const { ChatDirectoryContext, useConversation } = await import("./use-chat-directory");
   const { useThread } = await import("./use-thread");
+  const { useEmailRead } = await import("./use-email-read");
   const { useThreadReads } = await import("./use-thread-reads");
 
   const asRow = (row: Row) => ({
@@ -501,6 +502,27 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
       expect(server.reads).toHaveLength(1);
     });
   }
+
+  test("an email opened with nobody looking is read once, when the person looks", async () => {
+    function Reader() {
+      useEmailRead({ conversationId: A, opened: true, messages: [{ guid: "a1", dateCreated: 1_000 }], active: eyes.front });
+      return null;
+    }
+    const turn = (next: Partial<typeof eyes>) => act(async () => {
+      Object.assign(eyes, next);
+      window.dispatchEvent(new dom.window.Event("focus"));
+      root.render(createElement(Reader));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    await turn({ focused: false });
+    await turn({ focused: true, front: false });
+    expect(server.reads).toEqual([]);
+    await turn({ front: true });
+    expect(server.unread(A)).toEqual([]);
+    await turn({ focused: false });
+    await turn({ focused: true });
+    expect(server.reads).toHaveLength(1);
+  });
 
   test("left before the messages had loaded: one that came meanwhile is read on coming back", async () => {
     copy.rows = [];
