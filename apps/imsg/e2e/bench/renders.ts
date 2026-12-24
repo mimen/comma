@@ -7,7 +7,7 @@ export interface Renders { commits: number; components: number; threadView: numb
 /**
  * Page init script: a stand-in React DevTools hook that counts, per commit, the thread components that
  * actually ran into `window.__renders`. Names are minified, so components are told apart by their props.
- * A row is the element a thread cell draws, the fiber carrying Reanimated's `entering` prop.
+ * A row is the thread's own row component, whichever list draws it.
  * A fiber rendered when it mounted or carries PerformedWork; a subtree whose child pointer did not
  * change bailed out and is skipped, the same test React DevTools uses.
  */
@@ -17,14 +17,8 @@ export const renderCounter = (): void => {
   w.__renders = { commits: 0, components: 0, threadView: 0, cells: 0, rows: 0, bubbles: 0, composer: 0 };
   const COMPONENT_TAGS = new Set([0, 1, 11, 15]);
   const PERFORMED_WORK = 1;
-  const isThreadCell = (props: Record<string, unknown> | null | undefined): boolean =>
-    !!props && "cellKey" in props && "renderItem" in props && !!props.item && typeof props.item === "object" && "groupStart" in props.item;
-  const kind = (fiber: Fiber, props: Record<string, unknown>): keyof Renders | null => {
-    if ("entering" in props) {
-      if (fiber.return?.memoizedProps && "entering" in fiber.return.memoizedProps) return null;
-      for (let up = fiber.return, depth = 0; up && depth < 10; up = up.return, depth++) if (isThreadCell(up.memoizedProps)) return "rows";
-      return null;
-    }
+  const kind = (props: Record<string, unknown>): keyof Renders | null => {
+    if ("columnW" in props && !!props.row && typeof props.row === "object" && "groupStart" in props.row) return "rows";
     if ("cellKey" in props && "renderItem" in props) {
       const item = props.item as Record<string, unknown> | undefined;
       return item && "groupStart" in item ? "cells" : null;
@@ -86,7 +80,7 @@ export const renderCounter = (): void => {
         w.__renderRoots![root!] = (w.__renderRoots![root!] ?? 0) + 1;
         if (prev !== null && w.__renderWhy?.name === label(next)) w.__renderWhy.log.push(why(next, prev, inside));
       }
-      const name = kind(next, next.memoizedProps);
+      const name = kind(next.memoizedProps);
       if (name) w.__renders[name]++;
     }
     if (prev !== null && next.child === prev.child) return;
