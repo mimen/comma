@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { Pressable, StyleSheet, Text, View } from "react-native";
@@ -108,10 +109,11 @@ export default function ChatScreen(): React.JSX.Element | null {
     isGroup: chat?.isGroup ?? false,
     address: chat ? dmAddress(chat) : null,
   });
-  const jumpTarget: JumpTarget | null =
-    params.targetGuid && params.targetDate
-      ? { guid: params.targetGuid, dateCreated: Number(params.targetDate) }
-      : null;
+  const { targetGuid, targetDate } = params;
+  const jumpTarget = useMemo<JumpTarget | null>(
+    () => (targetGuid && targetDate ? { guid: targetGuid, dateCreated: Number(targetDate) } : null),
+    [targetGuid, targetDate],
+  );
   if (wide) return null;
   if (chat === null) {
     return (

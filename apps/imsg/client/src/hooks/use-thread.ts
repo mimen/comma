@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import type { ChatSummary, ConversationId } from "@shared/types";
 import { sameValue } from "@/lib/same-rows";
 import { useConversation } from "./use-chat-directory";
+import { useJump } from "./use-jump";
 import { type JumpTarget, useMessages } from "./use-messages";
 import { useThreadReads } from "./use-thread-reads";
 
@@ -37,7 +38,8 @@ interface OpenThread {
  */
 export function useThread({ conversationId, jumpTarget = null, previewOnly = false, headerChat = null }: OpenThread) {
   const conversation = useConversation(conversationId);
-  const { newestMessages, loadOlder, loadNewer, ...rest } = useMessages(conversationId, jumpTarget);
+  const { target, leave } = useJump(jumpTarget);
+  const { newestMessages, loadOlder, loadNewer, ...rest } = useMessages(conversationId, target);
   // Where the unread run began, as the conversation stood when it opened: the read below zeroes the live count, and
   // with it the divider and the scroll to the oldest unread message.
   const [opened, setOpened] = useState<{ conversationId: ConversationId; firstUnreadAt: number | null; unreadCount: number } | null>(null);
@@ -51,6 +53,9 @@ export function useThread({ conversationId, jumpTarget = null, previewOnly = fal
     conversation: useKept(conversation && threadChat(conversation)),
     headerChat: useKept(headerChat && threadChat(headerChat)),
     opened: opened?.conversationId === conversationId ? opened : null,
+    /** The message it was opened at, until something is sent from there. */
+    target,
+    leaveJump: leave,
     thread: useKept({ ...rest, loadOlder: useLatest(loadOlder), loadNewer: useLatest(loadNewer) }),
   };
 }

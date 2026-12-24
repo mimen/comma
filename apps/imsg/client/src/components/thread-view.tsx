@@ -142,6 +142,8 @@ const ThreadBody = memo(function ThreadBody({
   conversationId,
   isGroup,
   jumpTarget = null,
+  target,
+  leaveJump,
   headerChat,
   lensLabel,
   advancedFrom,
@@ -231,6 +233,11 @@ const ThreadBody = memo(function ThreadBody({
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
     });
   }, []);
+  /** Something was sent, so the newest messages are what to look at, also from an old one. */
+  const followSend = useCallback(() => {
+    leaveJump();
+    scrollToLatest();
+  }, [leaveJump, scrollToLatest]);
 
   const [prevConversationId, setPrevConversationId] = useState(conversationId);
   if (prevConversationId !== conversationId) {
@@ -375,16 +382,20 @@ const ThreadBody = memo(function ThreadBody({
   // Jump-to-message: once the around-window loads, scroll the target into view.
   const jumped = useRef<string | null>(null);
   useEffect(() => {
-    if (!jumpTarget || rows.length === 0 || jumped.current === jumpTarget.guid) return;
-    const index = rows.findIndex((r) => r.message.guid === jumpTarget.guid);
+    if (!target) {
+      jumped.current = null;
+      return;
+    }
+    if (rows.length === 0 || jumped.current === target.guid) return;
+    const index = rows.findIndex((r) => r.message.guid === target.guid);
     if (index < 0) return;
-    jumped.current = jumpTarget.guid;
+    jumped.current = target.guid;
     setTimeout(() => {
       listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
-      setHighlightGuid(jumpTarget.guid);
+      setHighlightGuid(target.guid);
       setTimeout(() => setHighlightGuid(null), 2600);
     }, 150);
-  }, [jumpTarget, rows]);
+  }, [target, rows]);
 
   // Open at the first unread message when there are several (iMessage behavior).
   const unreadScrolled = useRef(false);
@@ -812,16 +823,16 @@ const ThreadBody = memo(function ThreadBody({
           onEdit={pend}
           onOptimistic={(message) => {
             upsert(message);
-            scrollToLatest();
+            followSend();
           }}
           onSettled={(tempGuid, message) => {
             replaceTemp(tempGuid, message);
           }}
-          onSending={scrollToLatest}
+          onSending={followSend}
           onWithdraw={remove}
           onSent={(message) => {
             upsert(message);
-            scrollToLatest();
+            followSend();
           }}
           dropTargetRef={paneRef}
           onDragActiveChange={setFileDragActive}
