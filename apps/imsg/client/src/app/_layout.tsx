@@ -19,6 +19,7 @@ import { ActionSheetProvider } from "@/lib/action-sheet";
 import { AppErrorBoundary } from "@/lib/app-error-boundary";
 import { guardWindowFileDrops } from "@/lib/attachments";
 import { installShellReleaseBridge } from "@/lib/desktop-shell";
+import { startCopyNow } from "@/lib/copy-start";
 import { hydrateDrafts } from "@/lib/drafts";
 import { ClientAuthProvider } from "@/lib/convex-auth";
 import { LightboxProvider } from "@/lib/lightbox";
@@ -32,6 +33,9 @@ import { HEADER_FONT, HEADER_FONT_SOURCE } from "@/lib/header-font";
 import { BackButton } from "@/components/ui/back-button";
 
 ensureGlobalWebCss();
+// On iPhone/native, start hydrating the in-process device copy immediately on launch so cold offline
+// opens paint the conversation list, threads, and search without waiting for the first hook mount.
+if (Platform.OS !== "web") startCopyNow();
 // Before the first render: an icon draws an empty Text until its font is registered, and the
 // header face swaps in late, so either one registered after first paint moves the sidebar header.
 void loadAsync({ ...Ionicons.font, [HEADER_FONT]: HEADER_FONT_SOURCE }).catch(() => undefined);

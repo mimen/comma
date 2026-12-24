@@ -16,9 +16,15 @@ let settled = false;
 let runtime: CopyRuntime | null = null;
 const bootListeners = new Set<() => void>();
 
+const isAppRuntime = (): boolean =>
+  typeof document !== "undefined"
+  || (typeof navigator !== "undefined" && navigator.product === "ReactNative")
+  || "HermesInternal" in globalThis
+  || "__turboModuleProxy" in globalThis;
+
 /** Starts the device copy on first reader/mount while keeping its runtime in a deferred chunk. */
 export function startCopyNow(): void {
-  if (started || typeof document === "undefined") return;
+  if (started || !isAppRuntime()) return;
   started = true;
   void import("@/device-copy/boot")
     .then(({ bootCopy }) => bootCopy())

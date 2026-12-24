@@ -545,7 +545,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     },
 
     readRecord(): SideBySideRecord {
-      return structuredClone(record);
+      return JSON.parse(JSON.stringify(record)) as SideBySideRecord;
     },
   };
 }
