@@ -219,6 +219,13 @@ describe("the Mail list over the device copy", () => {
     });
   });
 
+  test("Today ranks the emails among the newest 50 threads, not the whole inbox the copy holds", async () => {
+    await withInbox(async ({ seen, threads }) => {
+      expect(seen().emailThreads).toHaveLength(120);
+      expect(seen().mail.map((chat) => chat.conversationId as string)).toEqual(ids(threads.slice(0, 50)));
+    });
+  });
+
   test("a sender deep in the inbox does not start loading remote images by itself", async () => {
     const threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i, i >= 60 && i < 63 ? "list@example.test" : undefined));
     await withInbox(async ({ seen }) => {

@@ -167,13 +167,16 @@ function useTodayMail(): {
   );
   const showsCopy = usingCopy || correcting;
   const emailThreadsStatus: EmailThreadsStatus = showsCopy ? "Exhausted" : status;
+  // What Mail would have loaded without the copy, which holds the whole inbox at once. Today ranks these (CONTEXT.md,
+  // Today's platforms), or an old unanswered email would join it.
+  const loaded = useMemo(() => emailThreads.slice(0, counted), [emailThreads, counted]);
   // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
   // same stays the same object: the list pane and the composer hang off this, and drew again for each one.
   const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));
-  const mail = useSameList(useMemo(() => emailThreads.filter((row) => inLens(row, "people")).map(summaryOf), [emailThreads, summaryOf]));
-  // Images load without asking for a sender with three threads among those Mail had loaded. The copy holds the whole
-  // inbox at once, and counting all of it would let more senders see that an email was opened.
-  const senders = useSameList(useMemo(() => [...regularSenders(emailThreads.slice(0, counted))].sort(), [emailThreads, counted]));
+  const mail = useSameList(useMemo(() => loaded.filter((row) => inLens(row, "people")).map(summaryOf), [loaded, summaryOf]));
+  // Images load without asking for a sender with three of them. Counting the whole inbox would let more senders see that
+  // an email was opened.
+  const senders = useSameList(useMemo(() => [...regularSenders(loaded)].sort(), [loaded]));
   const regular = useMemo(() => new Set(senders), [senders]);
   const shownCount = emailThreads.length;
   const loadMoreEmailThreads = useCallback((numItems: number) => {
