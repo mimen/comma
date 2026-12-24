@@ -1,18 +1,14 @@
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type { ConversationId } from "@shared/types";
 import type { Question } from "@/device-copy/port";
 import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { commaApi } from "@/lib/convex-api";
 import { applyCopyOverlayToRow, rememberCopyEmailRow, useCopyOverlays } from "@/lib/copy-overlays";
 import { shouldUseCopy, useCopyFollow, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { useCopyPage } from "./use-copy-page";
 
 const EMAIL_PAGE_SIZE = 25;
-
-interface CopyMessagesValue {
-  rows: ConvexMessage[];
-  done: boolean;
-}
 
 export type EmailThreadStatus = "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
 
@@ -33,23 +29,9 @@ export function useEmailThread(
   conversationId: ConversationId,
   listedConversation?: ConvexConversation,
 ): UseEmailThreadResult {
-  const [pageState, setPageState] = useState<{ conversationId: ConversationId; count: number }>(() => ({
-    conversationId,
-    count: EMAIL_PAGE_SIZE,
-  }));
-  const count = pageState.conversationId === conversationId ? pageState.count : EMAIL_PAGE_SIZE;
-
   const fallenBack = useSideBySideFallenBack();
   const copyStatus = useCopyStatus();
-
-  const messagesQuestion = useMemo<Question | null>(
-    () => (!fallenBack ? { ask: "messages", conversationId, count } : null),
-    [conversationId, fallenBack, count],
-  );
-  const copyMessagesAnswer = useCopyFollow(messagesQuestion);
-  const copyPage = !fallenBack && copyMessagesAnswer?.complete
-    ? (copyMessagesAnswer.value as CopyMessagesValue)
-    : null;
+  const { count, answer: copyAnswer, page: copyPage, showMore } = useCopyPage(conversationId, EMAIL_PAGE_SIZE);
 
   const { results, status, loadMore: loadMoreLive } = usePaginatedQuery(
     commaApi.listMessages,
@@ -57,24 +39,30 @@ export function useEmailThread(
     { initialNumItems: EMAIL_PAGE_SIZE },
   );
 
+  // Only pages of one size are compared, so the server follows when the copy has paged further back than it has answered,
+  // or this thread would go unchecked for as long as it is open. It sets the paging hook's own state while it renders.
+  if (copyPage && status === "CanLoadMore" && results.length < copyPage.rows.length) loadMoreLive(EMAIL_PAGE_SIZE);
+
   const usingCopyMessages = useMemo(() => {
     if (!copyPage) return false;
+    // While a longer page is read, whichever side holds more of the thread is on screen.
+    if (!copyAnswer) return status !== "Exhausted" && results.length < copyPage.rows.length;
     if (status === "LoadingFirstPage") return true;
-    if (status !== "Exhausted" && results.length < copyPage.rows.length) return true;
-    const liveComparable = !copyPage.done && results.length > copyPage.rows.length
-      ? results.slice(0, copyPage.rows.length)
+    if (status !== "Exhausted" && results.length < copyAnswer.rows.length) return true;
+    const liveComparable = !copyAnswer.done && results.length > copyAnswer.rows.length
+      ? results.slice(0, copyAnswer.rows.length)
       : results;
-    const liveDone = status === "Exhausted" && results.length <= copyPage.rows.length;
-    const skipDone = status === "CanLoadMore" && copyPage.done && results.length === copyPage.rows.length;
+    const liveDone = status === "Exhausted" && results.length <= copyAnswer.rows.length;
+    const skipDone = status === "CanLoadMore" && copyAnswer.done && results.length === copyAnswer.rows.length;
     return shouldUseCopy({
       key: `messages:${conversationId}:${count}`,
       conversationIds: [conversationId],
       platforms: ["gmail"],
-      copyValue: skipDone ? { rows: copyPage.rows } : { rows: copyPage.rows, done: copyPage.done },
+      copyValue: skipDone ? { rows: copyAnswer.rows } : { rows: copyAnswer.rows, done: copyAnswer.done },
       liveValue: skipDone ? { rows: liveComparable } : { rows: liveComparable, done: liveDone },
       ready: copyStatus.caughtUp,
     });
-  }, [copyPage, conversationId, count, copyStatus.caughtUp, status, results]);
+  }, [copyPage, copyAnswer, conversationId, count, copyStatus.caughtUp, status, results]);
 
   const activeRows = usingCopyMessages && copyPage ? copyPage.rows : results;
   const messages = useMemo(
@@ -108,10 +96,10 @@ export function useEmailThread(
 
   const loadMore = useCallback((numItems = EMAIL_PAGE_SIZE) => {
     if (usingCopyMessages && copyPage && !copyPage.done) {
-      setPageState({ conversationId, count: count + numItems });
+      showMore(numItems);
     }
     if (status === "CanLoadMore") loadMoreLive(numItems);
-  }, [conversationId, usingCopyMessages, copyPage, count, status, loadMoreLive]);
+  }, [usingCopyMessages, copyPage, showMore, status, loadMoreLive]);
 
   const effectiveStatus: EmailThreadStatus = usingCopyMessages && copyPage
     ? (copyPage.done ? "Exhausted" : "CanLoadMore")

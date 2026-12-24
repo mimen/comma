@@ -8,6 +8,7 @@ import { createCopyRuntime } from "@/device-copy/boot";
 import type { Answer, Question } from "@/device-copy/port";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { ChatDirectoryContext } from "./use-chat-directory";
+import { useEmailThread } from "./use-email-thread";
 import { useMessages } from "./use-messages";
 
 const CONVERSATION = "conv-1" as ConversationId;
@@ -69,16 +70,23 @@ const useChat = () => {
   return { shown: messages.length, more: loadOlder };
 };
 
-test("scrolling back in a chat offline keeps what is on screen until the older messages are there", async () => {
-  await offline(useChat, async ({ shown, more }) => {
-    expect(shown.at(-1)).toBe(50);
-    const from = shown.length;
-    await more();
-    await more();
-    expect(shown.at(-1)).toBe(120);
-    expect(Math.min(...shown.slice(from)), "never fewer than before").toBe(50);
+const useEmail = () => {
+  const { messages, loadMore } = useEmailThread(CONVERSATION);
+  return { shown: messages.length, more: () => loadMore(50) };
+};
+
+for (const [name, use, page] of [["a chat", useChat, 50], ["an email thread", useEmail, 25]] as const) {
+  test(`scrolling back in ${name} offline keeps what is on screen until the older messages are there`, async () => {
+    await offline(use, async ({ shown, more }) => {
+      expect(shown.at(-1)).toBe(page);
+      const from = shown.length;
+      await more();
+      await more();
+      expect(shown.at(-1)).toBe(120);
+      expect(Math.min(...shown.slice(from)), "never fewer than before").toBe(page);
+    });
   });
-});
+}
 
 test("a copy that was erased leaves nothing on screen", async () => {
   await offline(useChat, async ({ shown, erase }) => {

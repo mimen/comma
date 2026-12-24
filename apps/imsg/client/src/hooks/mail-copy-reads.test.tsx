@@ -290,5 +290,24 @@ describe("an email thread over the device copy", () => {
     });
   });
 
+  test("rows the server has answered are still corrected after the copy has paged further back", async () => {
+    const rows = mails(120);
+    await withThread(rows, async ({ seen, server, copyHolds, time, sideBySide }) => {
+      server.held.add(`${MESSAGES}:e-96`);
+      // Two presses while the server's second page is on its way: the copy answers both, the server hears one.
+      await act(async () => { seen().loadMore(25); await settle(); });
+      await act(async () => { seen().loadMore(25); await settle(); });
+      expect(seen().messages).toHaveLength(75);
+      server.held.clear();
+      await act(async () => { server.tell(); await settle(); });
+      // The copy now misses an edit the server has.
+      const edited = rows.map((row, i) => i === 1 ? email(row.guid, row.dateCreated, { text: "edited" }) : row);
+      await act(async () => { server.list(MESSAGES, edited); copyHolds(rows); await settle(); });
+      expect(seen().messages.find((message) => message.guid === "e-119")!.text).toBe("edited");
+      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
+      expect(sideBySide.isFallenBack()).toBe(true);
+    });
+  });
+
 });
 
