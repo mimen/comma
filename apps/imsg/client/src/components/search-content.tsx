@@ -5,7 +5,7 @@ import type { Contact, ConversationId, Platform } from "@shared/types";
 import { useConvexAuth, useQuery } from "convex/react";
 import { anyApi } from "convex/server";
 import { router } from "expo-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ListRow } from "./list-row";
@@ -19,11 +19,17 @@ import { useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
+import { showToast } from "@/lib/toast";
 
 const accountsApi = anyApi.comma.accounts as unknown as typeof convexApi.comma.accounts;
 const PAGE_SIZE = 50;
 /** How long the typing has to stop before the server is asked. */
 const TYPING_PAUSE_MS = 350;
+/** How long "Searching…" waits for the server's contacts. Offline they never come. */
+const CONTACTS_WAIT_MS = 2_000;
+
+const NO_CONTACTS: Contact[] = [];
+const NO_HITS: SearchHit[] = [];
 
 type SearchRow =
   | { kind: "header"; key: string; label: string }
@@ -51,11 +57,10 @@ export function SearchContent({
     setPrevInitialQuery(initialQuery);
     if (initialQuery !== undefined) setQuery(initialQuery);
   }
-  const [remoteContacts, setRemoteContacts] = useState<Contact[]>([]);
-  const [messages, setMessages] = useState<SearchHit[]>([]);
-  const [total, setTotal] = useState(0);
+  // Each answer carries what it answers, so one is never taken for the answer to newer words.
+  const [remote, setRemote] = useState<{ query: string; contacts: Contact[] }>({ query: "", contacts: [] });
+  const [answer, setAnswer] = useState<{ key: string; count: number; hits: SearchHit[]; total: number }>({ key: "", count: 0, hits: [], total: 0 });
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
-  const [searching, setSearching] = useState(false);
   const lastContactsQueryRef = useRef("");
   const directory = useChatDirectory();
   const copyStatus = useCopyStatus();
@@ -83,15 +88,20 @@ export function SearchContent({
     () => (!scopeConversation && !platform && trimmed.length >= minLength ? localDirectoryContacts(directory, trimmed, 6) : []),
     [directory, scopeConversation, platform, trimmed, minLength],
   );
+  const active = trimmed.length >= minLength;
+  const wantsContacts = active && !scopeConversation && !platform && trimmed.length >= 2;
+  const contactsAnswered = !wantsContacts || remote.query === trimmed;
+  const remoteContacts = wantsContacts && remote.query === trimmed ? remote.contacts : NO_CONTACTS;
   const contacts = useMemo(() => mergeContacts(localContacts, remoteContacts, 6), [localContacts, remoteContacts]);
+  // The last answer stays on screen while newer words are searched.
+  const messages = active ? answer.hits : NO_HITS;
+  const total = active ? answer.total : 0;
+  const answered = answer.key === searchKey && answer.count >= pageSize;
+  const searching = active && (!answered || (messages.length === 0 && !contactsAnswered));
 
   useEffect(() => {
     if (trimmed.length < minLength) {
       lastContactsQueryRef.current = "";
-      setRemoteContacts([]);
-      setMessages([]);
-      setTotal(0);
-      setSearching(false);
       return;
     }
     // A search still in flight when the query changes lands nothing: an older query never overwrites a newer one.
@@ -100,7 +110,6 @@ export function SearchContent({
     const landed = startWait("search");
     let contactsTimer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
-      setSearching(true);
       const ask = ++asked;
       // Message search runs independently of api.contacts so device-copy hits paint immediately even offline.
       const opts = {
@@ -110,32 +119,29 @@ export function SearchContent({
       void searchMessagesFromCopy(trimmed, opts, api.search)
         .then((result) => {
           if (!current || ask !== asked) return;
-          setMessages(result.hits);
-          setTotal(result.total);
-          setSearching(false);
+          setAnswer({ key: searchKey, count: pageSize, hits: result.hits, total: result.total });
           landed();
         })
         .catch(() => {
-          if (current && ask === asked) setSearching(false);
+          if (current && ask === asked) setAnswer({ key: searchKey, count: pageSize, hits: [], total: 0 });
         });
-      if (scopeConversation || platform) {
+      if (!wantsContacts) {
         lastContactsQueryRef.current = "";
-        setRemoteContacts([]);
       } else if (lastContactsQueryRef.current !== trimmed) {
-        setRemoteContacts([]);
-        if (trimmed.length >= 2) {
-          // The copy answers every key by itself. Contacts are the server's, which reads all of them for each search, so
-          // they wait until the typing stops.
-          clearTimeout(contactsTimer);
-          contactsTimer = setTimeout(() => {
-            lastContactsQueryRef.current = trimmed;
-            void api.contacts(trimmed)
-              .then((contactResults) => {
-                if (lastContactsQueryRef.current === trimmed) setRemoteContacts(contactResults.slice(0, 6));
-              })
-              .catch(() => undefined);
-          }, copyReady ? TYPING_PAUSE_MS : 0);
-        }
+        // The copy answers every key by itself. Contacts are the server's, which reads all of them for each search, so
+        // they wait until the typing stops.
+        clearTimeout(contactsTimer);
+        contactsTimer = setTimeout(() => {
+          lastContactsQueryRef.current = trimmed;
+          const land = (found: Contact[]) => {
+            if (lastContactsQueryRef.current === trimmed) setRemote({ query: trimmed, contacts: found.slice(0, 6) });
+          };
+          const gaveUp = setTimeout(land, CONTACTS_WAIT_MS, []);
+          void api.contacts(trimmed).catch(() => []).then((found) => {
+            clearTimeout(gaveUp);
+            land(found);
+          });
+        }, copyReady ? TYPING_PAUSE_MS : 0);
       }
     };
     if (copyReady) {
@@ -153,24 +159,30 @@ export function SearchContent({
       clearTimeout(contactsTimer);
       clearTimeout(handle);
     };
-  }, [trimmed, minLength, scopeConversation, platform, pageSize, copyReady]);
+  }, [trimmed, searchKey, wantsContacts, minLength, scopeConversation, platform, pageSize, copyReady]);
 
   const open = (conversationId: ConversationId, name: string) => {
     onClose();
     if (!selectChat({ conversationId, name })) router.push(conversationRoute(conversationId));
   };
+  // Counts taps on a contact, and closing: a lookup that lands after either is not opened.
+  const taps = useRef(0);
+  // Both platforms pass null as it goes. A cleanup returned from here would never run on the web.
+  const root = useCallback((node: View | null) => { if (!node) taps.current += 1; }, []);
   const openContact = (contact: Contact) => {
+    const tap = ++taps.current;
     // A listed 1:1 opens on the tap; findChat resolves the rest.
     const listed = directory?.find((chat) => !chat.isGroup && chat.participants.length === 1
       && addressesMatch(chat.participants[0]!.address, contact.address));
     if (listed) return open(listed.conversationId, contact.name);
     api
       .findChat(contact.address)
-      .then(({ conversationId }) => open(conversationId, contact.name))
-      .catch(() => undefined);
+      .then(({ conversationId }) => { if (tap === taps.current) open(conversationId, contact.name); })
+      .catch(() => { if (tap === taps.current) showToast(`Couldn't open a chat with ${contact.name}.`); });
   };
 
   const openMessage = (message: SearchHit) => {
+    taps.current += 1;
     onClose();
     if (message.platform === "gmail") {
       // The wide shell opens it in Mail's reader; the phone opens the thread screen.
@@ -209,7 +221,7 @@ export function SearchContent({
   ];
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.background }}>
+    <View ref={root} style={{ flex: 1, backgroundColor: theme.background }}>
       <TextInput
         value={query}
         onChangeText={setQuery}

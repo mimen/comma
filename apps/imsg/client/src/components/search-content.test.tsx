@@ -20,25 +20,38 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
   Object.assign(globalThis, { window: dom.window, document: dom.window.document });
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
-  const box = ({ children }: { children?: unknown }) => createElement("div", null, typeof children === "function" ? null : children as never);
+  /** react-native-web calls a ref with the node and with null, and drops a cleanup it returns. */
+  const webRefs = new WeakMap<object, (node: unknown) => void>();
+  const asOnWeb = (ref?: (node: unknown) => unknown) => {
+    if (!ref) return undefined;
+    if (!webRefs.has(ref)) webRefs.set(ref, (node) => { ref(node); });
+    return webRefs.get(ref) as never;
+  };
+  const box = ({ children, onPress, ref }: { children?: unknown; onPress?: () => void; ref?: (node: unknown) => unknown }) => createElement("div", { ref: asOnWeb(ref), onClick: onPress }, typeof children === "function" ? null : children as never);
   const list = ({ data, renderItem, ListEmptyComponent }: { data: readonly unknown[]; renderItem: (row: { item: unknown }) => unknown; ListEmptyComponent?: unknown }) =>
     createElement("div", null, data.length ? data.map((item, i) => createElement("div", { key: i }, renderItem({ item }) as never)) : ListEmptyComponent as never);
   mock.module("react-native", () => ({
     FlatList: list, Platform: { OS: "web" }, Pressable: box, StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 }, Text: box, TextInput: () => null, View: box,
   }));
   mock.module("./mac-lists/mac-conversation-list", () => ({ MacConversationList: list }));
-  mock.module("./list-row", () => ({ ListRow: ({ title }: { title: string }) => createElement("div", null, title) }));
+  mock.module("./list-row", () => ({ ListRow: ({ title, onPress }: { title: string; onPress: () => void }) => createElement("div", { onClick: onPress, "data-contact": title }, title) }));
+  const opened: string[] = [];
+  const toasts: string[] = [];
+  mock.module("@/lib/toast", () => ({ showToast: (message: string) => { toasts.push(message); } }));
   mock.module("expo-router", () => ({ router: { push: () => undefined } }));
   mock.module("convex/react", () => ({ useConvexAuth: () => ({ isAuthenticated: false }), useQuery: () => undefined }));
   mock.module("@/hooks/use-theme", () => ({ useTheme: () => ({}) }));
   mock.module("@/hooks/use-layout-mode", () => ({ useLayoutMode: () => ({ wide: true }) }));
   mock.module("@/hooks/use-chat-directory", () => ({ useChatDirectory: () => [] }));
-  mock.module("@/lib/selection", () => ({ conversationRoute: () => "/", selectChat: () => true }));
+  mock.module("@/lib/selection", () => ({ conversationRoute: () => "/", selectChat: ({ conversationId }: { conversationId: string }) => { opened.push(conversationId); return true; } }));
   mock.module("@/lib/timings", () => ({ startWait: () => () => undefined }));
+  let findChat: () => Promise<{ conversationId: string }>;
+  let known: { address: string; name: string }[] = [];
   const contactsAsked: string[] = [];
   const searchesAsked: string[] = [];
   mock.module("@/lib/api", () => ({ api: {
-    contacts: async (query: string) => { contactsAsked.push(query); return []; },
+    contacts: async (query: string) => { contactsAsked.push(query); return known; },
+    findChat: () => findChat(),
     search: async (query: string) => { searchesAsked.push(query); return []; },
   } }));
 
@@ -62,7 +75,7 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
 
   async function screen(start: CopyStatus, run: (type: (query: string) => Promise<void>, text: () => string) => Promise<void>) {
     status = start;
-    contactsAsked.length = searchesAsked.length = 0;
+    contactsAsked.length = searchesAsked.length = opened.length = toasts.length = 0;
     setCopyRuntimeForTests(createCopyRuntime(link, null));
     const node = dom.window.document.getElementById("root")!;
     const root = createRoot(node);
@@ -103,5 +116,55 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
       expect(text()).toContain("arrived overnight");
       expect(text()).not.toContain("unsent overnight");
     });
+  });
+
+  const pause = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+
+  test("never says there are no results before it has looked, with or without the copy", async () => {
+    held = [];
+    known = [{ address: "dana@example.test", name: "Dana" }];
+    for (const filled of [true, false]) {
+      await screen({ loaded: true, filled, caughtUp: true }, async (type, text) => {
+        await type("dan");
+        expect(text()).toContain("Searching");
+        await pause(400);
+        expect(text()).toContain("Dana");
+        await type("danb");
+        expect(text(), "the contact went with its words, and the new ones are not answered").toContain("Searching");
+        known = [];
+        await pause(400);
+        expect(text()).toContain("No results");
+        known = [{ address: "dana@example.test", name: "Dana" }];
+      });
+    }
+    known = [];
+  });
+
+  test("backspacing to too few letters stops searching", async () => {
+    await screen({ loaded: true, filled: false, caughtUp: false }, async (type, text) => {
+      await type("dan");
+      await type("d");
+      await pause(400);
+      expect(text()).toBe("");
+    });
+  });
+
+  test("a contact whose chat can't be found says so, and one found after Search closed opens nothing", async () => {
+    held = [];
+    known = [{ address: "dana@example.test", name: "Dana" }];
+    const tapDana = () => act(async () => { dom.window.document.querySelector<HTMLElement>("[data-contact]")!.click(); await Promise.resolve(); });
+    let land!: (found: { conversationId: string }) => void;
+    await screen({ loaded: true, filled: true, caughtUp: true }, async (type) => {
+      await type("dan");
+      await pause(400);
+      findChat = async () => { throw new Error("offline"); };
+      await tapDana();
+      expect(toasts).toEqual(["Couldn't open a chat with Dana."]);
+      findChat = () => new Promise((resolve) => { land = resolve; });
+      await tapDana();
+    });
+    await act(async () => { land({ conversationId: "c-late" }); await Promise.resolve(); });
+    expect(opened).toEqual([]);
+    known = [];
   });
 }
