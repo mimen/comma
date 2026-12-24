@@ -75,12 +75,14 @@ export async function searchMessagesFromCopy(
   if (!serverSearch || trimmed.length < 2) {
     return { hits: [], total: 0, conversationIds: [], fromCopy: false };
   }
-  const hits = await serverSearch(trimmed, {
+  const found = await serverSearch(trimmed, {
     ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
     ...(opts.from ? { from: opts.from } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
     ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
   }).catch(() => []);
+  // The server ranks by its own score. Search is newest first, whoever answers.
+  const hits = [...found].sort((a, b) => b.dateCreated - a.dateCreated);
   const conversationIds = [...new Set(hits.map((hit) => hit.conversationId))];
   return { hits, total: hits.length, conversationIds, fromCopy: false };
 }
