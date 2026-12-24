@@ -1,6 +1,8 @@
-/** What the page tells the copy's worker about a read that failed. */
+/** What the page tells the copy's worker about a read that failed, and what a locked keychain starts. */
 import { afterEach, expect, test } from "bun:test";
 import type { ConvexReactClient } from "convex/react";
+import type { ChatSummary } from "@shared/types";
+import { saveChatSnapshot } from "@/lib/chat-snapshot";
 import { resetSignInForTests, signIn } from "@/lib/sign-in";
 import { startCopy } from "./link";
 import type { FromWorker, ToWorker } from "./wire";
@@ -52,4 +54,20 @@ test("a read refused before anyone has answered the sign-in is not passed on as 
   signIn.set("answered");
   for (const message of await ask()) expect(message).toMatch(/unauthorized/i);
   expect(told).toHaveLength(2);
+});
+
+test("a locked keychain starts no copy, touches none that is stored, and writes nothing readable", async () => {
+  const touched: string[] = [];
+  const store = { getItem: () => null, setItem: (name: string) => { touched.push(`localStorage ${name}`); }, removeItem: () => undefined };
+  replaceGlobal("window", { __TAURI__: { core: { invoke: () => Promise.reject("the keychain is locked") } }, localStorage: store });
+  replaceGlobal("localStorage", store);
+  replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
+  replaceGlobal("indexedDB", { open: () => { touched.push("indexedDB"); throw new Error("not while the keychain is locked"); } });
+  class NoWorker { constructor() { touched.push("worker"); } }
+  const client = { connectionState: () => { touched.push("server"); return {}; } } as unknown as ConvexReactClient;
+
+  expect(await startCopy(client, NoWorker as unknown as typeof Worker)).toBeNull();
+  saveChatSnapshot([{ displayName: "Dana" }] as unknown as ChatSummary[]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(touched).toEqual([]);
 });
