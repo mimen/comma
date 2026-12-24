@@ -43,7 +43,7 @@ import { useGuestLists } from "@/hooks/use-guest-lists";
 import { GuestListRows } from "./guest-list-quick-add";
 import { useQuery } from "convex/react";
 import { mediaApi, type GalleryAttachment } from "@/lib/media-api";
-import { MediaUnavailable } from "./media";
+import { MediaUnavailable } from "./media-cards";
 import { CenteredSpinner } from "./empty-state";
 import { ListRow } from "./list-row";
 import { SourceIcon } from "./service-label";

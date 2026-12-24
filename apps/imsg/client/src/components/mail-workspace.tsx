@@ -29,7 +29,7 @@ import { DesktopSplit } from "@/components/desktop-split";
 import { getSavedEmailReply } from "@/lib/email-reply-drafts";
 import { EmailComposer, type ComposerSource, type ComposerStart } from "@/components/email-composer";
 import { SelectionEmpty } from "@/components/empty-state";
-import { FileCard } from "@/components/media";
+import { FileCard } from "@/components/media-cards";
 import { MailHealthBanner } from "@/components/mail-health-banner";
 import { LiquidTabs } from "@/components/motion/liquid-tabs";
 import { PHONE_TAB_BAR_CLEARANCE } from "@/components/phone-tab-bar";

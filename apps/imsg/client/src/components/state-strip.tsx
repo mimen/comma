@@ -116,7 +116,7 @@ export function StateStrip({
       style={styles.leadHost}
     >
       {/* Keyed on the state, so a settle or a new message swaps the lead in rather than cutting. */}
-      <BlurSwap swapKey={`${copy?.tone}:${copy?.lead}:${later}`}>
+      <BlurSwap swapKey={`${copy?.tone}:${copy?.lead}:${later}`} style={styles.leadSwap}>
         <View style={styles.swap}>
           {copy ? <ToneIcon tone={copy.tone} colors={colors} /> : <Ionicons name="time-outline" size={16} color={colors.icon} />}
           {copy ? (
@@ -131,7 +131,7 @@ export function StateStrip({
   ) : null;
 
   return (
-    <View testID="state-strip" style={[styles.strip, { backgroundColor: colors.strip, borderColor: colors.divider }]}>
+    <View testID="state-strip" style={[styles.strip, !wide && styles.stripCompact, { backgroundColor: colors.strip, borderColor: colors.divider }]}>
       {lead}
       <View style={styles.shelf}>{shelf}</View>
       {agent ? <AgentButton conversationId={conversationId} agent={agent} colors={colors} /> : null}
@@ -167,23 +167,32 @@ const styles = StyleSheet.create({
     gap: 8,
     height: 36,
     marginHorizontal: 32,
+    overflow: "hidden",
     paddingLeft: 12,
     paddingRight: 6,
   },
+  stripCompact: {
+    gap: 6,
+    marginHorizontal: 12,
+    paddingLeft: 10,
+    paddingRight: 6,
+  },
   leadHost: { flexShrink: 1, minWidth: 0 },
-  shelf: { flex: 1, minWidth: 0 },
+  leadSwap: { maxWidth: "100%", minWidth: 0 },
+  shelf: { flex: 1, minWidth: 0, overflow: "hidden" },
   swap: {
     alignItems: "center",
     flexDirection: "row",
-    gap: 8,
+    gap: 6,
     minWidth: 0,
   },
-  lead: { flexShrink: 0, fontSize: 12.5, fontWeight: "600" },
-  detail: { flexShrink: 1, fontSize: 12.5 },
+  lead: { flexShrink: 1, fontSize: 12.5, fontWeight: "600", minWidth: 0 },
+  detail: { flexShrink: 1, fontSize: 12.5, minWidth: 0 },
   action: {
     alignItems: "center",
     borderRadius: 7,
     flexDirection: "row",
+    flexShrink: 0,
     gap: 7,
     height: 26,
     paddingHorizontal: 8,

@@ -1,0 +1,492 @@
+import { describe, expect, test } from "bun:test";
+import { getFunctionName, type FunctionReference } from "convex/server";
+import { FOLLOWED, SHARDS, type FollowedTable } from "../../../../../convex/comma/followed";
+import { readTimings, summarizeWaits, TIMINGS_KEY } from "@/lib/timings";
+import { startNativeCopy } from "./boot.native";
+import { convexDeviceServer, type ConvexLikeClient, type ConvexWatchHandle } from "./native-server";
+import type { NativeFs } from "./native-storage";
+import type { Answer } from "./port";
+import { fold } from "./search";
+
+type Row = { _id: string; _creationTime: number } & Record<string, unknown>;
+
+function makeMemoryFs(): NativeFs {
+  const files = new Map<string, Uint8Array>();
+  const keyOf = (parts: readonly string[]) => parts.join("/");
+  return {
+    async readBytes(parts) {
+      const found = files.get(keyOf(parts));
+      return found ? found.slice() : null;
+    },
+    async writeBytes(parts, bytes) {
+      files.set(keyOf(parts), bytes.slice());
+    },
+    async renameFile(from, to) {
+      const bytes = files.get(keyOf(from));
+      if (!bytes) throw new Error(`ENOENT ${keyOf(from)}`);
+      files.set(keyOf(to), bytes.slice());
+      files.delete(keyOf(from));
+    },
+    async removeFile(parts) {
+      files.delete(keyOf(parts));
+    },
+    async removeDir(parts) {
+      const prefix = parts.length === 0 ? "" : `${keyOf(parts)}/`;
+      for (const key of [...files.keys()]) {
+        if (prefix === "" || key.startsWith(prefix)) files.delete(key);
+      }
+    },
+    async ensureDir() {},
+    async listNames(parts) {
+      const prefix = parts.length === 0 ? "" : `${keyOf(parts)}/`;
+      const names = new Set<string>();
+      for (const key of files.keys()) {
+        if (!key.startsWith(prefix)) continue;
+        const rest = key.slice(prefix.length);
+        const slash = rest.indexOf("/");
+        names.add(slash === -1 ? rest : rest.slice(0, slash));
+      }
+      return [...names];
+    },
+  };
+}
+
+function makeConversationRow(id: string, title: string, lastMessageAt: number, lastText: string): Row {
+  return {
+    _id: id,
+    _creationTime: lastMessageAt,
+    platform: "imessage",
+    accountId: "acc1",
+    conversationKey: `imsg:${id}`,
+    isGroup: false,
+    displayName: title,
+    participants: [{ address: `+1555000${id.slice(-4)}`, name: title }],
+    lastMessageAt,
+    lastMessage: {
+      guid: `last-${id}-${lastMessageAt}`,
+      text: lastText,
+      isFromMe: false,
+      dateCreated: lastMessageAt,
+      senderName: title,
+    },
+  };
+}
+
+function makeMessageRow(opts: {
+  id: string;
+  conversationId: string;
+  text: string;
+  dateCreated: number;
+  created?: number;
+  isFromMe?: boolean;
+  retracted?: boolean;
+  isTapback?: boolean;
+}): Row {
+  return {
+    _id: opts.id,
+    _creationTime: opts.created ?? opts.dateCreated,
+    conversationId: opts.conversationId,
+    platform: "imessage",
+    accountId: "acc1",
+    guid: `guid-${opts.id}`,
+    text: opts.text,
+    dateCreated: opts.dateCreated,
+    isFromMe: opts.isFromMe ?? false,
+    retracted: opts.retracted ?? false,
+    ...(opts.isTapback ? { isTapback: true } : {}),
+  };
+}
+
+interface ChangeEntry {
+  seq: number;
+  table: FollowedTable;
+  id: string;
+  row: Row | null;
+}
+
+/**
+ * In-memory Convex server implementing `comma/copy:fill` and `comma/copy:follow` plus connection
+ * state transitions and live watches, exposing the exact `ConvexLikeClient` surface.
+ */
+function makeFakeConvexServer(initiallyConnected = true) {
+  let connected = initiallyConnected;
+  const version = 1;
+  let seq = 0;
+  const tables = new Map<FollowedTable, Map<string, Row>>(
+    FOLLOWED.map((t) => [t, new Map<string, Row>()]),
+  );
+  const log: ChangeEntry[] = [];
+  const connListeners = new Set<(state: { isWebSocketConnected: boolean; connectionRetries: number }) => void>();
+  const watches = new Set<{ args: Record<string, unknown>; notify: () => void }>();
+
+  const placeOf = (n: number): number[] => {
+    const place = Array<number>(SHARDS).fill(0);
+    place[0] = n;
+    return place;
+  };
+
+  const followResult = (args: Record<string, unknown>) => {
+    const after = args.after as number[] | undefined;
+    if (!after) {
+      return { version, place: placeOf(seq), rows: [], urls: {}, more: false, refill: false };
+    }
+    const since = after[0] ?? 0;
+    const rows = log
+      .filter((entry) => entry.seq > since)
+      .map((entry) => ({ table: entry.table, id: entry.id, row: entry.row }));
+    return { version, place: placeOf(seq), rows, urls: {}, more: false, refill: false };
+  };
+
+  const notifyWatches = () => {
+    if (!connected) return;
+    for (const w of watches) w.notify();
+  };
+
+  const upsert = (table: FollowedTable, row: Row) => {
+    seq += 1;
+    tables.get(table)!.set(row._id, row);
+    log.push({ seq, table, id: row._id, row });
+    notifyWatches();
+  };
+
+  const remove = (table: FollowedTable, id: string) => {
+    seq += 1;
+    tables.get(table)!.delete(id);
+    log.push({ seq, table, id, row: null });
+    notifyWatches();
+  };
+
+  let queriesServed = 0;
+
+  const client: ConvexLikeClient = {
+    async query(reference: FunctionReference<"query">, args: Record<string, unknown>) {
+      if (!connected) throw new Error("Offline");
+      queriesServed += 1;
+      const name = getFunctionName(reference);
+      if (name === "comma/copy:follow") return followResult(args);
+      if (name === "comma/copy:fill") {
+        const table = args.table as FollowedTable;
+        const rows = [...(tables.get(table)?.values() ?? [])];
+        return { rows, urls: {}, cursor: "", done: true };
+      }
+      throw new Error(`Unexpected query: ${name}`);
+    },
+    async mutation(_reference: FunctionReference<"mutation">, _args: Record<string, unknown>) {
+      return { ok: true };
+    },
+    watchQuery(reference: FunctionReference<"query">, args: Record<string, unknown>): ConvexWatchHandle {
+      const name = getFunctionName(reference);
+      const listeners = new Set<() => void>();
+      const entry = {
+        args,
+        notify: () => {
+          for (const fn of listeners) fn();
+        },
+      };
+      watches.add(entry);
+      return {
+        localQueryResult() {
+          if (!connected) return undefined;
+          if (name === "comma/copy:follow") return followResult(args);
+          return undefined;
+        },
+        onUpdate(cb) {
+          listeners.add(cb);
+          return () => {
+            listeners.delete(cb);
+            if (listeners.size === 0) watches.delete(entry);
+          };
+        },
+      };
+    },
+    connectionState() {
+      return { isWebSocketConnected: connected, connectionRetries: 0 };
+    },
+    subscribeToConnectionState(cb) {
+      connListeners.add(cb);
+      return () => { connListeners.delete(cb); };
+    },
+  };
+
+  return {
+    client,
+    tables,
+    upsert,
+    remove,
+    setConnected(next: boolean) {
+      if (next === connected) return;
+      connected = next;
+      const state = { isWebSocketConnected: connected, connectionRetries: 0 };
+      for (const cb of connListeners) cb(state);
+      if (connected) notifyWatches();
+    },
+    queriesServed: () => queriesServed,
+    resetQueryCount: () => { queriesServed = 0; },
+  };
+}
+
+/** Simple deterministic xorshift32 PRNG for reproducible randomized sync history tests. */
+function makeRng(seed: number) {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 0x1_0000_0000;
+  };
+}
+
+describe("convexDeviceServer", () => {
+  test("rejects queries offline and on disconnect, keeps mutations pending, and re-emits watches on reconnect", async () => {
+    let connected = true;
+    const connSubs = new Set<(s: { isWebSocketConnected: boolean; connectionRetries: number }) => void>();
+    const watchSubs = new Set<() => void>();
+    let resolveQuery!: (v: unknown) => void;
+    let resolveMutation!: (v: unknown) => void;
+    let watchVal: unknown = { v: 1 };
+
+    const client: ConvexLikeClient = {
+      query: () => new Promise((r) => { resolveQuery = r; }),
+      mutation: () => new Promise((r) => { resolveMutation = r; }),
+      watchQuery: () => ({
+        localQueryResult: () => watchVal,
+        onUpdate: (cb) => {
+          watchSubs.add(cb);
+          return () => { watchSubs.delete(cb); };
+        },
+      }),
+      connectionState: () => ({ isWebSocketConnected: connected, connectionRetries: 0 }),
+      subscribeToConnectionState: (cb) => {
+        connSubs.add(cb);
+        return () => { connSubs.delete(cb); };
+      },
+    };
+
+    const server = convexDeviceServer(client, { fillPauseMs: 0 });
+    const seenWatches: unknown[] = [];
+    const stopWatch = server.watch("comma/copy:follow", {}, (v) => seenWatches.push(v), () => {});
+    expect(seenWatches).toEqual([{ v: 1 }]);
+
+    const pendingQuery = server.query("comma/copy:follow", {});
+    const pendingMut = server.mutate("comma/triage:settle", { conversationId: "c1" });
+
+    // Disconnect drops the in-flight query but leaves the mutation pending.
+    connected = false;
+    for (const cb of connSubs) cb({ isWebSocketConnected: false, connectionRetries: 0 });
+    await expect(pendingQuery).rejects.toThrow("The connection dropped");
+    await expect(server.query("comma/copy:follow", {})).rejects.toThrow("Not connected");
+
+    // Reconnect re-delivers current watch value and lets the pending mutation resolve.
+    connected = true;
+    watchVal = { v: 1 };
+    for (const cb of connSubs) cb({ isWebSocketConnected: true, connectionRetries: 0 });
+    expect(seenWatches).toEqual([{ v: 1 }, { v: 1 }]);
+
+    resolveMutation("done");
+    expect(await pendingMut).toBe("done");
+    resolveQuery("ignored");
+
+    stopWatch();
+    server.dispose();
+    expect(server.connected()).toBe(false);
+    expect(connSubs.size).toBe(0);
+    expect(watchSubs.size).toBe(0);
+  });
+});
+
+describe("native in-process device copy boot, offline reopen, and search", () => {
+  test("fills on nativeStorage, delivers live follow updates, reopens cold offline with 0 queries, and searches accurately", async () => {
+    const fs = makeMemoryFs();
+    const srv = makeFakeConvexServer(true);
+
+    srv.upsert("comma_conversations", makeConversationRow("c1", "Alice", 2_000, "Meet at the café with lemonade"));
+    srv.upsert("comma_conversations", makeConversationRow("c2", "Bob", 1_000, "Dinner tonight"));
+    srv.upsert("comma_messages", makeMessageRow({ id: "m1", conversationId: "c1", text: "Meet at the café with lemonade", dateCreated: 2_000 }));
+    srv.upsert("comma_messages", makeMessageRow({ id: "m2", conversationId: "c1", text: "Secret retracted lemon", dateCreated: 2_500, retracted: true }));
+    srv.upsert("comma_messages", makeMessageRow({ id: "m3", conversationId: "c1", text: "Loved lemon", dateCreated: 2_600, isTapback: true }));
+    srv.upsert("comma_messages", makeMessageRow({ id: "m4", conversationId: "c2", text: "Dinner tonight at 8", dateCreated: 1_000, isFromMe: true }));
+
+    // 1. Online boot fills and persists to nativeStorage.
+    const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+    const followedConvs: Answer[] = [];
+    const stopFollow = first.copy.follow({ ask: "conversations" }, (a) => followedConvs.push(a));
+    await first.copy.idle();
+
+    expect(first.copy.status().filled).toBe(true);
+    expect(first.copy.status().caughtUp).toBe(true);
+    expect(followedConvs.length).toBeGreaterThanOrEqual(1);
+    const convsOnline = await first.copy.ask({ ask: "conversations" });
+    expect(convsOnline.complete).toBe(true);
+    expect((convsOnline.value as Array<{ _id: string }>).map((c) => c._id)).toEqual(["c1", "c2"]);
+
+    // Live change arrives through watch.
+    srv.upsert("comma_messages", makeMessageRow({ id: "m5", conversationId: "c2", text: "Fresh lemon tart", dateCreated: 3_000 }));
+    await first.copy.idle();
+
+    stopFollow();
+    first.dispose();
+
+    // 2. Cold offline restart on the SAME native filesystem while disconnected: 0 network queries!
+    srv.setConnected(false);
+    srv.resetQueryCount();
+
+    const offline = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+    expect(srv.queriesServed()).toBe(0);
+    expect(offline.copy.status().loaded).toBe(true);
+    expect(offline.copy.status().filled).toBe(true);
+
+    const convsOffline = await offline.copy.ask({ ask: "conversations" });
+    expect(convsOffline.complete).toBe(true);
+    expect((convsOffline.value as Array<{ _id: string }>).map((c) => c._id)).toEqual(["c1", "c2"]);
+
+    const msgsOffline = await offline.copy.ask({ ask: "messages", conversationId: "c1", count: 20 });
+    expect(msgsOffline.complete).toBe(true);
+    expect(((msgsOffline.value as { rows: Array<{ _id: string }> }).rows).map((m) => m._id)).toEqual(["m1"]);
+
+    // Search works offline: accent-insensitive ("cafe" matches "café"), substring ("lem" matches "lemonade" & "lemon"),
+    // excludes retracted (m2) and tapback (m3), newest first (m5 before m1).
+    const searchLem = await offline.copy.ask({ ask: "search", query: "lem", count: 10 });
+    expect(searchLem.complete).toBe(true);
+    const lemVal = searchLem.value as { rows: Array<{ _id: string }>; total: number; conversationIds: string[] };
+    expect(lemVal.total).toBe(2);
+    expect(lemVal.rows.map((r) => r._id)).toEqual(["m5", "m1"]);
+    expect(lemVal.conversationIds).toEqual(["c2", "c1"]);
+
+    const searchCafe = await offline.copy.ask({ ask: "search", query: "cafe", count: 10 });
+    expect(searchCafe.complete).toBe(true);
+    expect((searchCafe.value as { rows: Array<{ _id: string }> }).rows.map((r) => r._id)).toEqual(["m1"]);
+
+    expect(srv.queriesServed()).toBe(0);
+    offline.dispose();
+  });
+
+  test("matches ground truth across 50 randomized sync histories with disconnects and restarts on nativeStorage", async () => {
+    const WORDS = ["alpha", "bravo", "café", "delta", "lemon", "mango", "pixel", "zebra"];
+
+    for (let seed = 1; seed <= 50; seed++) {
+      const rng = makeRng(seed * 7919);
+      const fs = makeMemoryFs();
+      const srv = makeFakeConvexServer(true);
+
+      // Ground-truth model of conversations & messages.
+      const truthConvs = new Map<string, { lastMessageAt: number }>();
+      const truthMsgs = new Map<string, { conversationId: string; text: string; dateCreated: number; created: number; retracted: boolean }>();
+
+      const convIds = ["c1", "c2", "c3"];
+      let ts = 10_000;
+      for (const cid of convIds) {
+        ts += 100;
+        truthConvs.set(cid, { lastMessageAt: ts });
+        srv.upsert("comma_conversations", makeConversationRow(cid, `User ${cid}`, ts, "seed"));
+      }
+
+      let current = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+      await current.copy.idle();
+
+      const steps = 6 + Math.floor(rng() * 6);
+      for (let step = 0; step < steps; step++) {
+        const roll = rng();
+        const cid = convIds[Math.floor(rng() * convIds.length)]!;
+        ts += 100;
+
+        if (roll < 0.45) {
+          // Insert a new message.
+          const mid = `m-${seed}-${step}`;
+          const w1 = WORDS[Math.floor(rng() * WORDS.length)]!;
+          const w2 = WORDS[Math.floor(rng() * WORDS.length)]!;
+          const text = `${w1} ${w2} #${step}`;
+          truthMsgs.set(mid, { conversationId: cid, text, dateCreated: ts, created: ts, retracted: false });
+          truthConvs.set(cid, { lastMessageAt: ts });
+          srv.upsert("comma_conversations", makeConversationRow(cid, `User ${cid}`, ts, text));
+          srv.upsert("comma_messages", makeMessageRow({ id: mid, conversationId: cid, text, dateCreated: ts, created: ts }));
+        } else if (roll < 0.65 && truthMsgs.size > 0) {
+          // Retract or delete an existing message.
+          const keys = [...truthMsgs.keys()];
+          const mid = keys[Math.floor(rng() * keys.length)]!;
+          const old = truthMsgs.get(mid)!;
+          if (rng() < 0.5) {
+            old.retracted = true;
+            srv.upsert("comma_messages", makeMessageRow({ id: mid, conversationId: old.conversationId, text: old.text, dateCreated: old.dateCreated, created: old.created, retracted: true }));
+          } else {
+            truthMsgs.delete(mid);
+            srv.remove("comma_messages", mid);
+          }
+        } else if (roll < 0.82) {
+          // Disconnect, mutate while offline, then reconnect.
+          srv.setConnected(false);
+          const mid = `off-${seed}-${step}`;
+          const text = `${WORDS[Math.floor(rng() * WORDS.length)]!} offline`;
+          truthMsgs.set(mid, { conversationId: cid, text, dateCreated: ts, created: ts, retracted: false });
+          truthConvs.set(cid, { lastMessageAt: ts });
+          srv.upsert("comma_conversations", makeConversationRow(cid, `User ${cid}`, ts, text));
+          srv.upsert("comma_messages", makeMessageRow({ id: mid, conversationId: cid, text, dateCreated: ts, created: ts }));
+          srv.setConnected(true);
+        } else {
+          // Restart the native copy from disk mid-history.
+          await current.copy.idle();
+          current.dispose();
+          current = await startNativeCopy(srv.client, { fs, fillPauseMs: 0 });
+        }
+      }
+
+      await current.copy.idle();
+
+      // Verify conversations order matches ground truth.
+      const convAns = await current.copy.ask({ ask: "conversations" });
+      expect(convAns.complete).toBe(true);
+      const expectedConvOrder = [...truthConvs.entries()]
+        .sort((a, b) => b[1].lastMessageAt - a[1].lastMessageAt)
+        .map(([id]) => id);
+      expect((convAns.value as Array<{ _id: string }>).map((c) => c._id)).toEqual(expectedConvOrder);
+
+      // Verify messages order per conversation matches ground truth.
+      for (const cid of convIds) {
+        const msgAns = await current.copy.ask({ ask: "messages", conversationId: cid, count: 100 });
+        expect(msgAns.complete).toBe(true);
+        const expectedMsgs = [...truthMsgs.entries()]
+          .filter(([, m]) => m.conversationId === cid && !m.retracted)
+          .sort((a, b) => b[1].dateCreated - a[1].dateCreated || b[1].created - a[1].created)
+          .map(([id]) => id);
+        expect((msgAns.value as { rows: Array<{ _id: string }> }).rows.map((r) => r._id)).toEqual(expectedMsgs);
+      }
+
+      // Verify search for a chosen word matches ground truth (order + total).
+      const probeWord = WORDS[seed % WORDS.length]!;
+      const probeFolded = fold(probeWord);
+      const expectedMatches = [...truthMsgs.entries()]
+        .filter(([, m]) => !m.retracted && fold(m.text).includes(probeFolded))
+        .sort((a, b) => b[1].dateCreated - a[1].dateCreated || b[1].created - a[1].created || (a[0] < b[0] ? 1 : -1))
+        .map(([id]) => id);
+
+      const searchAns = await current.copy.ask({ ask: "search", query: probeWord, count: 100 });
+      expect(searchAns.complete).toBe(true);
+      const searchVal = searchAns.value as { rows: Array<{ _id: string }>; total: number };
+      expect(searchVal.total).toBe(expectedMatches.length);
+      expect(searchVal.rows.map((r) => r._id)).toEqual(expectedMatches);
+
+      current.dispose();
+    }
+  });
+});
+
+describe("phone timings read helper", () => {
+  test("reads AsyncStorage timings and summarizes percentiles cleanly", async () => {
+    const store = new Map<string, string>();
+    store.set(
+      TIMINGS_KEY,
+      JSON.stringify({
+        version: 1,
+        days: {
+          "2026-12-23": { open: [40, 20, 80, 100, 60], search: [5, 10] },
+        },
+      }),
+    );
+
+    const timings = await readTimings({
+      getItem: async (k) => store.get(k) ?? null,
+      setItem: async (k, v) => { store.set(k, v); },
+    });
+    expect(summarizeWaits(timings, "open")).toEqual({ count: 5, p50Ms: 60, p75Ms: 80, maxMs: 100 });
+    expect(summarizeWaits(timings, "wake")).toEqual({ count: 0, p50Ms: null, p75Ms: null, maxMs: null });
+  });
+});

@@ -1,0 +1,105 @@
+/**
+ * Native (iOS/Android) entry point for `import("@/device-copy/boot")`.
+ * Metro resolves this file on native and `boot.ts` on web, keeping web bundle impact at 0 B.
+ *
+ * Runs the exact same `createDeviceCopy` engine, sync, and search in-process over `nativeStorage`
+ * (`expo-file-system` under `Paths.document/comma-copy/`) and `convexDeviceServer`.
+ */
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { flushTimings } from "@/lib/timings";
+import { createDeviceCopy } from "./index";
+import { convexDeviceServer, type ConvexLikeClient } from "./native-server";
+import { nativeCipher, nativeStorage, type NativeFs } from "./native-storage";
+import type { DeviceCipher, DeviceCopy, DeviceStorage } from "./port";
+import { createCopyRuntime, type CopyRuntime } from "./runtime";
+import { hearServerTerms } from "./server-terms";
+import { createSideBySide, SIDE_BY_SIDE_KEY, type SideBySide, type SideBySideStore } from "./side-by-side";
+
+export { createCopyRuntime, type CopyRuntime } from "./runtime";
+
+export interface StartNativeCopyDeps {
+  readonly fs?: NativeFs;
+  readonly storage?: DeviceStorage;
+  readonly cipher?: DeviceCipher;
+  readonly sideBySide?: SideBySide | null;
+  readonly now?: () => number;
+  readonly after?: (ms: number, run: () => void) => () => void;
+  readonly fillPauseMs?: number;
+  readonly onDispose?: () => void;
+}
+
+export interface StartedNativeCopy {
+  readonly copy: DeviceCopy;
+  readonly runtime: CopyRuntime;
+  readonly dispose: () => void;
+}
+
+function defaultAfter(ms: number, run: () => void): () => void {
+  const id = setTimeout(run, ms);
+  return () => clearTimeout(id);
+}
+
+/** Starts `createDeviceCopy` in-process and resolves as soon as stored answers are ready (even offline). */
+export async function startNativeCopy(
+  client: ConvexLikeClient,
+  deps: StartNativeCopyDeps = {},
+): Promise<StartedNativeCopy> {
+  const server = convexDeviceServer(client, { fillPauseMs: deps.fillPauseMs });
+  const storage = deps.storage ?? nativeStorage(deps.fs);
+  const cipher = deps.cipher ?? nativeCipher();
+  const copy = createDeviceCopy({
+    server,
+    storage,
+    cipher,
+    now: deps.now ?? Date.now,
+    after: deps.after ?? defaultAfter,
+  });
+  await copy.start();
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    deps.onDispose?.();
+    copy.stop();
+    server.dispose();
+  };
+  const sideBySide = deps.sideBySide !== undefined ? deps.sideBySide : createSideBySide({ store: null });
+  const runtime = createCopyRuntime(copy, sideBySide, () => server.connected(), dispose);
+  return { copy, runtime, dispose };
+}
+
+async function createAsyncBackedSideBySide(): Promise<SideBySide> {
+  let cached = await AsyncStorage.getItem(SIDE_BY_SIDE_KEY).catch(() => null);
+  const store: SideBySideStore = {
+    getItem: (key) => (key === SIDE_BY_SIDE_KEY ? cached : null),
+    setItem: (key, value) => {
+      if (key !== SIDE_BY_SIDE_KEY) return;
+      cached = value;
+      void AsyncStorage.setItem(key, value).catch(() => undefined);
+    },
+  };
+  return createSideBySide({ store });
+}
+
+export async function bootCopy(): Promise<CopyRuntime | null> {
+  const [{ convexClient }, sideBySide, rn] = await Promise.all([
+    import("@/lib/identity"),
+    createAsyncBackedSideBySide(),
+    import("react-native").catch(() => null),
+  ]);
+  const appStateSub = rn?.AppState?.addEventListener?.("change", (next) => {
+    if (next === "background" || next === "inactive") {
+      sideBySide.flush();
+      flushTimings();
+    }
+  });
+  const stopHearing = hearServerTerms(convexClient, sideBySide);
+  const started = await startNativeCopy(convexClient as unknown as ConvexLikeClient, {
+    sideBySide,
+    onDispose: () => {
+      stopHearing();
+      appStateSub?.remove?.();
+    },
+  });
+  return started.runtime;
+}
