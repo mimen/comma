@@ -44,6 +44,7 @@ import { TriageGeometry } from "@/constants/triage-theme";
 import { useAgentEnabled } from "@/hooks/use-agent";
 import { useConversation } from "@/hooks/use-chat-directory";
 import { useEmailThread } from "@/hooks/use-email-thread";
+import { useEmailRead } from "@/hooks/use-email-read";
 import { useTheme } from "@/hooks/use-theme";
 import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
@@ -53,7 +54,7 @@ import { onSearchOutdated, searchConversationIdsFromCopy } from "@/device-copy/s
 import { api } from "@/lib/api";
 import { isCopyReady } from "@/lib/copy-start";
 import { startWait } from "@/lib/timings";
-import { markChatUnread, readChat, undoLastAction } from "@/lib/chat-actions";
+import { markChatUnread, undoLastAction } from "@/lib/chat-actions";
 import { hasEveryWord, normalizeSearchQuery } from "@/lib/conversation-search";
 import { conversationToChat, type ConvexConversation, type ConvexMessage } from "@/lib/convex-adapters";
 import { commaApi } from "@/lib/convex-api";
@@ -71,7 +72,6 @@ import { setMailSelection } from "@/lib/mail-selection";
 import { conversationRoute } from "@/lib/selection";
 import { SIDEBAR_TITLE_HEIGHT } from "@/lib/sidebar-metrics";
 import { messagingCommandError } from "@/lib/messaging-api";
-import { newestShownAt } from "@/lib/message-observers";
 import { showToast } from "@/lib/toast";
 
 /**
@@ -446,6 +446,7 @@ export function MailWorkspace({ wide, active = false }: {
       conversationId={selectedId}
       subject={results.find((row) => row._id === selectedId)?.gmail?.subject}
       regularSenders={regular}
+      active={active}
     />
   ) : <SelectionEmpty icon="mail-outline" message="Select a thread" />;
 
@@ -465,12 +466,14 @@ function keptReply(conversationId: ConversationId): ComposerStart | null {
  * `subject` is the listed row's; a thread opened from search, archived or not yet listed, reads it off its messages.
  * `regularSenders` are the lists whose images load without asking; without it, only a known sender's do.
  */
-export function EmailReader({ conversationId, subject, regularSenders: listed, phone = false }: {
+export function EmailReader({ conversationId, subject, regularSenders: listed, phone = false, active = true }: {
   conversationId: ConversationId;
   subject?: string;
   regularSenders?: ReadonlySet<string>;
   /** The phone's thread screen: its own header carries the subject and the actions. */
   phone?: boolean;
+  /** Its workspace is in front. Behind another one it reads nothing. */
+  active?: boolean;
 }): JSX.Element {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -548,10 +551,7 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
   }
   // Read once the unread messages it opens on are fixed, so the read can't fold them away.
   const opened = initial !== null && conversation !== null;
-  const readShown = useEffectEvent(() => { readChat(conversationId, newestShownAt(messages)).catch(() => undefined); });
-  useEffect(() => {
-    if (opened) readShown();
-  }, [conversationId, opened]);
+  useEmailRead({ conversationId, opened, messages, active });
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const newest = messages[messages.length - 1]?._id;
   const isOpen = (id: string) => toggled.get(id) ?? (id === newest || initial?.open.has(id) === true);

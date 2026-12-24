@@ -37,6 +37,7 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   const Children = ({ children }: { children?: ReactNode }) => children;
   mock.module("react-native", () => ({
     View: host("div"), Text: host("span"), Pressable: host("button"), ScrollView: host("div"), TextInput: host("textarea"), FlatList: nothing, ActivityIndicator: nothing,
+    AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
     Platform: { get OS() { return platform; }, select: (options: Record<string, unknown>) => options[platform] ?? options.default },
     StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFill: {}, flatten: (style: unknown) => style },
   }));
@@ -49,7 +50,7 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   mock.module("@/hooks/use-layout-mode", () => ({ useLayoutMode: () => ({ wide: true }) }));
   mock.module("@/hooks/use-agent", () => ({ useAgentEnabled: () => false }));
   mock.module("@/hooks/use-chat-directory", () => ({ useConversation: () => null }));
-  mock.module("@/hooks/use-today", () => ({ useToday: () => ({ regularSenders: new Set() }) }));
+  mock.module("@/hooks/use-today", () => ({ useToday: () => ({ regularSenders: new Set(), emailThreads: [] }) }));
   mock.module("@/hooks/use-triage-actions", () => ({ onTriageSettling: () => () => {}, toggleSettleChat: async () => undefined }));
   mock.module("@/lib/chat-actions", () => ({ markChatUnread: nothing, readChat: async () => undefined, undoLastAction: nothing }));
   mock.module("@/lib/later", () => ({ openDeferMenu: nothing, skipToday: nothing }));

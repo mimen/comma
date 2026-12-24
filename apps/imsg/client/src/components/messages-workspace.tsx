@@ -486,7 +486,7 @@ export function MessagesWorkspace({
           />
         ) : selected ? (
           <ThreadEnter key={selected.conversationId + (jumpTarget?.guid ?? "")} animate={selected.conversationId === advanced?.conversationId}>
-            {selected.route.platform === "gmail" ? <EmailReader conversationId={selected.conversationId} /> : selected.thread?.parentId ? (
+            {selected.route.platform === "gmail" ? <EmailReader conversationId={selected.conversationId} active={active} /> : selected.thread?.parentId ? (
               <ThreadBeside
                 thread={selected}
                 parentId={selected.thread.parentId}
