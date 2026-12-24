@@ -110,6 +110,25 @@ function MacConversationListInner<T>(
     onContentSizeChange(scrollElRef.current?.clientWidth ?? 0, contentHeight);
   }
 
+  const checkEnd = (): void => {
+    const el = scrollElRef.current;
+    if (!el || el.clientHeight === 0 || !onEndReached || data.length === 0) return;
+    const left = el.scrollHeight - el.clientHeight - el.scrollTop;
+    // Leaving the end asks again on the next visit: the last request may have been turned down or lost.
+    if (left > el.clientHeight * onEndReachedThreshold) endReachedLenRef.current = -1;
+    else if (endReachedLenRef.current !== data.length) {
+      endReachedLenRef.current = data.length;
+      onEndReached();
+    }
+  };
+  const checkEndRef = useRef(checkEnd);
+  checkEndRef.current = checkEnd;
+  // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
+  const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
+  // A new function for each layout, so React calls it again and the check follows every one.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const contentRef = useCallback((el: HTMLDivElement | null) => { if (el) endFrame.schedule(); }, [data, layout.totalHeight]);
+
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const headerOffsetRef = useRef(headerOffset);
@@ -155,6 +174,7 @@ function MacConversationListInner<T>(
       const h = el.clientHeight;
       if (h > 0) {
         setViewportH((prev) => (Math.abs(prev - h) >= 1 ? h : prev));
+        endFrame.schedule();
         onLayoutRef.current?.({ nativeEvent: { layout: { width: el.clientWidth, height: h } } });
       }
     };
@@ -180,9 +200,10 @@ function MacConversationListInner<T>(
       if (itemObsRef.current === itemObs) itemObsRef.current = null;
       scrollFrame.cancel();
       measureFrame.cancel();
+      endFrame.cancel();
       if (scrollElRef.current === el) scrollElRef.current = null;
     };
-  }, [measureFrame, recordHeight, scrollFrame]);
+  }, [endFrame, measureFrame, recordHeight, scrollFrame]);
 
   const measureNodeRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
@@ -221,15 +242,9 @@ function MacConversationListInner<T>(
       }
       onViewableItemsChanged({ viewableItems });
     }
-    if (onEndReached && data.length > 0 && endReachedLenRef.current !== data.length) {
-      const distanceFromBottom = Math.max(0, el.scrollHeight - h) - y;
-      if (distanceFromBottom <= h * onEndReachedThreshold) {
-        endReachedLenRef.current = data.length;
-        onEndReached();
-      }
-    }
+    checkEndRef.current();
     scrollFrame.schedule();
-  }, [data, keys, onEndReached, onEndReachedThreshold, onScroll, onViewableItemsChanged, scrollFrame]);
+  }, [data, keys, onScroll, onViewableItemsChanged, scrollFrame]);
 
   const visibleNodes: ReactNode[] = [];
   for (let i = slice.start; i < slice.end; i++) {
@@ -268,7 +283,7 @@ function MacConversationListInner<T>(
       {data.length === 0 ? (
         ListEmptyComponent ?? null
       ) : (
-        <div style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>{visibleNodes}</div>
+        <div ref={contentRef} style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>{visibleNodes}</div>
       )}
       {ListFooterComponent ?? null}
     </div>

@@ -130,12 +130,28 @@ function MacMessageListInner<T>(
   const viewportHRef = useRef(viewportH);
   viewportHRef.current = viewportH;
 
+  const checkEnd = (): void => {
+    const el = scrollElRef.current;
+    if (!el || el.clientHeight === 0 || !onEndReached || n === 0) return;
+    // Leaving that end asks again on the next visit: the last request may have been turned down or lost.
+    if (el.scrollTop > el.clientHeight * onEndReachedThreshold) endReachedLenRef.current = -1;
+    else if (endReachedLenRef.current !== n) {
+      endReachedLenRef.current = n;
+      onEndReached();
+    }
+  };
+  const checkEndRef = useRef(checkEnd);
+  checkEndRef.current = checkEnd;
+  // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
+  const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
+
   // Commit-phase ref callback keeps scroll anchored synchronously before browser paint (0 useEffects).
   const layoutSig = `${resetKey ?? ""}:${displayKeys[0] ?? ""}:${displayKeys[n - 1] ?? ""}:${n}:${Math.round(layout.totalHeight)}`;
   const syncAnchorRef = useCallback(
     (contentEl: HTMLDivElement | null) => {
       const el = scrollElRef.current;
       if (!contentEl || !el) return;
+      endFrame.schedule();
       const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
       if (pinnedRef.current) {
         if (Math.abs(el.scrollTop - maxTop) > 1) {
@@ -191,6 +207,7 @@ function MacMessageListInner<T>(
     // row, so whoever rests at the newest message is kept there here, before the frame is painted.
     const boxObs = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
       reportSize();
+      endFrame.schedule();
       if (pinnedRef.current) el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     }) : null;
     boxObs?.observe(el);
@@ -221,10 +238,11 @@ function MacMessageListInner<T>(
       if (itemObsRef.current === itemObs) itemObsRef.current = null;
       scrollFrame.cancel();
       measureFrame.cancel();
+      endFrame.cancel();
       if (dragTimerRef.current !== null) { clearTimeout(dragTimerRef.current); dragTimerRef.current = null; }
       if (scrollElRef.current === el) scrollElRef.current = null;
     };
-  }, [measureFrame, scrollFrame]);
+  }, [endFrame, measureFrame, scrollFrame]);
 
   const measureNodeRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
@@ -269,13 +287,10 @@ function MacMessageListInner<T>(
         }
       }
     }
-    if (onEndReached && n > 0 && y <= h * onEndReachedThreshold && endReachedLenRef.current !== n) {
-      endReachedLenRef.current = n;
-      onEndReached();
-    }
+    checkEndRef.current();
     if (onStartReached && n > 0 && distBottom <= h * onStartReachedThreshold) onStartReached();
     scrollFrame.schedule();
-  }, [data, n, onEndReached, onEndReachedThreshold, onScrollBeginDrag, onScrollEndDrag, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
+  }, [data, n, onScrollBeginDrag, onScrollEndDrag, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
 
   const visibleNodes: ReactNode[] = [];
   for (let d = slice.start; d < slice.end; d++) {
