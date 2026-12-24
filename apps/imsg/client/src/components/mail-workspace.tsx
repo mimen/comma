@@ -48,7 +48,7 @@ import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { pressAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openAgentPane } from "@/lib/agent-pane";
-import { searchConversationIdsFromCopy } from "@/device-copy/search-client";
+import { onSearchOutdated, searchConversationIdsFromCopy } from "@/device-copy/search-client";
 import { api } from "@/lib/api";
 import { isCopyReady } from "@/lib/copy-start";
 import { startWait } from "@/lib/timings";
@@ -139,6 +139,7 @@ export function MailWorkspace({ wide, active = false }: {
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const lastNeedleRef = useRef("");
+  const stopWatchingRef = useRef<(() => void) | null>(null);
   const [deep, setDeep] = useState<{ query: string; ids: ReadonlySet<string> } | null>(null);
   const cancelDeepSearch = useCallback(() => {
     if (searchTimerRef.current !== null) {
@@ -146,6 +147,8 @@ export function MailWorkspace({ wide, active = false }: {
       searchTimerRef.current = null;
     }
     searchSeqRef.current += 1;
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
   }, []);
   const handleQueryChange = useCallback((next: string) => {
     setQuery(next);
@@ -153,11 +156,10 @@ export function MailWorkspace({ wide, active = false }: {
     if (nextNeedle === lastNeedleRef.current) return;
     lastNeedleRef.current = nextNeedle;
     cancelDeepSearch();
-    const seq = searchSeqRef.current;
     const copyReady = isCopyReady();
     if (nextNeedle.length < (copyReady ? 1 : 2)) return;
     const landed = startWait("search");
-    const runServer = () => {
+    const runServer = (seq: number) => {
       if (nextNeedle.length < 2) {
         if (seq === searchSeqRef.current) {
           setDeep({ query: nextNeedle, ids: new Set() });
@@ -175,20 +177,25 @@ export function MailWorkspace({ wide, active = false }: {
         .catch(() => undefined);
     };
     if (copyReady) {
-      void searchConversationIdsFromCopy(nextNeedle, { platform: "gmail" }).then((ids) => {
-        if (seq !== searchSeqRef.current) return;
-        if (ids === null) {
-          runServer();
-          return;
-        }
-        setDeep({ query: nextNeedle, ids: new Set(ids) });
-        landed();
-      });
+      const ask = () => {
+        const seq = ++searchSeqRef.current;
+        void searchConversationIdsFromCopy(nextNeedle, { platform: "gmail" }).then((ids) => {
+          if (seq !== searchSeqRef.current) return;
+          if (ids === null) {
+            runServer(seq);
+            return;
+          }
+          setDeep({ query: nextNeedle, ids: new Set(ids) });
+          landed();
+        });
+      };
+      ask();
+      stopWatchingRef.current = onSearchOutdated(ask);
       return;
     }
     searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null;
-      runServer();
+      runServer(searchSeqRef.current);
     }, 250);
   }, [cancelDeepSearch]);
   const deepIds = deep?.query === needle ? deep.ids : null;

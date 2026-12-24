@@ -8,7 +8,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
-import { searchMessagesFromCopy } from "@/device-copy/search-client";
+import { onSearchOutdated, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
 import { isCopyReady } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
@@ -135,6 +135,7 @@ function PaletteRoot({
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const lastSearchTextRef = useRef("");
+  const stopWatchingRef = useRef<(() => void) | null>(null);
 
   const people = useMemo(() => peopleFirstSections(chats, now), [chats, now]);
   // The directory's own args, so Convex shares its subscription.
@@ -168,7 +169,9 @@ function PaletteRoot({
       clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
     }
-    const seq = ++searchSeqRef.current;
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
+    searchSeqRef.current += 1;
     setMessages([]);
     setContacts([]);
     const copyReady = isCopyReady();
@@ -179,6 +182,7 @@ function PaletteRoot({
     setSearching(true);
     const landed = startWait("search");
     const run = () => {
+      const seq = ++searchSeqRef.current;
       // Message search runs independently of api.contacts so copy hits paint immediately even offline.
       void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search)
         .then((result) => {
@@ -200,6 +204,7 @@ function PaletteRoot({
     };
     if (copyReady) {
       run();
+      stopWatchingRef.current = onSearchOutdated(run);
       return;
     }
     searchTimerRef.current = setTimeout(() => {
@@ -314,6 +319,7 @@ function PaletteRoot({
         searchTimerRef.current = null;
       }
       searchSeqRef.current += 1;
+      stopWatchingRef.current?.();
     };
   }, []);
 

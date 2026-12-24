@@ -2,6 +2,7 @@ import { useCallback, useMemo, useReducer, useRef } from "react";
 import type { ConversationId } from "@shared/types";
 
 import { api, type SearchHit } from "@/lib/api";
+import { onSearchOutdated } from "@/device-copy/search-client";
 import { getCopyLink, isCopyReady } from "@/lib/copy-start";
 import {
   conversationSearchReducer,
@@ -60,9 +61,12 @@ export function useConversationSearch(args: {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scheduledQueryRef = useRef("");
   const seqRef = useRef(0);
+  const stopWatchingRef = useRef<(() => void) | null>(null);
 
   const cancelDeepSearch = useCallback(() => {
     seqRef.current += 1;
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -75,15 +79,15 @@ export function useConversationSearch(args: {
     if (nextNormalized === scheduledQueryRef.current) return;
     scheduledQueryRef.current = nextNormalized;
     cancelDeepSearch();
-    const seq = seqRef.current;
     const q = nextNormalized;
-    const runServer = (landed: () => void) => {
+    /** `again`: the same words once more. What the list shows for them stays until the new answer is here. */
+    const runServer = (landed: () => void, seq: number, again: boolean) => {
       if (q.length < 2) {
         dispatch({ type: "deep-ready", query: q, conversations: new Set(), mail: 0 });
         landed();
         return;
       }
-      dispatch({ type: "deep-pending", query: q });
+      if (!again) dispatch({ type: "deep-pending", query: q });
       // Email lists in Mail, not here: searched apart, so a busy mailbox never crowds out the list's own hits.
       const matching = (messages: readonly SearchHit[]) => new Set(messages.filter((m) => hasEveryWord(m.text, q)).map((m) => m.conversationId));
       Promise.all([api.search(q, { exceptPlatform: "gmail" }), api.search(q, { platform: "gmail" }).catch(() => [])])
@@ -92,13 +96,13 @@ export function useConversationSearch(args: {
           dispatch({ type: "deep-ready", query: q, conversations: matching(messages), mail: matching(mail).size });
           landed();
         })
-        .catch(() => { if (seq === seqRef.current) dispatch({ type: "deep-failed", query: q }); });
+        .catch(() => { if (seq === seqRef.current && !again) dispatch({ type: "deep-failed", query: q }); });
     };
-    const link = isCopyReady() ? getCopyLink() : null;
-    if (link) {
-      if (q.length < 1) return;
-      const landed = startWait("search");
-      dispatch({ type: "deep-pending", query: q });
+    const ask = (landed: () => void, again: boolean) => {
+      const seq = ++seqRef.current;
+      const link = isCopyReady() ? getCopyLink() : null;
+      if (!link) return runServer(landed, seq, again);
+      if (!again) dispatch({ type: "deep-pending", query: q });
       Promise.all([
         link.ask({ ask: "search", query: q, count: 1, exceptPlatform: "gmail" }),
         link.ask({ ask: "search", query: q, count: 1, platform: "gmail" }).catch(() => null),
@@ -106,7 +110,7 @@ export function useConversationSearch(args: {
         .then(([nonMail, mail]) => {
           if (seq !== seqRef.current) return;
           if (!nonMail.complete) {
-            runServer(landed);
+            runServer(landed, seq, again);
             return;
           }
           const ids = (nonMail.value as { conversationIds: ConversationId[] }).conversationIds;
@@ -114,14 +118,18 @@ export function useConversationSearch(args: {
           dispatch({ type: "deep-ready", query: q, conversations: new Set(ids), mail: mailCount });
           landed();
         })
-        .catch(() => { if (seq === seqRef.current) runServer(landed); });
-      return;
+        .catch(() => { if (seq === seqRef.current) runServer(landed, seq, again); });
+    };
+    if (isCopyReady()) {
+      if (q.length < 1) return;
+      stopWatchingRef.current = onSearchOutdated(() => ask(() => undefined, true));
+      return ask(startWait("search"), false);
     }
     if (q.length < 2) return;
     const landed = startWait("search");
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
-      runServer(landed);
+      ask(landed, false);
     }, 250);
   }, [cancelDeepSearch]);
 

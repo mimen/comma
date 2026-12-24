@@ -10,7 +10,7 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-na
 
 import { ListRow } from "./list-row";
 
-import { localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { localDirectoryContacts, mergeContacts, onSearchOutdated, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useTheme } from "@/hooks/use-theme";
@@ -94,9 +94,11 @@ export function SearchContent({
     }
     // A search still in flight when the query changes lands nothing: an older query never overwrites a newer one.
     let current = true;
+    let asked = 0;
     const landed = startWait("search");
     const run = () => {
       setSearching(true);
+      const ask = ++asked;
       // Message search runs independently of api.contacts so device-copy hits paint immediately even offline.
       const opts = {
         count: pageSize,
@@ -104,14 +106,14 @@ export function SearchContent({
       };
       void searchMessagesFromCopy(trimmed, opts, api.search)
         .then((result) => {
-          if (!current) return;
+          if (!current || ask !== asked) return;
           setMessages(result.hits);
           setTotal(result.total);
           setSearching(false);
           landed();
         })
         .catch(() => {
-          if (current) setSearching(false);
+          if (current && ask === asked) setSearching(false);
         });
       if (scopeConversation || platform) {
         lastContactsQueryRef.current = "";
@@ -130,8 +132,10 @@ export function SearchContent({
     };
     if (copyReady) {
       run();
+      const stop = onSearchOutdated(run);
       return () => {
         current = false;
+        stop();
       };
     }
     const handle = setTimeout(run, 350);
