@@ -1,11 +1,14 @@
 /** Search over every message's text, held in memory. A plain scan is fast enough, and it can't miss a match. */
+import { fold, searchWords } from "../lib/search-words";
+
+export { fold };
 
 export interface Entry {
   readonly id: string;
   readonly conversationId: string;
   readonly date: number;
   readonly created: number;
-  /** Folded text: case and accents gone. */
+  /** Folded text, as lib/search-words.ts folds it. */
   readonly text: string;
   readonly fromMe: boolean;
   readonly platform: string;
@@ -16,12 +19,6 @@ export interface SearchFilter {
   from?: "me" | "them";
   platform?: string;
   exceptPlatform?: string;
-}
-
-const ASCII = /^[\u0000-\u007f]*$/;
-
-export function fold(text: string): string {
-  return ASCII.test(text) ? text.toLowerCase() : text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
 /** Zero only for the same message, so a place found by it is that message's own. */
@@ -64,7 +61,7 @@ export class SearchIndex {
   }
 
   search(query: string, filter: SearchFilter, count: number): { ids: Entry[]; total: number; conversationIds: string[] } {
-    const words = fold(query).split(/\s+/).filter(Boolean);
+    const words = searchWords(query);
     if (words.length === 0) return { ids: [], total: 0, conversationIds: [] };
     this.sort();
     const narrows = this.last !== null && this.last.words.every((word) => words.some((next) => next.includes(word)));
