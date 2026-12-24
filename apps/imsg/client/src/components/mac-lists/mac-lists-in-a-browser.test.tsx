@@ -344,3 +344,11 @@ test("the list reports its height after it is drawn, not while it is being drawn
   }
   expect(errors.map((args) => String(args[0]).slice(0, 60))).toEqual([]);
 });
+
+test("a list shows its scrollbar unless it draws its own", () => {
+  for (const [shown, width] of [[undefined, undefined], [false, "none"]] as const) {
+    mount(list(messages(20), { showsVerticalScrollIndicator: shown }), 600, (stage) => {
+      expect((stage.el.style as unknown as { scrollbarWidth?: string }).scrollbarWidth || undefined).toBe(width);
+    });
+  }
+});
