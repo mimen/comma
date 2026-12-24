@@ -3,7 +3,7 @@ import { messagingCommandError } from "@/lib/messaging-api";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Reanimated, { FadeInUp } from "react-native-reanimated";
 import {
-  FlatList,
+  type FlatList,
   Platform,
   Pressable,
   StyleSheet,
@@ -51,6 +51,8 @@ import { StateStrip } from "./state-strip";
 import { ErrorState } from "./empty-state";
 import { BlurSwap } from "./motion/blur-swap";
 import { ThreadSkeleton } from "./thread-skeleton";
+import { MacMessageList, type MacMessageListHandle } from "./mac-lists/mac-message-list";
+import { NativeFlatList } from "./mac-lists/native-conversation-list";
 import { FaceTimeButton } from "./facetime-button";
 import { IconButton } from "./ui/icon-button";
 import { SourceIcon } from "./service-label";
@@ -221,7 +223,7 @@ const ThreadBody = memo(function ThreadBody({
     if (scrollingEndTimer.current) clearTimeout(scrollingEndTimer.current);
     scrollingEndTimer.current = setTimeout(() => { scrollingRef.current = false; }, 180);
   }, []);
-  const listRef = useRef<FlatList<Row>>(null);
+  const listRef = useRef<FlatList<Row> | MacMessageListHandle | null>(null);
 
   /**
    * Follow an outbound message down to the newest row. maintainVisibleContentPosition
@@ -601,6 +603,11 @@ const ThreadBody = memo(function ThreadBody({
   // Keyboard height only. The safe-area strip belongs to the composer, whose
   // background fills it; lifting the whole thread by the inset left a dead gap under the bar.
   const bottomInset = useKeyboardHeight();
+  const listContentStyle = headerChat
+    ? { paddingVertical: 16, paddingHorizontal: Math.max(COLUMN_PAD, (paneW - TriageGeometry.threadMaxWidth) / 2) }
+    : { paddingVertical: 10, paddingHorizontal: PHONE_PAD };
+  const listTypingHeader = <PeerTyping conversationId={conversationId} />;
+  const rowKeyExtractor = useCallback((row: Row) => row.message.clientKey ?? row.message.guid, []);
 
   return (
     <View
@@ -745,14 +752,36 @@ const ThreadBody = memo(function ThreadBody({
           message="The Mac mini didn't answer. Check that it's awake, then try again."
           onRetry={retryLoad}
         />
+      ) : Platform.OS === "web" ? (
+        <MacMessageList
+          testID="thread-message-list"
+          ref={listRef as React.RefObject<MacMessageListHandle | null>}
+          resetKey={conversationId}
+          data={rows}
+          keyExtractor={rowKeyExtractor}
+          onEndReached={() => {
+            if (hasMore && !loading) loadOlder();
+          }}
+          onEndReachedThreshold={1}
+          onStartReached={() => {
+            if (hasNewer && !loading) loadNewer();
+          }}
+          onStartReachedThreshold={0.2}
+          onScrollBeginDrag={beginDayChipScroll}
+          onScrollEndDrag={endDayChipScroll}
+          onViewableItemsChanged={onViewableItemsChanged}
+          contentContainerStyle={listContentStyle}
+          ListHeaderComponent={listTypingHeader}
+          renderItem={renderItem}
+        />
       ) : (
-        <FlatList
+        <NativeFlatList
           testID="thread-message-list"
           ref={assignListRef}
           data={rows}
           inverted
           // A sent message keeps its optimistic row's key, so settling never remounts it.
-          keyExtractor={(row) => row.message.clientKey ?? row.message.guid}
+          keyExtractor={rowKeyExtractor}
           onEndReached={() => {
             if (hasMore && !loading) loadOlder();
           }}
@@ -771,7 +800,7 @@ const ThreadBody = memo(function ThreadBody({
           // on keyboardWillChangeFrame/WillHide, so it desyncs mid-gesture and
           // strands the composer above a gap. Interactive needs the composer on
           // react-native-keyboard-controller first.
-          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           onScrollToIndexFailed={({ index, averageItemLength }) => {
             listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
@@ -783,10 +812,8 @@ const ThreadBody = memo(function ThreadBody({
           onMomentumScrollEnd={endDayChipScroll}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
-          contentContainerStyle={headerChat
-            ? { paddingVertical: 16, paddingHorizontal: Math.max(COLUMN_PAD, (paneW - TriageGeometry.threadMaxWidth) / 2) }
-            : { paddingVertical: 10, paddingHorizontal: PHONE_PAD }}
-          ListHeaderComponent={<PeerTyping conversationId={conversationId} />}
+          contentContainerStyle={listContentStyle}
+          ListHeaderComponent={listTypingHeader}
           renderItem={renderItem}
         />
       )}
@@ -934,16 +961,11 @@ const ThreadRow = memo(function ThreadRow({
       </Pressable>
     </View>
   ) : body;
-  return (
-    <Reanimated.View
-      entering={
-        // FadeInUp, not Down: the list is inverted, so each cell carries
-        // scaleY:-1 and a downward animation renders as an upward one.
-        Date.now() - message.dateCreated < 4000
-          ? FadeInUp.springify().damping(22)
-          : undefined
-      }
-    >
+  const entering = Date.now() - message.dateCreated < 4000
+    ? FadeInUp.springify().damping(22)
+    : undefined;
+  const content = (
+    <>
       {row.unreadBoundary && !sinceStart && (
         <View style={styles.unreadDivider}>
           <View style={[styles.unreadLine, { backgroundColor: theme.accent }]} />
@@ -979,8 +1001,11 @@ const ThreadRow = memo(function ThreadRow({
           {withThread}
         </View>
       ) : withThread}
-    </Reanimated.View>
+    </>
   );
+  // Desktop/web skips empty Reanimated.View wrappers when a message is not freshly entering.
+  if (Platform.OS === "web" && !entering) return <View>{content}</View>;
+  return <Reanimated.View entering={entering}>{content}</Reanimated.View>;
 });
 
 const replies = (count: number) => `${count} ${count === 1 ? "reply" : "replies"}`;

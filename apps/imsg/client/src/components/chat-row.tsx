@@ -120,6 +120,79 @@ function SwipeAction({
   );
 }
 
+/**
+ * Phone-only swipe wrapper: mounts Reanimated shared values, reaction, and slide-home
+ * effect ONLY on narrow/phone layouts so desktop web ChatRow skips every swipe hook.
+ */
+function SwipeableChatRow({
+  chat,
+  today,
+  leaving,
+  settleAction,
+  settleOffered,
+  settleLabel,
+  onSettle,
+  children,
+}: {
+  readonly chat: ChatSummary;
+  readonly today?: { rank: number | null; reason: string | null };
+  readonly leaving: boolean;
+  readonly settleAction: ReturnType<typeof settleActionFor>;
+  readonly settleOffered: boolean;
+  readonly settleLabel: string;
+  readonly onSettle: () => void;
+  readonly children: React.ReactNode;
+}): React.JSX.Element {
+  const theme = useTheme();
+  const offset = useSharedValue(0);
+  const dragging = useSharedValue(false);
+  const toggleRead = (): void => {
+    if (chat.flags.unread) markChatRead(chat);
+    else markChatUnread(chat);
+  };
+  useAnimatedReaction(
+    () => Math.abs(offset.value) >= SWIPE_THRESHOLD && dragging.value,
+    (armed, wasArmed) => {
+      if (armed && wasArmed === false) runOnJS(hapticCommit)();
+    },
+  );
+  const slideHome = useCallback(() => {
+    if (!dragging.value && offset.value !== 0) offset.value = withSpring(0, { ...Springs.smooth, reduceMotion: ReduceMotion.System });
+  }, [dragging, offset]);
+  const slidFor = useRef(chat.conversationId);
+  useEffect(() => {
+    if (slidFor.current !== chat.conversationId) {
+      slidFor.current = chat.conversationId;
+      offset.value = 0;
+    } else if (!leaving) slideHome();
+  }, [chat, leaving, slideHome, offset]);
+  const skips = today !== undefined && (chat.flags.unresponded || chat.flags.waiting);
+  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
+  return (
+    <View style={[styles.gap, styles.swipeHost]}>
+      <SwipeAction
+        offset={offset}
+        side="left"
+        icon={skips ? "arrow-forward-outline" : chat.flags.unread ? "mail-open-outline" : "radio-button-on-outline"}
+        label={skips ? "Tomorrow" : chat.flags.unread ? "Mark read" : "Mark unread"}
+        armedFill={theme.swipeUnread}
+      />
+      {settleOffered ? (
+        <SwipeAction
+          offset={offset}
+          side="right"
+          icon={settleAction === "unsettle" ? "arrow-undo-outline" : "checkmark"}
+          label={settleLabel}
+          armedFill={theme.swipeSettle}
+        />
+      ) : null}
+      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={onSettle} onToggleRead={skips ? () => skipToday(chat) : toggleRead}>
+        <Reanimated.View style={[styles.slide, { backgroundColor: theme.background }, slide]}>{children}</Reanimated.View>
+      </RowPan>
+    </View>
+  );
+}
+
 function ChatRowInner({
   chat,
   handle,
@@ -221,36 +294,6 @@ function ChatRowInner({
       node.removeEventListener("focusout", focusOut);
     };
   }, [contextRef]);
-
-  // The row buzzes once as a phone swipe arms; dragging back under the threshold disarms.
-  const offset = useSharedValue(0);
-  const dragging = useSharedValue(false);
-  const toggleRead = (): void => {
-    if (chat.flags.unread) markChatRead(chat);
-    else markChatUnread(chat);
-  };
-  useAnimatedReaction(
-    () => Math.abs(offset.value) >= SWIPE_THRESHOLD && dragging.value,
-    (armed, wasArmed) => {
-      if (armed && wasArmed === false) runOnJS(hapticCommit)();
-    },
-  );
-  // A committed swipe waits for its change: a row that leaves the list folds away still slid out, and one that stays
-  // slides home when it re-renders. Springing home on release showed a settled row back in place before it folded.
-  const slideHome = useCallback(() => {
-    if (!dragging.value && offset.value !== 0) offset.value = withSpring(0, { ...Springs.smooth, reduceMotion: ReduceMotion.System });
-  }, [dragging, offset]);
-  // A recycled cell that takes another conversation starts home, not slid out where the last one was let go.
-  const slidFor = useRef(chat.conversationId);
-  useEffect(() => {
-    if (slidFor.current !== chat.conversationId) {
-      slidFor.current = chat.conversationId;
-      offset.value = 0;
-    } else if (!leaving) slideHome();
-  }, [chat, leaving, slideHome, offset]);
-  // In Today a right swipe pushes an open row to tomorrow; elsewhere it toggles read.
-  const skips = today !== undefined && (chat.flags.unresponded || chat.flags.waiting);
-  const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
 
   const fill = selected ? theme.rowSelected : hovered || focusedWithin ? theme.rowHover : "transparent";
 
@@ -404,27 +447,17 @@ function ChatRowInner({
   if (compact) return <View style={styles.gap}>{row}</View>;
 
   return (
-    <View style={[styles.gap, styles.swipeHost]}>
-      <SwipeAction
-        offset={offset}
-        side="left"
-        icon={skips ? "arrow-forward-outline" : chat.flags.unread ? "mail-open-outline" : "radio-button-on-outline"}
-        label={skips ? "Tomorrow" : chat.flags.unread ? "Mark read" : "Mark unread"}
-        armedFill={theme.swipeUnread}
-      />
-      {settleOffered ? (
-        <SwipeAction
-          offset={offset}
-          side="right"
-          icon={settleAction === "unsettle" ? "arrow-undo-outline" : "checkmark"}
-          label={settleLabel}
-          armedFill={theme.swipeSettle}
-        />
-      ) : null}
-      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={settle} onToggleRead={skips ? () => skipToday(chat) : toggleRead}>
-        <Reanimated.View style={[styles.slide, { backgroundColor: theme.background }, slide]}>{row}</Reanimated.View>
-      </RowPan>
-    </View>
+    <SwipeableChatRow
+      chat={chat}
+      today={today}
+      leaving={leaving}
+      settleAction={settleAction}
+      settleOffered={settleOffered}
+      settleLabel={settleLabel}
+      onSettle={settle}
+    >
+      {row}
+    </SwipeableChatRow>
   );
 }
 
