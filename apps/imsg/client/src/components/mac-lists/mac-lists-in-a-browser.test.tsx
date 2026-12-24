@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
-import { act, createElement, createRef, type ReactElement, type ReactNode } from "react";
+import { act, createElement, createRef, useState, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { MacConversationList } from "./mac-conversation-list";
 import { MacMessageList, type MacMessageListHandle } from "./mac-message-list";
@@ -319,4 +319,28 @@ test("only the wheel counts as a scroll by hand, so opening a conversation doesn
     stage.frames(2);
     expect([begun, ended]).toEqual([1, 1]);
   });
+});
+
+test("the list reports its height after it is drawn, not while it is being drawn", () => {
+  const heights: number[] = [];
+  const errors: unknown[][] = [];
+  const { error } = console;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  function Pane({ items }: { items: Item[] }) {
+    const [height, setHeight] = useState(0);
+    heights.push(height);
+    return list(items, { estimateItemHeight: () => 50, onContentSizeChange: (_width, next) => setHeight(next) });
+  }
+  try {
+    mount(createElement(Pane, { items: messages(20) }), 600, (stage) => {
+      stage.frames(3);
+      expect(heights.at(-1)).toBe(1000);
+      stage.render(createElement(Pane, { items: [] }));
+      stage.frames(3);
+      expect(heights.at(-1)).toBe(0);
+    });
+  } finally {
+    console.error = error;
+  }
+  expect(errors.map((args) => String(args[0]).slice(0, 60))).toEqual([]);
 });
