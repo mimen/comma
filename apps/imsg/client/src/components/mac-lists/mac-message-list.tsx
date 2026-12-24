@@ -14,9 +14,11 @@ import {
   anchoredScrollTop,
   computeOffsets,
   createFrameScheduler,
+  samePlaces,
   scrollElementTo,
   scrollOffsetForIndex,
   visibleRange,
+  type OffsetLayout,
   type ScrollAnchor,
 } from "./virtual-window";
 
@@ -159,35 +161,36 @@ function MacMessageListInner<T>(
   // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
   const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
 
-  // Commit-phase ref callback keeps scroll anchored synchronously before browser paint (0 useEffects).
-  const layoutSig = `${resetKey ?? ""}:${displayKeys[0] ?? ""}:${displayKeys[n - 1] ?? ""}:${n}:${Math.round(layout.totalHeight)}`;
-  const syncAnchorRef = useCallback(
-    (contentEl: HTMLDivElement | null) => {
-      const el = scrollElRef.current;
-      if (!contentEl || !el) return;
-      endFrame.schedule();
-      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (pinnedRef.current) {
-        if (Math.abs(el.scrollTop - maxTop) > 1) {
-          el.scrollTop = maxTop;
-          setScrollTop(maxTop);
-        }
-        return;
+  /** The rows as they were when the scroll was last put right. */
+  const settledRef = useRef<{ keys: readonly string[]; layout: OffsetLayout } | null>(null);
+  // A new function for each draw, so React calls it after every one, before the browser paints. It acts only when a row
+  // moved: between two scroll events the scroll can be ahead of `anchorRef`, and writing it then would pull it back.
+  const syncAnchorRef = (contentEl: HTMLDivElement | null): void => {
+    const el = scrollElRef.current;
+    if (!contentEl || !el) return;
+    const settled = settledRef.current;
+    if (settled && samePlaces(settled.keys, settled.layout, displayKeys, layout)) return;
+    settledRef.current = { keys: displayKeys, layout };
+    endFrame.schedule();
+    const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (pinnedRef.current) {
+      if (Math.abs(el.scrollTop - maxTop) > 1) {
+        el.scrollTop = maxTop;
+        setScrollTop(maxTop);
       }
-      if (anchorRef.current) {
-        const nextTop = anchoredScrollTop(keysRef.current, layoutRef.current, anchorRef.current, padVRef.current);
-        if (nextTop !== null && Math.abs(el.scrollTop - nextTop) >= 0.5) {
-          el.scrollTop = nextTop;
-          setScrollTop(nextTop);
-        }
+      return;
+    }
+    if (anchorRef.current) {
+      const nextTop = anchoredScrollTop(displayKeys, layout, anchorRef.current, padV);
+      if (nextTop !== null && Math.abs(el.scrollTop - nextTop) >= 0.5) {
+        el.scrollTop = nextTop;
+        setScrollTop(nextTop);
       }
-      // Rows measured on the way move the goal, and the write above ends a smooth scroll, so it sets off again.
-      const goal = goalTop(el);
-      if (goal !== null) scrollElementTo(el, goal, true);
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layoutSig],
-  );
+    }
+    // Rows measured on the way move the goal, and the write above ends a smooth scroll, so it sets off again.
+    const goal = goalTop(el);
+    if (goal !== null) scrollElementTo(el, goal, true);
+  };
 
   useImperativeHandle(ref, () => ({
     scrollToOffset({ offset, animated }) {
@@ -316,7 +319,7 @@ function MacMessageListInner<T>(
     checkEndRef.current();
     if (onStartReached && n > 0 && distBottom <= h * onStartReachedThreshold) onStartReached();
     scrollFrame.schedule();
-  }, [data, n, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
+  }, [data, goalTop, n, onStartReached, onStartReachedThreshold, onViewableItemsChanged, scrollFrame]);
 
   const dropGoal = useCallback(() => { goalRef.current = null; }, []);
   // Only the wheel is a scroll by hand. The list also scrolls itself, on every open and arrival.

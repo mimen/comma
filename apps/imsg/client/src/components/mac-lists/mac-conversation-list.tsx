@@ -124,15 +124,14 @@ function MacConversationListInner<T>(
   checkEndRef.current = checkEnd;
   // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
   const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
-  // A new function for each layout, so React calls it again and what follows a draw runs after every one.
-  const contentRef = useCallback((el: HTMLDivElement | null) => {
+  // A new function for each draw, so React calls it again and what follows a draw runs after every one.
+  const contentRef = (el: HTMLDivElement | null): void => {
     if (!el) return;
     endFrame.schedule();
     if (!onContentSizeChange || Math.abs(lastContentHRef.current - contentHeight) < 1) return;
     lastContentHRef.current = contentHeight;
     onContentSizeChange(scrollElRef.current?.clientWidth ?? 0, contentHeight);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, contentHeight]);
+  };
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
