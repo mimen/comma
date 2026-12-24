@@ -588,6 +588,7 @@ test("ratchet: an older page renders the thread at most twice and does not mark 
   const { renders, reads } = await landOlderPage(desk);
   expect(renders.threadView).toBeLessThanOrEqual(THREAD_RENDERS_PER_PAGE);
   expect(reads, "older messages are not new messages").toBe(0);
+  expect({ composer: renders.composer, header: renders.header }, "neither shows older messages").toEqual({ composer: 0, header: 0 });
 });
 
 /** The arriving row, the neighbour whose grouping it changes, and their mount-time second pass, with slack. */
