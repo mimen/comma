@@ -138,6 +138,9 @@ function useTodayMail(): {
     { initialNumItems: MAIL_PAGE },
   );
   const [counted, setCounted] = useState(MAIL_PAGE);
+  // Only threads the server has answered for are compared with the copy, so beside it the whole inbox is live. Like
+  // usePaginatedQuery's own page splits this sets that hook's state while it renders, and React renders again at once.
+  if (copyRows && status === "CanLoadMore") loadMore(MAIL_PAGE * 2);
 
   const usingCopy = useMemo(() => {
     if (!copyRows) return false;
