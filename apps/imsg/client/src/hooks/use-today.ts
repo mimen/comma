@@ -103,6 +103,13 @@ export function TodayProvider({ children }: { readonly children: ReactNode }) {
   return createElement(TodayContext.Provider, { value }, children);
 }
 
+/** The live threads, and under them the older ones the server has not been asked for yet, as the copy holds them. */
+function withOlder(live: readonly ConvexConversation[], copy: readonly ConvexConversation[]): readonly ConvexConversation[] {
+  const oldest = live.at(-1)?.lastMessage?.dateCreated ?? 0;
+  const listed = new Set(live.map((row) => row._id));
+  return [...live, ...copy.filter((row) => !listed.has(row._id) && (row.lastMessage?.dateCreated ?? 0) <= oldest)];
+}
+
 /**
  * Owns the app's one email-threads subscription, shared by Today and MailWorkspace.
  * Reads `{ ask: "emailThreads" }` from the device copy when complete, keeping live
@@ -146,8 +153,14 @@ function useTodayMail(): {
     });
   }, [copyRows, isAuthenticated, status, results, copyStatus.caughtUp]);
 
-  const emailThreads = usingCopy && copyRows ? copyRows : results;
-  const emailThreadsStatus: EmailThreadsStatus = usingCopy ? "Exhausted" : status;
+  // A difference corrects the threads the server has answered for. The rest of the inbox stays, or the list would drop
+  // to its first page for a moment on every new email.
+  const correcting = !usingCopy && copyRows !== null && results.length > 0 && status !== "Exhausted";
+  const emailThreads = useMemo(
+    () => (usingCopy && copyRows ? copyRows : correcting && copyRows ? withOlder(results, copyRows) : results),
+    [usingCopy, correcting, copyRows, results],
+  );
+  const emailThreadsStatus: EmailThreadsStatus = usingCopy || correcting ? "Exhausted" : status;
   // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
   // same stays the same object: the list pane and the composer hang off this, and drew again for each one.
   const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));

@@ -1,0 +1,254 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { ConvexProvider, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
+import { getFunctionName, type FunctionReference } from "convex/server";
+import { JSDOM } from "jsdom";
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import type { ConversationId } from "@shared/types";
+import { createCopyRuntime } from "@/device-copy/boot";
+import type { CopyLink } from "@/device-copy/link";
+import type { Answer, CopyStatus, Question } from "@/device-copy/port";
+import { createSideBySide, LONG_DIFF_MS } from "@/device-copy/side-by-side";
+import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
+import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
+import { resetCopyOverlaysForTests } from "@/lib/copy-overlays";
+import { resetTodaySnapshotForTests } from "@/lib/today-snapshot";
+import { useEmailThread } from "./use-email-thread";
+import { TodayProvider, useToday } from "./use-today";
+
+/** Mail over the device copy with the live answers beside it, both of them moving. */
+
+type PageArgs = { conversationId?: string; paginationOpts: { numItems: number; cursor: string | null } };
+
+/** The server's side: rows newest first, cut into pages the way Convex does, where a page already read grows in place. */
+function liveServer() {
+  const rows = new Map<string, readonly unknown[]>();
+  const values = new Map<string, unknown>();
+  const ends = new Map<string, unknown>();
+  const listeners = new Set<() => void>();
+  const asked: string[] = [];
+  /** Names held back, as a slow or silent connection does. */
+  const held = new Set<string>();
+  const answers = new Map<string, unknown>();
+  const page = (name: string, args: PageArgs) => {
+    const all = rows.get(name);
+    if (!all) return undefined;
+    const { cursor, numItems } = args.paginationOpts;
+    const key = `${name}:${cursor}`;
+    if (held.has(key)) return undefined;
+    const start = cursor === null ? 0 : all.findIndex((row) => (row as { _id: string })._id === cursor) + 1;
+    if (!ends.has(key)) ends.set(key, all[Math.min(start + numItems, all.length) - 1]);
+    const end = all.findIndex((row) => (row as { _id: string })._id === (ends.get(key) as { _id: string } | undefined)?._id) + 1;
+    const value = { page: all.slice(start, end), isDone: end >= all.length, continueCursor: (ends.get(key) as { _id: string } | undefined)?._id ?? "" };
+    const text = JSON.stringify(value);
+    const last = answers.get(key) as { text: string; value: unknown } | undefined;
+    if (last?.text === text) return last.value;
+    answers.set(key, { text, value });
+    return value;
+  };
+  const client = {
+    logger: { log: () => undefined, warn: () => undefined, error: () => undefined },
+    watchQuery(ref: FunctionReference<"query">, args: PageArgs) {
+      const name = getFunctionName(ref);
+      return {
+        onUpdate(run: () => void) {
+          asked.push(name);
+          listeners.add(run);
+          return () => { listeners.delete(run); };
+        },
+        localQueryResult: () => args && "paginationOpts" in args ? page(name, args) : values.get(name),
+        localQueryLogs: () => [],
+        journal: () => undefined,
+      };
+    },
+    mutation: async () => undefined,
+    connectionState: () => ({ isWebSocketConnected: true, hasInflightRequests: false, timeOfOldestInflightRequest: null, hasEverConnected: true, connectionCount: 1, connectionRetries: 0, inflightMutations: 0, inflightActions: 0 }),
+    subscribeToConnectionState: () => () => undefined,
+    setAuth: (_fetch: unknown, onChange: (yes: boolean) => void) => { onChange(true); },
+    clearAuth: () => undefined,
+  } as unknown as ConvexReactClient;
+  const tell = () => { for (const run of [...listeners]) run(); };
+  return {
+    client, asked, held,
+    list: (name: string, next: readonly unknown[]) => { rows.set(name, next); tell(); },
+    value: (name: string, next: unknown) => { values.set(name, next); tell(); },
+    tell,
+  };
+}
+
+/** The device's side. A question is answered by its function, and again when the test says the copy moved. */
+function deviceCopy(answer: (question: Question) => unknown, start: CopyStatus = { loaded: true, filled: true, caughtUp: true }) {
+  let status = start;
+  const statusListeners = new Set<() => void>();
+  const follows = new Set<{ question: Question; onAnswer: (answer: Answer) => void }>();
+  const say = (question: Question): Answer => {
+    const value = answer(question);
+    return { value: value ?? null, complete: value !== undefined };
+  };
+  const link: CopyLink = {
+    ask: async (question) => say(question),
+    act: async () => null,
+    follow: (question, onAnswer) => {
+      const follow = { question, onAnswer };
+      follows.add(follow);
+      queueMicrotask(() => { if (follows.has(follow)) onAnswer(say(question)); });
+      return () => { follows.delete(follow); };
+    },
+    status: () => status,
+    onStatus: (run) => { statusListeners.add(run); return () => { statusListeners.delete(run); }; },
+  };
+  return {
+    link,
+    moved: () => { for (const { question, onAnswer } of [...follows]) onAnswer(say(question)); },
+    setStatus: (next: CopyStatus) => { status = next; for (const run of statusListeners) run(); },
+  };
+}
+
+function clock() {
+  let time = Date.UTC(2026, 11, 24, 18);
+  const timers = new Set<{ at: number; run: () => void }>();
+  return {
+    now: () => time,
+    after: (ms: number, run: () => void) => {
+      const timer = { at: time + ms, run };
+      timers.add(timer);
+      return () => { timers.delete(timer); };
+    },
+    advance: (ms: number) => {
+      time += ms;
+      for (const timer of [...timers]) if (timer.at <= time) { timers.delete(timer); timer.run(); }
+    },
+  };
+}
+
+const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+async function withPage(run: (render: (element: ReactNode) => Promise<void>) => Promise<void>): Promise<void> {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document });
+  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(dom.window.document.getElementById("root")!);
+  try {
+    await run(async (element) => { await act(async () => { root.render(element); await settle(); }); });
+  } finally {
+    await act(async () => { root.unmount(); });
+    Object.assign(globalThis, before);
+    dom.window.close();
+  }
+}
+
+const signedIn = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "token" });
+
+const thread = (id: string, at: number, from = `${id}@example.test`): ConvexConversation => ({
+  _id: id, platform: "gmail", accountId: "acct", displayName: id, isGroup: false, hasGroupPhoto: false, groupPhotoUrl: null,
+  participants: [{ address: from, name: id }], isSpam: false, gmail: { threadId: `t-${id}`, subject: id, bulk: false },
+  lastMessage: { guid: `m-${id}`, text: "hi", dateCreated: at, isFromMe: false }, unreadCount: 0,
+  flags: { unresponded: true },
+}) as unknown as ConvexConversation;
+
+const email = (id: string, at: number, extra: object = {}): ConvexMessage => ({
+  _id: id, _creationTime: at, guid: id, conversationId: "mail-1", dateCreated: at, isFromMe: false, text: id, platform: "gmail",
+  gmail: { from: { address: "dana@example.test", name: "Dana" }, to: [], cc: [], blockedImages: 0 }, edited: false, retracted: false,
+  reactions: [], isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 1, attachments: [], ...extra,
+}) as unknown as ConvexMessage;
+
+const LIST = "comma/queries:listEmailThreads";
+const MESSAGES = "comma/queries:listMessages";
+const MAIL = "mail-1" as ConversationId;
+
+/** The newest `count` messages, as the copy answers `messages`. */
+const newest = (rows: readonly ConvexMessage[], count: number) => ({ rows: rows.slice(0, count), done: rows.length <= count });
+
+afterEach(() => {
+  resetCopyForTests();
+  resetCopyOverlaysForTests();
+  resetTodaySnapshotForTests();
+});
+
+describe("the Mail list over the device copy", () => {
+  /** Mail's list as the page shows it, over an inbox of 120 with the newest 50 live beside it. */
+  async function withInbox(run: (inbox: {
+    seen: () => ReturnType<typeof useToday>; server: ReturnType<typeof liveServer>; threads: ConvexConversation[];
+    copyShows: (rows: ConvexConversation[]) => void; time: ReturnType<typeof clock>; sideBySide: ReturnType<typeof createSideBySide>;
+  }) => Promise<void>, threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i))) {
+    const time = clock();
+    const sideBySide = createSideBySide({ store: null, now: time.now, after: time.after, flushAfterMs: 0 });
+    let held = threads;
+    const copy = deviceCopy((question) => question.ask === "emailThreads" ? held : undefined);
+    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    const server = liveServer();
+    server.list(LIST, threads);
+    let seen!: ReturnType<typeof useToday>;
+    function Probe() { seen = useToday(); return null; }
+    await withPage(async (render) => {
+      await render(createElement(ConvexProviderWithAuth, { client: server.client, useAuth: signedIn },
+        createElement(TodayProvider, null, createElement(Probe))));
+      await run({ seen: () => seen, server, threads, time, sideBySide, copyShows: (rows) => { held = rows; copy.moved(); } });
+    });
+  }
+  const ids = (rows: readonly { _id: string }[]) => rows.map((row) => row._id);
+
+  test("a new email the server shows first never takes the older threads off the list", async () => {
+    await withInbox(async ({ seen, server, threads, copyShows }) => {
+      expect(seen().emailThreads).toHaveLength(120);
+      const next = [thread("em-new", 2_000_000), ...threads];
+      await act(async () => { server.list(LIST, next); await settle(); });
+      // The copy is a moment behind. The new thread shows, and every thread that was there still does.
+      expect(ids(seen().emailThreads)).toEqual(ids(next));
+      await act(async () => { copyShows(next); await settle(); });
+      expect(ids(seen().emailThreads)).toEqual(ids(next));
+    });
+  });
+
+  test("a thread archived on the server leaves the list while the copy catches up, and only that thread", async () => {
+    await withInbox(async ({ seen, server, threads }) => {
+      const next = threads.filter((row) => row._id !== "em-3");
+      await act(async () => { server.list(LIST, next); await settle(); });
+      expect(ids(seen().emailThreads)).toEqual(ids(next));
+    });
+  });
+
+});
+
+describe("an email thread over the device copy", () => {
+  /** The reader's hook over one thread, with the copy and the server each holding their own rows. */
+  async function withThread(rows: ConvexMessage[], run: (reader: {
+    seen: () => ReturnType<typeof useEmailThread>; renders: ReturnType<typeof useEmailThread>[]; server: ReturnType<typeof liveServer>;
+    copy: ReturnType<typeof deviceCopy>; copyHolds: (rows: ConvexMessage[]) => void; time: ReturnType<typeof clock>;
+    sideBySide: ReturnType<typeof createSideBySide>; list: (row: ConvexConversation | undefined) => Promise<void>;
+  }) => Promise<void>, status?: CopyStatus, listed?: ConvexConversation) {
+    const time = clock();
+    const sideBySide = createSideBySide({ store: null, now: time.now, after: time.after, flushAfterMs: 0 });
+    let held = rows;
+    const row = thread(MAIL, 5_000);
+    const copy = deviceCopy((question) => question.ask === "messages" ? newest(held, question.count)
+      : question.ask === "conversation" ? row : undefined, status);
+    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    const server = liveServer();
+    server.list(MESSAGES, rows);
+    const renders: ReturnType<typeof useEmailThread>[] = [];
+    function Probe({ row: given }: { row: ConvexConversation | undefined }) { renders.push(useEmailThread(MAIL, given)); return null; }
+    await withPage(async (render) => {
+      const show = (given: ConvexConversation | undefined) => render(createElement(ConvexProvider, { client: server.client }, createElement(Probe, { row: given })));
+      await show(listed);
+      await run({ seen: () => renders.at(-1)!, renders, server, copy, time, sideBySide, list: show, copyHolds: (next) => { held = next; copy.moved(); } });
+    });
+  }
+  const mails = (count: number) => Array.from({ length: count }, (_, i) => email(`e-${count - i}`, (count - i) * 1_000));
+  const guids = (messages: readonly { guid: string }[]) => messages.map((message) => message.guid);
+
+  test("a wrong email is corrected at once and trips the fallback after 10 seconds", async () => {
+    const rows = mails(3);
+    await withThread(rows, async ({ seen, copyHolds, time, sideBySide }) => {
+      await act(async () => { copyHolds([email("ghost", 9_000), ...rows]); await settle(); });
+      expect(guids(seen().messages)).toEqual(["e-1", "e-2", "e-3"]);
+      expect(sideBySide.isFallenBack()).toBe(false);
+      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
+      expect(sideBySide.isFallenBack()).toBe(true);
+      expect(guids(seen().messages)).toEqual(["e-1", "e-2", "e-3"]);
+    });
+  });
+
+});
+
