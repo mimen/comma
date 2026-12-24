@@ -6,6 +6,7 @@ import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { commaApi } from "@/lib/convex-api";
 import { applyCopyOverlayToRow, rememberCopyEmailRow, useCopyOverlays } from "@/lib/copy-overlays";
 import { shouldUseCopy, useCopyFollow, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { applyMailSendActs, useMailSendActs } from "@/lib/mail-send-optimistic";
 import { useCopyPage } from "./use-copy-page";
 
 const EMAIL_PAGE_SIZE = 25;
@@ -31,7 +32,10 @@ export function useEmailThread(
 ): UseEmailThreadResult {
   const fallenBack = useSideBySideFallenBack();
   const copyStatus = useCopyStatus();
-  const { count, answer: copyAnswer, page: copyPage, showMore } = useCopyPage(conversationId, EMAIL_PAGE_SIZE);
+  const acts = useMailSendActs();
+  const { count, answer, page, showMore } = useCopyPage(conversationId, EMAIL_PAGE_SIZE);
+  const copyAnswer = useMemo(() => answer && { ...answer, rows: applyMailSendActs(answer.rows, acts) }, [answer, acts]);
+  const copyPage = useMemo(() => page && { ...page, rows: applyMailSendActs(page.rows, acts) }, [page, acts]);
 
   const { results, status, loadMore: loadMoreLive } = usePaginatedQuery(
     commaApi.listMessages,

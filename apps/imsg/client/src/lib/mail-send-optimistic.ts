@@ -1,5 +1,6 @@
 import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
+import { useSyncExternalStore } from "react";
 import { pendingClientKey } from "@shared/pending-send";
 import { commaApi, commaDraftsApi, pendingSendsApi } from "./convex-api";
 
@@ -9,6 +10,7 @@ import { commaApi, commaDraftsApi, pendingSendsApi } from "./convex-api";
  */
 
 type Mutation = FunctionReference<"mutation">;
+type SendState = "queued" | "sending" | "failed" | "notSent";
 
 export interface MailSendClient {
   mutation<Ref extends Mutation>(
@@ -21,7 +23,7 @@ export interface MailSendClient {
 function patchMessagePages(
   store: OptimisticLocalStore,
   clientKey: string,
-  transform: <T extends { guid: string; sendState?: "queued" | "sending" | "failed" | "notSent" }>(page: T[]) => T[],
+  transform: <T extends { guid: string; sendState?: SendState }>(page: T[]) => T[],
 ): void {
   for (const { args, value } of store.getAllQueries(commaApi.listMessages)) {
     if (!value?.page.some((message) => pendingClientKey(message.guid) === clientKey)) continue;
@@ -49,13 +51,48 @@ export const optimisticMailSend = {
   }) satisfies OptimisticUpdate<FunctionArgs<typeof commaDraftsApi.clearDraft>>,
 };
 
+/**
+ * The same two actions while the server has not answered, by the send's key, for rows read from the device copy. The
+ * updates above reach only live queries, and behind or offline those are not on screen.
+ */
+type Acts = ReadonlyMap<string, "cancel" | "retry">;
+let acts: Acts = new Map();
+const actListeners = new Set<() => void>();
+const setActs = (next: Acts) => {
+  acts = next;
+  for (const run of actListeners) run();
+};
+
+async function shownWhile<T>(clientKey: string, act: "cancel" | "retry", run: () => Promise<T>): Promise<void> {
+  setActs(new Map(acts).set(clientKey, act));
+  try {
+    await run();
+  } finally {
+    const next = new Map(acts);
+    next.delete(clientKey);
+    setActs(next);
+  }
+}
+
+const subscribeActs = (listener: () => void) => {
+  actListeners.add(listener);
+  return () => { actListeners.delete(listener); };
+};
+export const useMailSendActs = (): Acts => useSyncExternalStore(subscribeActs, () => acts, () => acts);
+
+export function applyMailSendActs<Row extends { guid: string; sendState?: SendState }>(rows: Row[], pending: Acts): Row[] {
+  if (pending.size === 0) return rows;
+  return rows.flatMap((row) => {
+    const act = pending.get(pendingClientKey(row.guid) ?? "");
+    return act === "cancel" ? [] : [act === "retry" ? { ...row, sendState: "queued" as const } : row];
+  });
+}
+
 export function mailSendActionsVia(client: MailSendClient) {
   return {
-    cancel(clientKey: string): Promise<void> {
-      return client.mutation(pendingSendsApi.cancelSend, { clientKey }, { optimisticUpdate: optimisticMailSend.cancel }).then(() => undefined);
-    },
-    retry(clientKey: string, retryKey: string): Promise<void> {
-      return client.mutation(pendingSendsApi.retrySend, { clientKey, retryKey, clientSentAt: Date.now() }, { optimisticUpdate: optimisticMailSend.retry }).then(() => undefined);
-    },
+    cancel: (clientKey: string): Promise<void> =>
+      shownWhile(clientKey, "cancel", () => client.mutation(pendingSendsApi.cancelSend, { clientKey }, { optimisticUpdate: optimisticMailSend.cancel })),
+    retry: (clientKey: string, retryKey: string): Promise<void> =>
+      shownWhile(clientKey, "retry", () => client.mutation(pendingSendsApi.retrySend, { clientKey, retryKey, clientSentAt: Date.now() }, { optimisticUpdate: optimisticMailSend.retry })),
   };
 }
