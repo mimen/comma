@@ -214,9 +214,10 @@ function MacConversationListInner<T>(
     const key = el.dataset.macRowKey;
     const obs = itemObsRef.current;
     obs?.observe(el);
-    if (key && recordHeight(key, el.getBoundingClientRect().height)) measureFrame.schedule();
+    // Drawn at a guessed height so far. A state change made here is drawn before the browser paints, so nobody sees the guess.
+    if (key && recordHeight(key, el.getBoundingClientRect().height)) bumpMeasure((n) => n + 1);
     return () => { obs?.unobserve(el); };
-  }, [measureFrame, recordHeight]);
+  }, [recordHeight]);
 
   const handleScroll = useCallback(() => {
     const el = scrollElRef.current;
