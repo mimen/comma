@@ -1,4 +1,4 @@
-import { addressesMatch, formatAddress } from "@shared/address";
+import { formatAddress, handleMatchKey } from "@shared/address";
 import type { ChatSummary } from "@shared/types";
 import type { ContactListRow } from "./identity";
 
@@ -9,6 +9,8 @@ import type { ContactListRow } from "./identity";
 export function directoryContactRows(chats: readonly ChatSummary[] | null | undefined): ContactListRow[] {
   if (!chats?.length) return [];
   const rows: ContactListRow[] = [];
+  // By handle, because the list runs to thousands of people. One too weak to match on, such as a short code, is itself.
+  const byHandle = new Map<string, ContactListRow>();
 
   for (const chat of chats) {
     const singleDm = !chat.isGroup && chat.participants.length === 1;
@@ -17,9 +19,8 @@ export function directoryContactRows(chats: readonly ChatSummary[] | null | unde
       if (!address) continue;
       const isEmail = address.includes("@");
       const candidateName = participant.name ?? (singleDm && chat.known ? chat.displayName : null);
-      const existing = rows.find((row) =>
-        [...row.normalized_phones, ...row.normalized_emails].some((h) => addressesMatch(h, address)),
-      );
+      const handle = handleMatchKey(address) || address.toLowerCase();
+      const existing = byHandle.get(handle);
       if (existing) {
         // Prefer a real name, photo, or favorite flag from a 1:1 chat over a raw address.
         if (candidateName && existing.display_name === formatAddress(address)) {
@@ -37,7 +38,7 @@ export function directoryContactRows(chats: readonly ChatSummary[] | null | unde
         continue;
       }
 
-      rows.push({
+      const row: ContactListRow = {
         _id: `dir:${address.toLowerCase()}`,
         display_name: candidateName ?? formatAddress(address),
         photoUrl: participant.photoUrl ?? null,
@@ -46,7 +47,9 @@ export function directoryContactRows(chats: readonly ChatSummary[] | null | unde
         primary_handle: address,
         ...(singleDm && chat.crm?.is_favorite ? { is_favorite: true } : {}),
         ...(singleDm && chat.crm?.tags?.length ? { tags: chat.crm.tags } : {}),
-      });
+      };
+      rows.push(row);
+      byHandle.set(handle, row);
     }
   }
 

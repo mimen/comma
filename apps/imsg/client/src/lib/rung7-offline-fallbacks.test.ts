@@ -123,4 +123,17 @@ describe("directoryContactRows and directoryWhoIsFallback (Contacts offline)", (
     expect(result.tags).toEqual(["artist"]);
     expect(result.identities[0]?.chat_count).toBe(2);
   });
+
+  test("directoryContactRows lists thousands of people without holding up the page, each once", () => {
+    const people = 4_000;
+    const chats = Array.from({ length: people }, (_, i) => makeChat(`dm-${i}`, `Person ${i}`, [{ address: `+1555${String(1_000_000 + i)}`, name: `Person ${i}` }]));
+    const groups = Array.from({ length: 200 }, (_, i) => makeChat(`g-${i}`, "Group", [
+      { address: `(555) ${String(1_000_000 + i).replace(/(...)(....)/, "$1-$2")}`, name: null }, { address: "22395", name: null }], { isGroup: true }));
+    const started = performance.now();
+    const rows = directoryContactRows([...chats, ...groups]);
+    // Comparing every person with every other took 13 s here; one pass takes about 12 ms.
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(rows).toHaveLength(people + 1);
+    expect(new Set(rows.map((row) => row._id)).size).toBe(people + 1);
+  });
 });
