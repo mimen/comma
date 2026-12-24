@@ -50,6 +50,8 @@ export interface MacConversationListProps<T> {
   readonly onViewableItemsChanged?: (info: { viewableItems: ViewToken[] }) => void;
   readonly onEndReached?: () => void;
   readonly onEndReachedThreshold?: number;
+  /** False where the pane draws a scrollbar of its own. */
+  readonly showsVerticalScrollIndicator?: boolean;
 }
 
 function MacConversationListInner<T>(
@@ -69,6 +71,7 @@ function MacConversationListInner<T>(
     onViewableItemsChanged,
     onEndReached,
     onEndReachedThreshold = 0.5,
+    showsVerticalScrollIndicator = true,
   }: MacConversationListProps<T>,
   ref: Ref<MacConversationListHandle>,
 ): ReactElement {
@@ -272,7 +275,7 @@ function MacConversationListInner<T>(
         flex: 1,
         overflowY: "auto",
         overflowX: "hidden",
-        scrollbarWidth: "none",
+        scrollbarWidth: showsVerticalScrollIndicator ? undefined : "none",
         position: "relative",
         paddingLeft: padLeft,
         paddingRight: padRight,
