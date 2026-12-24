@@ -1,0 +1,182 @@
+/**
+ * What the Mac lists do in a browser, frame by frame. JSDOM lays nothing out, so `mount` gives it the few rules these
+ * lists rely on: rows are as tall as their `data-h`, the scroller clamps, a write to `scrollTop` ends a smooth scroll,
+ * and each frame runs scroll events, then animation frames, then resize observers, in that order.
+ */
+import { describe, expect, test } from "bun:test";
+import { JSDOM } from "jsdom";
+import { act, createElement, createRef, type ReactElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { MacConversationList } from "./mac-conversation-list";
+import { MacMessageList, type MacMessageListHandle } from "./mac-message-list";
+
+interface Item { id: string; h: number }
+
+interface Stage {
+  readonly el: HTMLElement;
+  render(node: ReactElement): void;
+  /** Runs `count` frames. */
+  frames(count?: number): void;
+  setPane(height: number): void;
+  wheel(delta: number): void;
+  /** The row's top and bottom, measured from the top of the pane. Null when it is not drawn. */
+  row(id: string): { top: number; bottom: number } | null;
+  /** How much of the content lies below the pane. */
+  below(): number;
+}
+
+const px = (value: string) => Number.parseFloat(value) || 0;
+
+function mount(node: ReactElement, pane: number, run: (stage: Stage) => void): void {
+  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
+  const doc = dom.window.document;
+  let height = pane;
+  let top = 0;
+  let glide: number | null = null;
+  let scrolled = false;
+  let nextFrame = 1;
+  const frames = new Map<number, FrameRequestCallback>();
+  const observers = new Set<Observer>();
+
+  const scroller = () => doc.querySelector<HTMLElement>('[data-testid="list"]')!;
+  const heightOf = (el: Element): number => {
+    if (el === scroller()) return height;
+    const own = (el as HTMLElement).dataset?.h;
+    if (own !== undefined) return Number(own);
+    const fixed = px((el as HTMLElement).style.height);
+    return fixed || [...el.children].reduce((sum, child) => sum + heightOf(child), 0);
+  };
+  const inner = () => {
+    const style = scroller().style;
+    return px(style.paddingTop) + px(style.paddingBottom) + [...scroller().children].reduce((sum, child) => sum + heightOf(child), 0);
+  };
+  const maxTop = () => Math.max(0, inner() - height);
+  const move = (next: number) => {
+    const clamped = Math.min(maxTop(), Math.max(0, next));
+    if (clamped !== top) scrolled = true;
+    top = clamped;
+  };
+
+  class Observer {
+    private readonly seen = new Map<Element, number | null>();
+    constructor(private readonly run: ResizeObserverCallback) { observers.add(this); }
+    observe(el: Element) { if (!this.seen.has(el)) this.seen.set(el, null); }
+    unobserve(el: Element) { this.seen.delete(el); }
+    disconnect() { this.seen.clear(); }
+    deliver(): boolean {
+      const entries: ResizeObserverEntry[] = [];
+      for (const [el, before] of this.seen) {
+        const now = el.isConnected ? heightOf(el) : 0;
+        if (now === before) continue;
+        this.seen.set(el, now);
+        entries.push({ target: el, contentRect: { height: now } } as unknown as ResizeObserverEntry);
+      }
+      if (entries.length > 0) this.run(entries, this as unknown as ResizeObserver);
+      return entries.length > 0;
+    }
+  }
+
+  const proto = dom.window.HTMLElement.prototype;
+  Object.defineProperty(proto, "clientHeight", { configurable: true, get(this: HTMLElement) { return this === scroller() ? height : 0; } });
+  Object.defineProperty(proto, "scrollHeight", { configurable: true, get(this: HTMLElement) { return this === scroller() ? Math.max(height, inner()) : 0; } });
+  Object.defineProperty(proto, "scrollTop", { configurable: true, get: () => top, set: (next: number) => { glide = null; move(next); } });
+  proto.scrollTo = function scrollTo(options?: ScrollToOptions | number) {
+    if (typeof options === "object" && options.top !== undefined) glide = options.top;
+  } as typeof proto.scrollTo;
+  proto.getBoundingClientRect = function rect(this: HTMLElement) { return { height: heightOf(this) } as DOMRect; };
+
+  const names = ["window", "document", "ResizeObserver", "requestAnimationFrame", "cancelAnimationFrame", "IS_REACT_ACT_ENVIRONMENT"] as const;
+  const before = new Map(names.map((name) => [name, Reflect.get(globalThis, name) as unknown]));
+  Object.assign(globalThis, {
+    window: dom.window, document: doc, ResizeObserver: Observer, IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (cb: FrameRequestCallback) => { frames.set(nextFrame, cb); return nextFrame++; },
+    cancelAnimationFrame: (id: number) => { frames.delete(id); },
+  });
+
+  const root = createRoot(doc.getElementById("root")!);
+  const scrollEvents = () => {
+    if (!scrolled) return;
+    scrolled = false;
+    act(() => { scroller().dispatchEvent(new dom.window.Event("scroll")); });
+  };
+  const frame = () => {
+    if (glide !== null) {
+      const left = Math.min(maxTop(), Math.max(0, glide)) - top;
+      move(top + (Math.abs(left) <= 400 ? left : Math.sign(left) * 400));
+      if (Math.abs(left) <= 400) glide = null;
+    }
+    scrollEvents();
+    act(() => { for (const [id, cb] of [...frames]) { frames.delete(id); cb(0); } });
+    for (let pass = 0; pass < 4; pass++) {
+      let moved = false;
+      act(() => { for (const observer of observers) moved = observer.deliver() || moved; });
+      if (!moved) break;
+    }
+    move(top);
+  };
+  try {
+    const render = (next: ReactElement) => { act(() => { root.render(next); }); move(top); };
+    render(node);
+    run({
+      get el() { return scroller(); },
+      render,
+      frames(count = 1) { for (let i = 0; i < count; i++) frame(); },
+      setPane(next) { height = next; move(top); },
+      wheel(delta) {
+        act(() => { scroller().dispatchEvent(new dom.window.WheelEvent("wheel", { deltaY: delta, bubbles: true })); });
+        glide = null;
+        move(top + delta);
+      },
+      row(id) {
+        const cell = doc.querySelector<HTMLElement>(`[data-row="${id}"]`)?.closest<HTMLElement>("[data-mac-row-key]");
+        if (!cell) return null;
+        const content = cell.parentElement!;
+        // In a flex column, `margin-top: auto` takes the room the content leaves.
+        const pushed = scroller().style.display === "flex" && content.style.marginTop === "auto" ? Math.max(0, height - inner()) : 0;
+        const y = px(scroller().style.paddingTop) + pushed + px(cell.style.top) - top;
+        return { top: y, bottom: y + heightOf(cell) };
+      },
+      below: () => maxTop() - top,
+    });
+    act(() => { root.unmount(); });
+  } finally {
+    Object.assign(globalThis, Object.fromEntries(before));
+    dom.window.close();
+  }
+}
+
+const box = ({ item }: { item: Item }): ReactNode => createElement("div", { "data-row": item.id, "data-h": item.h });
+/** Newest first, as the thread hands them over. */
+const messages = (count: number, h: (i: number) => number = () => 50): Item[] =>
+  Array.from({ length: count }, (_, i) => ({ id: `m${count - 1 - i}`, h: h(count - 1 - i) }));
+/** Real messages are rarely the estimate's height. */
+const varied = (i: number) => [36, 40, 120, 36, 300, 60, 36, 180][i % 8]!;
+const grow = (items: Item[], id: string, h: number) => items.map((item) => (item.id === id ? { ...item, h } : item));
+
+const thread = (data: readonly Item[], props: Partial<Parameters<typeof MacMessageList<Item>>[0]> = {}) =>
+  createElement(MacMessageList<Item>, { testID: "list", data, keyExtractor: (item) => item.id, renderItem: box, ...props });
+const list = (data: readonly Item[], props: Partial<Parameters<typeof MacConversationList<Item>>[0]> = {}) =>
+  createElement(MacConversationList<Item>, { testID: "list", data, keyExtractor: (item) => item.id, renderItem: box, ...props });
+
+describe("a row that changes height after the list opened", () => {
+  test("a message drawn with the first page pushes the ones below it, instead of covering them", () => {
+    const items = messages(40);
+    mount(thread(items), 600, (stage) => {
+      stage.frames(4);
+      stage.render(thread(grow(items, "m36", 200)));
+      stage.frames(4);
+      expect(stage.row("m37")!.top).toBe(stage.row("m36")!.bottom);
+      expect(stage.below()).toBe(0);
+    });
+  });
+
+  test("the same in a list of conversations", () => {
+    const items = messages(40, () => 72);
+    mount(list(items), 600, (stage) => {
+      stage.frames(4);
+      stage.render(list(grow(items, "m37", 120)));
+      stage.frames(4);
+      expect(stage.row("m36")!.top).toBe(stage.row("m37")!.bottom);
+    });
+  });
+});
