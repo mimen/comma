@@ -216,6 +216,8 @@ function MacMessageListInner<T>(
         })
       : null;
     itemObsRef.current = itemObs;
+    // React attaches a row's ref before this one, so the rows of the first draw found no observer to join.
+    for (const row of el.querySelectorAll("[data-mac-row-key]")) itemObs?.observe(row);
     return () => {
       boxObs?.disconnect();
       itemObs?.disconnect();
