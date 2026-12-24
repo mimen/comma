@@ -196,6 +196,32 @@ describe("reading older messages", () => {
   });
 });
 
+test("scrolling back through the pages builds each message about once, not again with every page", () => {
+  const built = new Map<string, number>();
+  function Row({ item }: { item: Item }): ReactNode {
+    useState(() => { built.set(item.id, (built.get(item.id) ?? 0) + 1); });
+    return box({ item });
+  }
+  const all = messages(300, varied);
+  function Paged(): ReactElement {
+    const [count, setCount] = useState(50);
+    return thread(all.slice(0, count), {
+      renderItem: ({ item }) => createElement(Row, { item }),
+      onEndReached: () => setCount((now) => Math.min(all.length, now + 50)),
+    });
+  }
+  mount(createElement(Paged), 600, (stage) => {
+    stage.frames(3);
+    for (let i = 0; i < 200 && !built.has("m0"); i++) {
+      stage.wheel(-480);
+      stage.frames(1);
+    }
+    expect(built.size).toBe(300);
+    // A few at the edge of the first screen are built again, once their real heights are known.
+    expect([...built.values()].reduce((sum, times) => sum + times, 0)).toBeLessThan(330);
+  });
+});
+
 describe("resting at the newest message", () => {
   test("it stays in view when the composer grows and the pane gets shorter", () => {
     mount(thread(messages(40)), 600, (stage) => {
