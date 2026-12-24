@@ -195,3 +195,24 @@ describe("reading older messages", () => {
     });
   });
 });
+
+describe("resting at the newest message", () => {
+  test("it stays in view when the composer grows and the pane gets shorter", () => {
+    mount(thread(messages(40)), 600, (stage) => {
+      stage.frames(4);
+      stage.setPane(480);
+      stage.frames(2);
+      expect(stage.row("m39")!.bottom).toBe(480);
+    });
+  });
+
+  test("the typing dots under it come into view", () => {
+    const items = messages(40);
+    mount(thread(items, { ListHeaderComponent: null }), 600, (stage) => {
+      stage.frames(4);
+      stage.render(thread(items, { ListHeaderComponent: createElement("div", { "data-h": 34 }) }));
+      stage.frames(2);
+      expect(stage.below()).toBe(0);
+    });
+  });
+});
