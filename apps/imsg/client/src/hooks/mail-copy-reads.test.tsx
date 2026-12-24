@@ -4,6 +4,7 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { pendingGuid } from "@shared/pending-send";
 import type { ConversationId } from "@shared/types";
 import { createCopyRuntime } from "@/device-copy/boot";
 import type { CopyLink } from "@/device-copy/link";
@@ -12,6 +13,7 @@ import { createSideBySide, LONG_DIFF_MS } from "@/device-copy/side-by-side";
 import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { resetCopyOverlaysForTests } from "@/lib/copy-overlays";
+import { mailSendActionsVia } from "@/lib/mail-send-optimistic";
 import { resetTodaySnapshotForTests } from "@/lib/today-snapshot";
 import { useEmailThread } from "./use-email-thread";
 import { TodayProvider, useToday } from "./use-today";
@@ -307,6 +309,27 @@ describe("an email thread over the device copy", () => {
       await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
       expect(sideBySide.isFallenBack()).toBe(true);
     });
+  });
+
+  test("Discard and Retry on a reply that didn't go out show at once while the copy is behind, and roll back if refused", async () => {
+    const failed = (key: string, at: number) => email(pendingGuid(key), at, { sendState: "failed", isFromMe: true });
+    const rows = [failed("k-2", 4_000), failed("k-1", 3_000), ...mails(2)];
+    await withThread(rows, async ({ seen }) => {
+      const answers: { resolve: () => void; reject: (error: Error) => void }[] = [];
+      const send = mailSendActionsVia({ mutation: () => new Promise((resolve, reject) => { answers.push({ resolve: () => resolve(undefined as never), reject }); }) });
+      let refused = false;
+      let retried!: Promise<void>;
+      await act(async () => {
+        void send.cancel("k-1").catch(() => { refused = true; });
+        retried = send.retry("k-2", "k-3");
+        await settle();
+      });
+      expect(guids(seen().messages)).toEqual(["e-1", "e-2", pendingGuid("k-2")]);
+      expect(seen().messages.at(-1)!.sendState).toBe("queued");
+      await act(async () => { answers[0]!.reject(new Error("refused")); answers[1]!.resolve(); await retried; await settle(); });
+      expect(refused).toBe(true);
+      expect(guids(seen().messages)).toEqual(["e-1", "e-2", pendingGuid("k-1"), pendingGuid("k-2")]);
+    }, { loaded: true, filled: true, caughtUp: false });
   });
 
 });
