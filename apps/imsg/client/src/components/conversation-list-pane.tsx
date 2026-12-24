@@ -2,9 +2,10 @@ import type { ChatSummary, ConversationId, StateCounts } from "@shared/types";
 import { useConvexAuth, useQuery } from "convex/react";
 import { router } from "expo-router";
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { FlatList, Platform, Pressable, StyleSheet, Text, type TextInput, View } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, type TextInput, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { FlashList } from "@shopify/flash-list";
+import { MacConversationList } from "./mac-lists/mac-conversation-list";
+import { NativeFlashList } from "./mac-lists/native-message-list";
 
 
 import { disambiguators, type HandleTiebreak } from "@shared/address";
@@ -30,7 +31,6 @@ import { type ConversationListHandle, useConversationListViewport } from "./conv
 import { useConversationSearch } from "./conversations/use-conversation-search";
 import { PHONE_TAB_BAR_CLEARANCE } from "./phone-tab-bar";
 import { TriageGeometry } from "@/constants/triage-theme";
-import { headerFace } from "@/lib/header-font";
 
 import { publishRenderedOrder } from "@/hooks/use-queue-position";
 import { onTriageResolved, onTriageUndo, settleAllChats } from "@/hooks/use-triage-actions";
@@ -84,15 +84,11 @@ import { namingOf, sharedBy } from "@/lib/same-rows";
 import { useSameList } from "@/hooks/use-same-list";
 import { nextLeaving, withLeaving, withoutLeaving, type LeavingRow } from "@/lib/leaving-rows";
 
-// FlashList 2 RecyclerView commitLayout increments internal state until
-// measured item sizes settle. On RN-web they don't (fractional flex + chrome
-// header) — that's React #185 in commitLayout, stack pointing at FlashList
-// inside ConversationListPane. Contacts already uses FlatList for this reason.
-const ConversationScrollList = Platform.OS === "web" ? FlatList : FlashList;
 const PENDING_SCHEDULED = new Set(["pending", "in-progress"]);
 const EMPTY_TOGGLE_COUNTS = { attachments: 0, links: 0, pinned: 0, favorites: 0, settled: 0, scheduled: 0 };
 const EMPTY_LIST: never[] = [];
 const rowKey = (row: InboxRow): string => row.key;
+const estimateInboxRowHeight = (row: InboxRow): number => (row.kind === "chat" ? 72 : 34);
 
 interface ConversationListPaneProps {
   chats: ChatSummary[];
@@ -467,6 +463,77 @@ export function ConversationListPane({
     <SidebarChrome actions={<>{filterButton}{newButton}</>} />
   );
 
+  const listHeader = (
+    <View
+      style={{
+        // The header owns the chrome offset on web so search/top items clear the frosted bar.
+        paddingTop: Platform.OS === "web" ? topBarH : 0,
+      }}
+    >
+      <OfflineBar offline={offline} behind={behind} empty={allChats.length === 0} />
+      {!wide && (
+        <View testID="phone-list-header">
+          <View style={styles.phoneLenses}>{viewNav}</View>
+          <View style={styles.phoneSearch}>{searchField}</View>
+        </View>
+      )}
+      {search.active && search.mailMatches > 0 ? (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => router.push({ pathname: "/search", params: { query: search.normalizedQuery } })}
+          style={({ hovered }: { hovered?: boolean }) => [styles.mailMatches, hovered && { backgroundColor: theme.rowHover }]}
+        >
+          <Text style={[styles.lensNote, { color: theme.textSecondary, fontSize: type.secondary }]}>
+            {search.mailMatches} {search.mailMatches === 1 ? "match" : "matches"} in Mail →
+          </Text>
+        </Pressable>
+      ) : null}
+      {onToday && !search.active ? (
+        <TodayHeaderCard header={loading ? { kind: "loading" } : todayHeader(today.view, plan)} dayStart={today.view?.dayStart ?? today.dayStart} onRequest={(mode) => void today.request(mode)} />
+      ) : null}
+      {!search.active && (!onToday || chips.length > 0) ? (
+        <FilterChipRow
+          chips={chips}
+          views={onToday ? [] : store.views}
+          phone={!wide}
+          countLine={`${lensShowing} of ${lensTotal} match`}
+          onRemove={removeChip}
+          onClearAll={clearAll}
+          onOpenView={openView}
+          onDeleteView={(view) => deleteView(view.id)}
+        />
+      ) : null}
+    </View>
+  );
+
+  const listEmpty = loading ? (
+    <SkeletonList />
+  ) : emptyLens ? (
+    <EmptyLens
+      lens={emptyLens}
+      chats={allChats}
+      counts={{ unresponded: counts?.unresponded ?? 0 }}
+      now={Date.now()}
+      onOpenChat={(chat) => {
+        onOpenChat(chat);
+        requestFocus("composer");
+      }}
+      onSeeAllWaiting={() => selectLens("waiting")}
+      onGoToNeedsReply={() => selectLens("unresponded")}
+    />
+  ) : emptyText ? (
+    <View style={styles.empty}>
+      <Text style={[styles.emptyText, { color: theme.textSecondary }]}>{emptyText}</Text>
+    </View>
+  ) : null;
+
+  const listContentStyle = {
+    paddingTop: Platform.OS === "web" ? 0 : topBarH,
+    // The phone's floating tab bar covers the last rows otherwise.
+    paddingBottom: wide ? 12 : PHONE_TAB_BAR_CLEARANCE,
+    paddingHorizontal: TriageGeometry.listGutter,
+  };
+
   const pane = (
     <SidebarFrame
       chrome={chrome}
@@ -475,31 +542,36 @@ export function ConversationListPane({
     >
       {/* Filters ride the list header, passing behind the glass top bar.
           Wide search is sticky chrome. */}
-      <ConversationScrollList
+      {Platform.OS === "web" ? (
+        <MacConversationList
           testID="conversation-list-scroll"
-          // FlashListRef and FlatList's ref don't overlap; callers only use
-          // scrollToOffset / scrollToIndex (ConversationListHandle).
+          ref={listRef as never}
+          data={loading ? EMPTY_LIST : rows}
+          keyExtractor={rowKey}
+          estimateItemHeight={estimateInboxRowHeight}
+          contentContainerStyle={listContentStyle}
+          onLayout={(e) => viewport.onLayout(e.nativeEvent.layout.height)}
+          onScroll={viewport.onScroll}
+          onViewableItemsChanged={viewport.onViewableItemsChanged}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={listEmpty}
+          renderItem={renderRow}
+        />
+      ) : (
+        <NativeFlashList
+          testID="conversation-list-scroll"
+          // FlashListRef and MacConversationListHandle share scrollToOffset / scrollToIndex.
           ref={listRef as never}
           // Until the first listConversations page lands, Today's plan would claim the queue is cleared.
           data={loading ? [] : rows}
           keyExtractor={rowKey}
-          {...(Platform.OS === "web" ? {} : { getItemType: (row: InboxRow) => row.kind })}
-          // Native-only: FlatList has no drawDistance, and FlashList's is what
-          // keeps a fast iOS flick from showing blanks (default is 250px).
-          {...(Platform.OS === "web" ? {} : { drawDistance: 1500 })}
+          getItemType={(row: InboxRow) => row.kind}
+          drawDistance={1500}
           keyboardShouldPersistTaps="handled"
-          // Native-only: RNW's on-drag treats ANY scroll event as a drag and
-          // BLURS the focused input — our scroll-to-top on keystroke was
-          // killing search focus (the caught-in-the-act bug).
-          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
+          keyboardDismissMode="on-drag"
           viewabilityConfig={viewport.viewabilityConfig}
           onViewableItemsChanged={viewport.onViewableItemsChanged}
-          contentContainerStyle={{
-            paddingTop: Platform.OS === "web" ? 0 : topBarH,
-            // The phone's floating tab bar covers the last rows otherwise.
-            paddingBottom: wide ? 12 : PHONE_TAB_BAR_CLEARANCE,
-            paddingHorizontal: TriageGeometry.listGutter,
-          }}
+          contentContainerStyle={listContentStyle}
           automaticallyAdjustContentInsets={iosMobile ? false : undefined}
           automaticallyAdjustsScrollIndicatorInsets={iosMobile ? false : undefined}
           contentInsetAdjustmentBehavior={iosMobile ? "never" : undefined}
@@ -507,73 +579,11 @@ export function ConversationListPane({
           onLayout={(e) => viewport.onLayout(e.nativeEvent.layout.height)}
           onScroll={viewport.onScroll}
           scrollEventThrottle={16}
-          ListHeaderComponent={
-            <View
-              style={{
-                // FlashList on web drops contentContainerStyle paddingTop; the
-                // header has to own the chrome offset or search sits under the bar.
-                paddingTop: Platform.OS === "web" ? topBarH : 0,
-              }}
-            >
-              <OfflineBar offline={offline} behind={behind} empty={allChats.length === 0} />
-              {!wide && (
-                <View testID="phone-list-header">
-                  <View style={styles.phoneLenses}>{viewNav}</View>
-                  <View style={styles.phoneSearch}>{searchField}</View>
-                </View>
-              )}
-                            {search.active && search.mailMatches > 0 ? (
-                <Pressable
-                  accessibilityRole="link"
-                  onPress={() => router.push({ pathname: "/search", params: { query: search.normalizedQuery } })}
-                  style={({ hovered }: { hovered?: boolean }) => [styles.mailMatches, hovered && { backgroundColor: theme.rowHover }]}
-                >
-                  <Text style={[styles.lensNote, { color: theme.textSecondary, fontSize: type.secondary }]}>
-                    {search.mailMatches} {search.mailMatches === 1 ? "match" : "matches"} in Mail →
-                  </Text>
-                </Pressable>
-              ) : null}
-              {onToday && !search.active ? (
-                <TodayHeaderCard header={loading ? { kind: "loading" } : todayHeader(today.view, plan)} dayStart={today.view?.dayStart ?? today.dayStart} onRequest={(mode) => void today.request(mode)} />
-              ) : null}
-              {!search.active && (!onToday || chips.length > 0) ? (
-                <FilterChipRow
-                  chips={chips}
-                  views={onToday ? [] : store.views}
-                  phone={!wide}
-                  countLine={`${lensShowing} of ${lensTotal} match`}
-                  onRemove={removeChip}
-                  onClearAll={clearAll}
-                  onOpenView={openView}
-                  onDeleteView={(view) => deleteView(view.id)}
-                />
-              ) : null}
-            </View>
-          }
-          ListEmptyComponent={
-            loading ? (
-              <SkeletonList />
-            ) : emptyLens ? (
-              <EmptyLens
-                lens={emptyLens}
-                chats={allChats}
-                counts={{ unresponded: counts?.unresponded ?? 0 }}
-                now={Date.now()}
-                onOpenChat={(chat) => {
-                  onOpenChat(chat);
-                  requestFocus("composer");
-                }}
-                onSeeAllWaiting={() => selectLens("waiting")}
-                onGoToNeedsReply={() => selectLens("unresponded")}
-              />
-            ) : emptyText ? (
-              <View style={styles.empty}>
-                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>{emptyText}</Text>
-              </View>
-            ) : null
-          }
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={listEmpty}
           renderItem={renderRow}
         />
+      )}
       {filterMounted && (
         <ConversationFiltersPanel
           visible={filterOpen}

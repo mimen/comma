@@ -75,13 +75,14 @@ export async function storeAttachmentVia(deps: StoreDeps, attachment: Attachment
 
 async function productionDeps(): Promise<StoreDeps> {
   const { convexClient } = await import("./identity");
-  const { Platform } = await import("react-native");
+  // Avoid dynamic `import("react-native")`, which forces Metro to bundle all of react-native-web (including FlatList).
+  const isWeb = typeof document !== "undefined";
   return {
     generateUploadUrl: () => convexClient.mutation(mediaApi.generateAttachmentUploadUrl, {}),
     finalizeUpload: (args) => convexClient.mutation(mediaApi.finalizeUpload, args),
-    fetch: async (url, init) => Platform.OS === "web" ? fetch(url, init) : (await import("expo/fetch")).fetch(url, init),
+    fetch: async (url, init) => isWeb ? fetch(url, init) : (await import("expo/fetch")).fetch(url, init),
     readUri: async (uri) => {
-      if (Platform.OS !== "web") {
+      if (!isWeb) {
         const { File } = await import("expo-file-system");
         return new File(uri).arrayBuffer();
       }
