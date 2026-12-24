@@ -187,8 +187,14 @@ function MacMessageListInner<T>(
       if (el.clientHeight > 0) setViewportH((prev) => (Math.abs(prev - el.clientHeight) >= 1 ? el.clientHeight : prev));
     };
     reportSize();
-    const boxObs = typeof ResizeObserver === "function" ? new ResizeObserver(reportSize) : null;
+    // The pane shrinks as the composer grows, and the typing dots add height under the newest message. Neither redraws a
+    // row, so whoever rests at the newest message is kept there here, before the frame is painted.
+    const boxObs = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      reportSize();
+      if (pinnedRef.current) el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    }) : null;
     boxObs?.observe(el);
+    if (el.lastElementChild) boxObs?.observe(el.lastElementChild);
     const itemObs = typeof ResizeObserver === "function"
       ? new ResizeObserver((entries) => {
           let changed = false;
@@ -308,7 +314,7 @@ function MacMessageListInner<T>(
       <div ref={syncAnchorRef} style={{ position: "relative", height: layout.totalHeight, width: "100%" }}>
         {visibleNodes}
       </div>
-      {ListHeaderComponent ?? null}
+      <div>{ListHeaderComponent ?? null}</div>
     </div>
   );
 }
