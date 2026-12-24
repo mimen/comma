@@ -13,7 +13,7 @@ import {
 import { Image } from "expo-image";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
-import { api, attachmentThumbnailUrl } from "@/lib/api";
+import { api } from "@/lib/api";
 import { ContextMenuArea } from "@/components/context-menu-area";
 import { type PopoverAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openDeferMenu } from "@/lib/later";
@@ -31,6 +31,7 @@ import type { ChatSummary, Contact, ConversationId } from "@shared/types";
 import type { Support } from "@shared/platform-profile";
 import { formatAddress, parseHandle } from "@shared/address";
 import { useTypeRamp } from "@/hooks/use-type";
+import { useCachedThumbnail } from "@/hooks/use-cached-thumbnail";
 import { useChatDirectory, useConversation } from "@/hooks/use-chat-directory";
 import { useRouteSupport } from "@/hooks/use-route-support";
 import { gated, reasonOf } from "@/lib/route-support";
@@ -40,7 +41,7 @@ import { ChatCrmSection } from "./chat-crm-section";
 import { useGuestLists } from "@/hooks/use-guest-lists";
 import { GuestListRows } from "./guest-list-quick-add";
 import { useQuery } from "convex/react";
-import { mediaApi } from "@/lib/media-api";
+import { mediaApi, type GalleryAttachment } from "@/lib/media-api";
 import { MediaUnavailable } from "./media";
 import { CenteredSpinner } from "./empty-state";
 import { ListRow } from "./list-row";
@@ -52,6 +53,37 @@ import { Toggle } from "@/components/ui/toggle";
 
 const GRID_GAP = 4;
 const GRID_MAX = 6;
+
+function GalleryTile({
+  item,
+  index,
+  tile,
+  onPress,
+}: {
+  readonly item: GalleryAttachment;
+  readonly index: number;
+  readonly tile: number;
+  readonly onPress: () => void;
+}) {
+  const thumbnail = useCachedThumbnail(item, tile, item.dateCreated);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={item.isVideo ? `Open video ${index + 1}` : `Open photo ${index + 1}`}
+      style={[styles.tile, { width: tile, height: tile }]}
+      onPress={onPress}
+    >
+      {thumbnail ? <Image source={{ uri: thumbnail }} style={styles.tileImg} contentFit="cover" /> : <MediaUnavailable />}
+      {item.isVideo && (
+        // Play badge sits on a fixed dark scrim over media thumbnails:
+        // theme-invariant by design.
+        <View style={styles.playBadge}>
+          <Ionicons name="play" size={14} color="#fff" />
+        </View>
+      )}
+    </Pressable>
+  );
+}
 
 export interface ChatInfoContentProps {
   conversationId: ConversationId;
@@ -403,27 +435,15 @@ export function ChatInfoContent({
             {/* Fixed-pixel square tiles from the measured width: aspectRatio +
                 percentage widths stagger under RN-web, so size them explicitly. */}
             <View style={styles.grid} onLayout={(e) => onGridLayout(e.nativeEvent.layout.width)}>
-              {gallery.slice(0, GRID_MAX).map((item, index) => {
-                const thumbnail = attachmentThumbnailUrl(item, tile);
-                return (
-                  <Pressable
-                    key={item.guid}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.isVideo ? `Open video ${index + 1}` : `Open photo ${index + 1}`}
-                    style={[styles.tile, { width: tile, height: tile }]}
-                    onPress={() => openLightbox(gallery, index)}
-                  >
-                    {thumbnail ? <Image source={{ uri: thumbnail }} style={styles.tileImg} contentFit="cover" /> : <MediaUnavailable />}
-                    {item.isVideo && (
-                      // Play badge sits on a fixed dark scrim over media thumbnails:
-                      // theme-invariant by design.
-                      <View style={styles.playBadge}>
-                        <Ionicons name="play" size={14} color="#fff" />
-                      </View>
-                    )}
-                  </Pressable>
-                );
-              })}
+              {gallery.slice(0, GRID_MAX).map((item, index) => (
+                <GalleryTile
+                  key={item.guid}
+                  item={item}
+                  index={index}
+                  tile={tile}
+                  onPress={() => openLightbox(gallery, index)}
+                />
+              ))}
             </View>
           </Section>
         )}
