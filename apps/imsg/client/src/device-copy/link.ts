@@ -3,10 +3,11 @@ import type { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 
 import { clearPlaintextSnapshots, forgetChatSnapshot, keepChatSnapshot } from "@/lib/chat-snapshot";
-import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
+import { clearCopyThumbnails } from "@/lib/copy-start";
 import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
+import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 
 import { reaches, toldTo, type Place } from "./place";
 import type { Act, Answer, CopyStatus, Question } from "./port";
@@ -190,6 +191,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       case "erased":
         letGo();
+        void clearCopyThumbnails();
         void forgetChatSnapshot();
         void forgetTodaySnapshot();
         return;
