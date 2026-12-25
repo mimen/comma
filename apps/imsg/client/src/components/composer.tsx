@@ -447,8 +447,8 @@ export function Composer({
   };
   const openContactPicker = (): void => {
     setContactQuery("");
+    setContactPickerOpen(true);
     scheduleContactSearch("");
-    void loadSharedList().then(() => setContactPickerOpen(true), () => showToast("Couldn't open contacts. Try again."));
   };
   const closeContactPicker = (): void => {
     if (contactTimerRef.current) {
@@ -937,7 +937,8 @@ ${url}` : url;
     type Pickers = typeof import("@/lib/attachment-pickers");
     const pick = (name: keyof Pickers) => () => void import("@/lib/attachment-pickers").then((pickers) => pickers[name]()).then(stage);
     const media = can("attachments");
-    // The contact picker's list is not part of a conversation, so it comes with the menu that offers the picker.
+    // The contact picker's list is not part of a conversation, so it comes with the menu that offers the picker. The picker
+    // doesn't wait for it: until its contacts are found, that part of the card is empty either way.
     void loadSharedList().catch(() => undefined);
     const actions = [
       ...(Platform.OS !== "web" ? gated(media, { label: "Take Photo or Video", onPress: pick("takePhoto") }) : []),

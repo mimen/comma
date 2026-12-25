@@ -18,22 +18,38 @@ async function openConversation(page: Page): Promise<void> {
   await expect(page.getByTestId("thread-view").getByText("Can you send the final arrival time?", { exact: true })).toBeVisible();
 }
 
-test("a conversation never asks for the toolkit's list, and the menu with the contact picker does", async ({ desk }) => {
+test("a conversation never asks for the toolkit's list, and the + menu does", async ({ desk }) => {
   const page = desk.page;
   const asked = scriptsAsked(page);
   await openConversation(page);
   // What a conversation loads after itself has been asked for by then.
   await expect.poll(() => asked).toContain("tapback-tray");
-  expect(asked).not.toContain("toolkit-list.web");
+  expect(asked).not.toContain("toolkit-list");
 
   await page.getByRole("button", { name: "Add attachment" }).click();
-  await expect.poll(() => asked).toContain("toolkit-list.web");
-  await page.getByText("Contact", { exact: true }).click();
-  await page.getByPlaceholder("Search contacts", { exact: true }).fill("Nina");
-  const picker = page.getByText("Send Contact", { exact: true }).locator("..");
-  await picker.getByText("Nina Park", { exact: true }).click();
-  await expect(picker).toHaveCount(0);
+  await expect.poll(() => asked).toContain("toolkit-list");
 });
+
+for (const pause of [0, 250, 700]) {
+  test(`on a slow network the contact picker opens on the press and finds a typed name, ${pause} ms after its menu`, async ({ desk }) => {
+    const page = desk.page;
+    await openConversation(page);
+    const network = await page.context().newCDPSession(page);
+    await network.send("Network.enable");
+    await network.send("Network.emulateNetworkConditions", { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+    await page.getByRole("button", { name: "Add attachment" }).click();
+    const contact = page.getByText("Contact", { exact: true });
+    await expect(contact).toBeVisible();
+    await page.waitForTimeout(pause);
+    await contact.click();
+    const picker = page.getByText("Send Contact", { exact: true }).locator("..");
+    await expect(picker).toBeVisible();
+    await picker.getByPlaceholder("Search contacts").fill("Nina");
+    await picker.getByText("Nina Park", { exact: true }).click();
+    await expect(picker).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Remove attachment" })).toBeVisible();
+  });
+}
 
 for (const { name, file, search, list } of [
   { name: "Mail", file: "mail-workspace", search: "Search mail", list: "mail-list" },
@@ -46,7 +62,7 @@ for (const { name, file, search, list } of [
     const both = new Promise<void>((resolve) => { listAsked = resolve; });
     // The screen's own file waits for the list to be asked for. If the list came after the screen, neither would arrive.
     await page.route(new RegExp(`/${file}-[0-9a-f]+\\.js`), async (route) => { await both; await route.continue(); });
-    await page.route(/\/toolkit-list\.web-[0-9a-f]+\.js/, async (route) => {
+    await page.route(/\/toolkit-list-[0-9a-f]+\.js/, async (route) => {
       listAsked();
       await new Promise((resolve) => setTimeout(resolve, 400));
       await route.continue();
@@ -76,5 +92,5 @@ test("Search opened by its address asks for the list too", async ({ desk }) => {
   const asked = scriptsAsked(page);
   await page.goto("/search?query=Alex", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("Alex Rivera", { exact: true }).first()).toBeVisible();
-  expect(asked).toContain("toolkit-list.web");
+  expect(asked).toContain("toolkit-list");
 });
