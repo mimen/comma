@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 
-import { deferred } from "@/components/lazy-surfaces";
+import { deferred } from "@/components/deferred";
 
 import type { DropdownMenuProps } from "./dropdown";
 

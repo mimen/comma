@@ -6,9 +6,10 @@ import { useConvexAuth, useQuery } from "convex/react";
 import { anyApi } from "convex/server";
 import { router } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { ListRow } from "./list-row";
+import { SharedList } from "./shared-list";
 
 import { localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
@@ -250,7 +251,7 @@ export function SearchContent({
           })}
         </View>
       )}
-      <FlatList
+      <SharedList
         data={rows}
         keyExtractor={(row) => row.key}
         keyboardShouldPersistTaps="handled"

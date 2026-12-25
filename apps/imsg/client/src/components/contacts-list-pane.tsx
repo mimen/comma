@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, type FlatList, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import PencilEdit02Icon from "@hugeicons/core-free-icons/PencilEdit02Icon";
@@ -27,6 +27,7 @@ import { SIDEBAR_TITLE_HEIGHT } from "@/lib/sidebar-metrics";
 import { PersonAvatar } from "./avatar";
 import { PHONE_TAB_BAR_CLEARANCE } from "./phone-tab-bar";
 import { SourceIcon } from "./service-label";
+import { SharedList } from "./shared-list";
 import { ChromeIconButton } from "./sidebar/chrome-icon-button";
 import { SidebarChrome } from "./sidebar/sidebar-chrome";
 import { SidebarFooter } from "./sidebar/sidebar-footer";
@@ -253,7 +254,7 @@ export function ContactsListPane({ wide, selectedId, hasSelection = false, onSel
         <ActivityIndicator style={styles.center} />
       ) : (
         <>
-          <FlatList
+          <SharedList
             ref={listRef}
             testID="contacts-list-scroll"
             data={rows}

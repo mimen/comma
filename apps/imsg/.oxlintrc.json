@@ -14,7 +14,7 @@
     },
     {
       "files": ["client/src/**"],
-      "rules": { "device-copy-reads/no-direct-convex-reads": "error", "mac-lists-boundary/only-two-lists": "error" }
+      "rules": { "device-copy-reads/no-direct-convex-reads": "error", "mac-lists-boundary/only-two-lists": "error", "mac-lists-boundary/one-shared-list": "error" }
     },
     {
       "files": [

@@ -95,7 +95,7 @@ const onlyTwoLists = {
   meta: {
     type: "problem",
     messages: {
-      onlyTwoLists: "Only the conversation list and the message list may use `{{source}}`. Use react-native's FlatList here, so this screen has one list for the Mac and the iPhone.",
+      onlyTwoLists: "Only the conversation list and the message list may use `{{source}}`. Use `SharedList` here, so this screen has one list for the Mac and the iPhone.",
     },
   },
   create(context) {
@@ -109,7 +109,36 @@ const onlyTwoLists = {
   },
 };
 
+/** The files that hand the toolkit's list out: `SharedList`, and the two lists' iPhone versions. */
+const LIST_SOURCES = /(^|\/)components\/(shared-list\.tsx|toolkit-list\.web\.ts|mac-lists\/native-[a-z-]+\.tsx)$/;
+const TOOLKIT_LISTS = new Set(["FlatList", "SectionList", "VirtualizedList"]);
+
+const oneSharedList = {
+  meta: {
+    type: "problem",
+    messages: {
+      oneSharedList: "Use `SharedList` from components/shared-list, not `{{name}}`. On the Mac the toolkit's list has a file of its own, and a second import puts it into the script every conversation waits for.",
+    },
+  },
+  create(context) {
+    const filename = String(context.filename ?? "").replaceAll("\\", "/");
+    if (isTestFile(filename) || LIST_SOURCES.test(filename)) return {};
+    const report = (node, name) => context.report({ node, messageId: "oneSharedList", data: { name } });
+    const check = (node) => {
+      const source = node.source?.value;
+      if (typeof source !== "string" || node.importKind === "type" || node.exportKind === "type") return;
+      if (/(^|\/)toolkit-list(\.web)?$/.test(source) && !/(^|\/)shared-list\.web\.tsx$/.test(filename)) report(node, source);
+      if (source !== "react-native" && source !== "react-native-web") return;
+      for (const spec of node.specifiers ?? []) {
+        const name = (spec.imported ?? spec.local)?.name;
+        if (TOOLKIT_LISTS.has(name) && spec.importKind !== "type" && spec.exportKind !== "type") report(spec, name);
+      }
+    };
+    return { ImportDeclaration: check, ImportExpression: check, ExportNamedDeclaration: check };
+  },
+};
+
 export default {
   meta: { name: "mac-lists-boundary" },
-  rules: { "no-business-logic": noBusinessLogic, "only-two-lists": onlyTwoLists },
+  rules: { "no-business-logic": noBusinessLogic, "only-two-lists": onlyTwoLists, "one-shared-list": oneSharedList },
 };

@@ -18,7 +18,7 @@ import TabsLayout from "../../app/(tabs)/_layout";
 import ContactsTabScreen from "../../app/(tabs)/contacts";
 import IndexTabScreen from "../../app/(tabs)/index";
 import MailTabScreen from "../../app/(tabs)/mail";
-import { deferred } from "../../components/lazy-surfaces";
+import { deferred } from "../../components/deferred";
 import { FocusContext, HeaderHeightContext, useNavTheme } from "./react-navigation.web";
 import {
   LocalParamsContext,
