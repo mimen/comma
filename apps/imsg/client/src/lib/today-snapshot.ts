@@ -1,41 +1,25 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { FunctionReturnType } from "convex/server";
 import { SAVED_TODAY } from "@/device-copy/saved-list";
+import { openSealedSnapshot, type SealedItemStore } from "./chat-snapshot";
 import type { todayApi } from "./convex-api";
 
 export type TodayGetRow = FunctionReturnType<typeof todayApi.get>;
 
 export const TODAY_SNAPSHOT_KEY = SAVED_TODAY;
 
-export interface TodaySnapshotStorage {
-  getItem: (key: string) => Promise<string | null>;
-  setItem: (key: string, value: string) => Promise<void>;
-  removeItem: (key: string) => Promise<void>;
-}
+export type TodaySnapshotStorage = SealedItemStore;
 
 interface StoredTodaySnapshot {
   day: string;
   row: TodayGetRow;
 }
 
-function sealedLater(): TodaySnapshotStorage {
-  let items: Promise<TodaySnapshotStorage> | null = null;
-  const load = () => (items ??= import("./sealed-items").then(({ sealedItems }) => sealedItems(AsyncStorage)));
-  return {
-    getItem: async (key) => (await load()).getItem(key),
-    setItem: async (key, value) => (await load()).setItem(key, value),
-    removeItem: async (key) => (await load()).removeItem(key),
-  };
-}
-
 let storageOverride: TodaySnapshotStorage | null = null;
-let defaultStorage: TodaySnapshotStorage | null = null;
-const getStorage = (): TodaySnapshotStorage => {
-  if (storageOverride) return storageOverride;
-  if (defaultStorage) return defaultStorage;
-  defaultStorage = typeof document === "undefined" ? AsyncStorage : sealedLater();
-  return defaultStorage;
-};
+function withStorage<Value>(run: (storage: TodaySnapshotStorage) => Promise<Value>): Promise<Value> {
+  if (storageOverride) return run(storageOverride);
+  return typeof document === "undefined" ? run(AsyncStorage) : openSealedSnapshot().then(run);
+}
 
 let cached: StoredTodaySnapshot | null = null;
 let hydrated = false;
@@ -46,53 +30,29 @@ let erased = false;
 let writes: Promise<void> = Promise.resolve();
 /** One write at a time, in the order asked, so one still being sealed can't land after the ranking was erased. */
 const write = (run: (storage: TodaySnapshotStorage) => Promise<void>): Promise<void> =>
-  writes = writes.then(() => run(getStorage())).catch(() => undefined);
+  writes = writes.then(() => withStorage(run)).catch(() => undefined);
 const listeners = new Set<() => void>();
 
 function notify(): void {
   for (const fn of listeners) fn();
 }
 
-function parseStored(raw: string | null): StoredTodaySnapshot | null {
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      parsed !== null
-      && typeof parsed === "object"
-      && "day" in parsed
-      && typeof parsed.day === "string"
-      && "row" in parsed
-      && (parsed.row === null || typeof parsed.row === "object")
-    ) {
-      return parsed as StoredTodaySnapshot;
-    }
-  } catch {
-    // Corrupt cache falls back to live Convex read.
-  }
-  return null;
-}
-
 /** Hydrates the sealed Today snapshot once in parallel with device-copy boot. */
 export function hydrateTodaySnapshot(): Promise<void> {
-  if (hydrated) return Promise.resolve();
-  if (hydrating) return hydrating;
-  hydrating = getStorage()
-    .getItem(TODAY_SNAPSHOT_KEY)
+  return hydrating ??= withStorage((storage) => storage.getItem(TODAY_SNAPSHOT_KEY))
     .then((raw) => {
-      const parsed = parseStored(raw);
-      if (parsed && !cached && !erased) {
-        cached = parsed;
+      const saved = JSON.parse(raw ?? "null") as StoredTodaySnapshot | null;
+      if (typeof saved?.day === "string" && typeof saved.row === "object" && !cached && !erased) {
+        cached = saved;
         lastWrittenJson = raw;
       }
     })
+    // Unreadable or corrupt, it counts as nothing saved, and Today waits for the server.
     .catch(() => undefined)
     .finally(() => {
       hydrated = true;
-      hydrating = null;
       notify();
     });
-  return hydrating;
 }
 
 export function subscribeTodaySnapshot(listener: () => void): () => void {
@@ -104,7 +64,7 @@ export function subscribeTodaySnapshot(listener: () => void): () => void {
 }
 
 export function getCachedTodayRow(day: string): TodayGetRow | undefined {
-  return cached && cached.day === day ? cached.row : undefined;
+  return cached?.day === day ? cached.row : undefined;
 }
 
 export function isTodaySnapshotHydrated(): boolean {
@@ -117,11 +77,11 @@ export function isTodaySnapshotHydrated(): boolean {
  */
 export function noteTodaySnapshot(day: string, row: TodayGetRow): void {
   if (erased) return;
-  const payload: StoredTodaySnapshot = { day, row };
-  const serialized = JSON.stringify(payload);
+  const next = { day, row };
+  const serialized = JSON.stringify(next);
   if (serialized === lastWrittenJson) return;
   lastWrittenJson = serialized;
-  cached = payload;
+  cached = next;
   void write((storage) => storage.setItem(TODAY_SNAPSHOT_KEY, serialized));
 }
 
@@ -141,7 +101,6 @@ export function keepTodaySnapshot(): void {
 
 export function setTodaySnapshotStorageForTests(next: TodaySnapshotStorage | null): void {
   storageOverride = next;
-  defaultStorage = null;
   cached = null;
   hydrated = false;
   hydrating = null;

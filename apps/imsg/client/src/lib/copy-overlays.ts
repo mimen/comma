@@ -95,7 +95,7 @@ export function applyCopyOverlayToRow(
   overlays: readonly CopyOverlayEntry[],
 ): ConvexConversation | null | undefined {
   if (!row) return row;
-  if (row.platform === "gmail") knownEmails.set(row._id, row);
+  rememberCopyEmailRow(row);
   if (overlays.length === 0) return row;
   let next = row;
   for (const overlay of overlays) {
@@ -129,21 +129,15 @@ export function applyCopyEmailOverlays(
   overlays: readonly CopyOverlayEntry[],
 ): ConvexConversation[] | null {
   if (!rows) return null;
-  for (const row of rows) {
-    if (row.platform === "gmail") knownEmails.set(row._id, row);
-  }
-  if (overlays.length === 0) return rows as ConvexConversation[];
+  rows.forEach(rememberCopyEmailRow);
   const base = applyCopyOverlays(rows, overlays)!;
-  const present = new Set(base.map((row) => row._id));
-  const restored: ConvexConversation[] = [];
-  const restoredIds = new Set<ConversationId>();
-  for (const overlay of overlays) {
-    if (!overlay.restoreEmail || present.has(overlay.conversationId) || restoredIds.has(overlay.conversationId)) continue;
-    const known = knownEmails.get(overlay.conversationId);
-    if (!known) continue;
-    restoredIds.add(overlay.conversationId);
-    restored.push(applyCopyOverlayToRow(known, overlays) as ConvexConversation);
-  }
+  const listed = new Set(base.map((row) => row._id));
+  const restored = overlays.flatMap(({ conversationId, restoreEmail }) => {
+    const known = restoreEmail && !listed.has(conversationId) && knownEmails.get(conversationId);
+    if (!known) return [];
+    listed.add(conversationId);
+    return [applyCopyOverlayToRow(known, overlays)!];
+  });
   if (restored.length === 0) return base;
   return [...restored, ...base].sort((a, b) => (b.lastMessage?.dateCreated ?? 0) - (a.lastMessage?.dateCreated ?? 0));
 }

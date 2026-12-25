@@ -6,13 +6,12 @@ import type { Question } from "@/device-copy/port";
 import { conversationToChat, type ConvexConversation } from "@/lib/convex-adapters";
 import { commaApi, todayApi } from "@/lib/convex-api";
 import { applyCopyEmailOverlays, useCopyOverlays } from "@/lib/copy-overlays";
-import { shouldUseCopy, useCopyFollow, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { shouldUseCopy, useCopyFollow, useCopyStatus } from "@/lib/copy-start";
 import { inLens, regularSenders } from "@/lib/mail-lens";
-import { sharedBy } from "@/lib/same-rows";
+import { sameList, sharedBy, withOlder } from "@/lib/same-rows";
 import { toTodayView, type TodayMode, type TodayView } from "@/lib/today";
 import { useConnection } from "./use-connection";
 import { useLatest } from "./use-latest";
-import { useSameList } from "./use-same-list";
 import {
   getCachedTodayRow,
   isTodaySnapshotHydrated,
@@ -39,12 +38,21 @@ interface TodayContextValue {
   loadMoreEmailThreads: (numItems: number) => void;
 }
 
-const TodayContext = createContext<TodayContextValue | null>(null);
+type InboxParts = Pick<TodayContextValue, "emailThreads" | "mail" | "regularSenders">;
+
+const EMPTY_INBOX: InboxParts = { emailThreads: [], mail: [], regularSenders: new Set() };
+/** The default is what a component outside the provider reads. */
+const TodayContext = createContext<TodayContextValue>({
+  ...EMPTY_INBOX,
+  day: "",
+  dayStart: 0,
+  view: undefined,
+  request: async () => undefined,
+  emailThreadsStatus: "Exhausted",
+  loadMoreEmailThreads: () => undefined,
+});
 const EMAIL_THREADS_QUESTION: Question = { ask: "emailThreads" };
 const MAIL_PAGE = 50;
-const NO_THREADS: readonly ConvexConversation[] = [];
-const NO_MAIL: readonly ChatSummary[] = [];
-const NOOP_LOAD = () => undefined;
 
 /** The LA day, moved forward at its midnight: a live query never reruns because time passed. */
 function useTodayWindow() {
@@ -59,17 +67,9 @@ function useTodayWindow() {
 }
 
 export function TodayProvider({ children }: { readonly children: ReactNode }) {
+  // React Compiler takes the memos below apart, and then noteTodaySnapshot writes the ranking out as text on every draw.
+  "use no memo";
   const { day, start } = useTodayWindow();
-  const cachedRow = useSyncExternalStore(
-    subscribeTodaySnapshot,
-    () => getCachedTodayRow(day),
-    () => undefined,
-  );
-  const snapshotHydrated = useSyncExternalStore(
-    subscribeTodaySnapshot,
-    isTodaySnapshotHydrated,
-    () => false,
-  );
   const liveRow = useQuery(todayApi.get, { day });
   const { isAuthenticated } = useConvexAuth();
   const copyStatus = useCopyStatus();
@@ -82,12 +82,12 @@ export function TodayProvider({ children }: { readonly children: ReactNode }) {
     || (!isWebSocketConnected && (hasEverConnected || connectionRetries > 0 || (copyStatus.filled && !isAuthenticated))));
   // Use the sealed local snapshot immediately on boot (covering both a cached ranking and `{ day, row: null }`),
   // upgrading to live Convex when it lands.
-  const effectiveRow =
-    liveRow !== undefined
-      ? liveRow
-      : cachedRow !== undefined
-        ? cachedRow
-        : (snapshotHydrated && serverUnavailable ? null : undefined);
+  const readSaved = () => {
+    const saved = getCachedTodayRow(day);
+    return saved === undefined && serverUnavailable && isTodaySnapshotHydrated() ? null : saved;
+  };
+  const savedRow = useSyncExternalStore(subscribeTodaySnapshot, readSaved, readSaved);
+  const effectiveRow = liveRow !== undefined ? liveRow : savedRow;
   const view = useMemo(() => {
     if (liveRow !== undefined) noteTodaySnapshot(day, liveRow);
     return effectiveRow === undefined ? undefined : toTodayView(effectiveRow);
@@ -95,19 +95,62 @@ export function TodayProvider({ children }: { readonly children: ReactNode }) {
   const convex = useConvex();
   // Idempotent while a build is queued or running, so a double press is harmless.
   const request = useCallback(async (mode: TodayMode) => { await convex.mutation(todayApi.requestBuild, { day, dayStart: start, mode }); }, [convex, day, start]);
-  const { mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads } = useTodayMail();
-  const value = useMemo(
-    () => ({ day, dayStart: start, view, request, mail, regularSenders: regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads }),
-    [day, start, view, request, mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads],
-  );
+  const mail = useTodayMail();
+  const value = useMemo(() => ({ day, dayStart: start, view, request, ...mail }), [day, start, view, request, mail]);
   return createElement(TodayContext.Provider, { value }, children);
 }
 
-/** The live threads, and under them the older ones the server has not been asked for yet, as the copy holds them. */
-function withOlder(live: readonly ConvexConversation[], copy: readonly ConvexConversation[]): readonly ConvexConversation[] {
-  const oldest = live.at(-1)?.lastMessage?.dateCreated ?? 0;
-  const listed = new Set(live.map((row) => row._id));
-  return [...live, ...copy.filter((row) => !listed.has(row._id) && (row.lastMessage?.dateCreated ?? 0) <= oldest)];
+const idOf = (row: ConvexConversation) => row._id;
+
+/** The threads to show: the copy's, the server's, or the server's with the copy's older ones under them. */
+function threadsToShow(
+  copyRows: readonly ConvexConversation[] | null,
+  results: readonly ConvexConversation[],
+  status: EmailThreadsStatus,
+  isAuthenticated: boolean,
+  ready: boolean,
+): readonly ConvexConversation[] {
+  if (!copyRows) return results;
+  if (!isAuthenticated || status === "LoadingFirstPage") return copyRows;
+  const partial = status !== "Exhausted";
+  const comparable = partial ? copyRows.slice(0, results.length) : copyRows;
+  if (shouldUseCopy({
+    key: "emailThreads",
+    conversationIds: () => comparable.map(idOf),
+    platforms: ["gmail"],
+    copyValue: comparable,
+    liveValue: results,
+    ready,
+  })) return copyRows;
+  // A difference corrects the threads the server has answered for. The rest of the inbox stays, or the list would drop
+  // to its first page for a moment on every new email.
+  return partial && results.length > 0 ? withOlder(results, copyRows, idOf) : results;
+}
+
+/**
+ * What Today, Mail and the composer hang off the inbox. While a read is on its way, Convex hands these threads over anew
+ * with every answer to anything. What still says the same stays the same object, or the page drew again for each one.
+ */
+function inboxParts(): (rows: readonly ConvexConversation[], counted: number) => InboxParts {
+  const rowOf = sharedBy(idOf, (row) => row);
+  const summaryOf = sharedBy(idOf, conversationToChat);
+  let last = EMPTY_INBOX;
+  let lastCounted = 0;
+  return (rows, counted) => {
+    const emailThreads = sameList(last.emailThreads, rows.map(rowOf));
+    if (emailThreads === last.emailThreads && counted === lastCounted) return last;
+    lastCounted = counted;
+    // What Mail would have loaded without the copy, which holds the whole inbox at once. Today ranks these (CONTEXT.md,
+    // Today's platforms), or an old unanswered email would join it.
+    const loaded = emailThreads.slice(0, counted);
+    const mail = sameList(last.mail, loaded.filter((row) => inLens(row, "people")).map(summaryOf));
+    // Images load without asking for a sender with three of them. Counting the whole inbox would let more senders see that
+    // an email was opened.
+    const senders = regularSenders(loaded);
+    const known = last.regularSenders;
+    const same = senders.size === known.size && [...senders].every((sender) => known.has(sender));
+    return last = { emailThreads, mail, regularSenders: same ? known : senders };
+  };
 }
 
 /**
@@ -115,20 +158,16 @@ function withOlder(live: readonly ConvexConversation[], copy: readonly ConvexCon
  * Reads `{ ask: "emailThreads" }` from the device copy when complete, keeping live
  * `listEmailThreads` beside it for side-by-side comparison and correction.
  */
-function useTodayMail(): {
-  mail: readonly ChatSummary[];
-  regular: ReadonlySet<string>;
-  emailThreads: readonly ConvexConversation[];
-  emailThreadsStatus: EmailThreadsStatus;
-  loadMoreEmailThreads: (numItems: number) => void;
-} {
+function useTodayMail(): InboxParts & Pick<TodayContextValue, "emailThreadsStatus" | "loadMoreEmailThreads"> {
+  // Every memo this needs is written out below. The compiler's own on top of them add some 200 bytes to the first visit.
+  "use no memo";
   const { isAuthenticated } = useConvexAuth();
-  const fallenBack = useSideBySideFallenBack();
-  const copyStatus = useCopyStatus();
-  // Follow the device copy immediately (even offline / before Convex auth lands), just like useConvexChats.
-  const copyAnswer = useCopyFollow(!fallenBack ? EMAIL_THREADS_QUESTION : null);
+  const { caughtUp } = useCopyStatus();
+  // Follow the device copy immediately (even offline / before Convex auth lands), just like useConvexChats. After a fall
+  // back it answers nothing.
+  const copyAnswer = useCopyFollow(EMAIL_THREADS_QUESTION);
   const overlays = useCopyOverlays();
-  const rawCopyRows = !fallenBack && copyAnswer?.complete ? (copyAnswer.value as ConvexConversation[]) : null;
+  const rawCopyRows = copyAnswer?.complete ? (copyAnswer.value as ConvexConversation[]) : null;
   const copyRows = useMemo(() => applyCopyEmailOverlays(rawCopyRows, overlays), [rawCopyRows, overlays]);
 
   const { results, status, loadMore } = usePaginatedQuery(
@@ -141,65 +180,22 @@ function useTodayMail(): {
   // usePaginatedQuery's own page splits this sets that hook's state while it renders, and React renders again at once.
   if (copyRows && status === "CanLoadMore") loadMore(MAIL_PAGE * 2);
 
-  const usingCopy = useMemo(() => {
-    if (!copyRows) return false;
-    if (!isAuthenticated || status === "LoadingFirstPage") return true;
-    const comparable = status !== "Exhausted" && copyRows.length > results.length
-      ? copyRows.slice(0, results.length)
-      : copyRows;
-    return shouldUseCopy({
-      key: "emailThreads",
-      conversationIds: comparable.map((row) => row._id),
-      platforms: ["gmail"],
-      copyValue: comparable,
-      liveValue: results,
-      ready: copyStatus.caughtUp,
-    });
-  }, [copyRows, isAuthenticated, status, results, copyStatus.caughtUp]);
-
-  // A difference corrects the threads the server has answered for. The rest of the inbox stays, or the list would drop
-  // to its first page for a moment on every new email.
-  const correcting = !usingCopy && copyRows !== null && results.length > 0 && status !== "Exhausted";
-  // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
-  // same stays the same object: the list pane, Mail and the composer hang off this, and drew again for each one.
-  const [sameRow] = useState(() => sharedBy((row: ConvexConversation) => row._id, (row) => row));
-  const emailThreads = useSameList(useMemo(
-    () => (usingCopy && copyRows ? copyRows : correcting && copyRows ? withOlder(results, copyRows) : results).map(sameRow),
-    [usingCopy, correcting, copyRows, results, sameRow],
-  ));
-  const showsCopy = usingCopy || correcting;
-  const emailThreadsStatus: EmailThreadsStatus = showsCopy ? "Exhausted" : status;
-  // What Mail would have loaded without the copy, which holds the whole inbox at once. Today ranks these (CONTEXT.md,
-  // Today's platforms), or an old unanswered email would join it.
-  const loaded = useMemo(() => emailThreads.slice(0, counted), [emailThreads, counted]);
-  const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));
-  const mail = useSameList(useMemo(() => loaded.filter((row) => inLens(row, "people")).map(summaryOf), [loaded, summaryOf]));
-  // Images load without asking for a sender with three of them. Counting the whole inbox would let more senders see that
-  // an email was opened.
-  const senders = useSameList(useMemo(() => [...regularSenders(loaded)].sort(), [loaded]));
-  const regular = useMemo(() => new Set(senders), [senders]);
-  const shownCount = emailThreads.length;
+  const rows = useMemo(
+    () => threadsToShow(copyRows, results, status, isAuthenticated, caughtUp),
+    [copyRows, results, status, isAuthenticated, caughtUp],
+  );
+  // The copy's threads are among them, and it holds the whole inbox.
+  const whole = rows !== results;
+  const emailThreadsStatus: EmailThreadsStatus = whole ? "Exhausted" : status;
+  const [partsOf] = useState(inboxParts);
+  const parts = partsOf(rows, counted);
   const loadMoreEmailThreads = useLatest((numItems: number) => {
-    if (showsCopy) return setCounted((held) => (held < shownCount ? held + numItems : held));
+    if (whole) return setCounted((held) => (held < rows.length ? held + numItems : held));
     if (status !== "CanLoadMore") return;
     setCounted((held) => held + numItems);
     loadMore(numItems);
   });
-  return { mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads };
+  return useMemo(() => ({ ...parts, emailThreadsStatus, loadMoreEmailThreads }), [parts, emailThreadsStatus, loadMoreEmailThreads]);
 }
 
-const OUTSIDE: TodayContextValue = {
-  day: "",
-  dayStart: 0,
-  view: undefined,
-  request: async () => undefined,
-  mail: NO_MAIL,
-  regularSenders: new Set(),
-  emailThreads: NO_THREADS,
-  emailThreadsStatus: "Exhausted",
-  loadMoreEmailThreads: NOOP_LOAD,
-};
-
-export function useToday(): TodayContextValue {
-  return useContext(TodayContext) ?? OUTSIDE;
-}
+export const useToday = (): TodayContextValue => useContext(TodayContext);

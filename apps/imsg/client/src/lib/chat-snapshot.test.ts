@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatSummary, ConversationId } from "@shared/types";
-import { bridgeSnapshot, clearPlaintextSnapshots, readChatSnapshot, writeChatSnapshot, SNAPSHOT_MAX } from "./chat-snapshot";
+import { clearPlaintextSnapshots, readChatSnapshot, writeChatSnapshot, SNAPSHOT_MAX } from "./chat-snapshot";
 
 function memory(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
   const data = new Map<string, string>();
@@ -57,30 +57,5 @@ describe("chat snapshot", () => {
     clearPlaintextSnapshots(store);
     expect(store.getItem("imsg.chatSnapshot.v1")).toBeNull();
     expect(store.getItem("imsg.threadCache.v1")).toBeNull();
-  });
-});
-
-describe("bridgeSnapshot", () => {
-  const guids = (chats: ChatSummary[]) => chats.map((c) => c.displayName);
-
-  test("the first live page keeps the snapshot's older rows, so counts do not drop", () => {
-    const snapshot = [chat(1), chat(2), chat(3), chat(4)];
-    expect(guids(bridgeSnapshot([chat(1), chat(2)], snapshot))).toEqual(["Person 1", "Person 2", "Person 3", "Person 4"]);
-  });
-
-  test("live data wins for a conversation in both", () => {
-    const settled = { ...chat(1), flags: { ...chat(1).flags, unresponded: false } };
-    const bridged = bridgeSnapshot([settled], [chat(1), chat(2)]);
-    expect(bridged.filter((c) => c.conversationId === chat(1).conversationId)).toEqual([settled]);
-  });
-
-  test("a snapshot row newer than the live page's oldest row is stale and dropped", () => {
-    // chat(2) moved: live page 1 is [1, 3]. The snapshot's copy of 2 sits between them, so it is
-    // either in the live page under its new position or no longer that recent.
-    expect(guids(bridgeSnapshot([chat(1), chat(3)], [chat(1), chat(2), chat(3), chat(4)]))).toEqual(["Person 1", "Person 3", "Person 4"]);
-  });
-
-  test("no live rows yet shows the snapshot as is", () => {
-    expect(guids(bridgeSnapshot([], [chat(1), chat(2)]))).toEqual(["Person 1", "Person 2"]);
   });
 });

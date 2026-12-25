@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ConvexProvider, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
@@ -257,6 +257,11 @@ function mount(element: ReactNode) {
 }
 
 const useAuthenticated = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "tok" });
+
+/** Today's ranking is kept here, or the sealed store the app shares would be opened, without a key, for every later test file. */
+beforeEach(() => {
+  setTodaySnapshotStorageForTests({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined });
+});
 
 afterEach(() => {
   resetCopyForTests();

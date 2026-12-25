@@ -35,6 +35,21 @@ export function sharedBy<Row extends object, Made extends object>(idOf: (row: Ro
   };
 }
 
+/**
+ * The live rows, and under them the held ones that are older than all of those. The server hands a list over page by page,
+ * so without them its first page would take the place of the whole list for a moment.
+ */
+export function withOlder<Row extends { readonly lastMessage?: { readonly dateCreated: number } | null }>(
+  live: readonly Row[],
+  held: readonly Row[],
+  idOf: (row: Row) => unknown,
+): Row[] {
+  const at = (row: Row) => row.lastMessage?.dateCreated ?? 0;
+  const listed = new Set(live.map(idOf));
+  const oldest = Math.min(...live.map(at));
+  return [...live, ...held.filter((row) => !listed.has(idOf(row)) && at(row) <= oldest)];
+}
+
 type Naming = Pick<ChatSummary, "conversationId" | "displayName" | "isGroup" | "participants" | "route">;
 
 /** What tells two conversations of one name apart. A read or a new message changes none of it. */

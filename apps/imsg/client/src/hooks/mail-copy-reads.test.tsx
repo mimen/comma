@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ConvexProvider, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
@@ -14,7 +14,7 @@ import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { resetCopyOverlaysForTests } from "@/lib/copy-overlays";
 import { mailSendActionsVia } from "@/lib/mail-send-optimistic";
-import { resetTodaySnapshotForTests } from "@/lib/today-snapshot";
+import { resetTodaySnapshotForTests, setTodaySnapshotStorageForTests } from "@/lib/today-snapshot";
 import { useEmailThread } from "./use-email-thread";
 import { TodayProvider, useToday } from "./use-today";
 
@@ -161,6 +161,11 @@ const MAIL = "mail-1" as ConversationId;
 
 /** The newest `count` messages, as the copy answers `messages`. */
 const newest = (rows: readonly ConvexMessage[], count: number) => ({ rows: rows.slice(0, count), done: rows.length <= count });
+
+/** Today's ranking is kept here, or the sealed store the app shares would be opened, without a key, for every later test file. */
+beforeEach(() => {
+  setTodaySnapshotStorageForTests({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined });
+});
 
 afterEach(() => {
   resetCopyForTests();

@@ -2,7 +2,7 @@ import type { ConnectionState } from "convex/browser";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Platform } from "react-native";
-import { bridgeSnapshot, getSealedChatSnapshot, saveChatSnapshot, subscribeSealedChatSnapshot } from "@/lib/chat-snapshot";
+import { getSealedChatSnapshot, saveChatSnapshot, subscribeSealedChatSnapshot } from "@/lib/chat-snapshot";
 import { agentApi } from "@/lib/agent-api";
 import { conversationToChat, type ConvexConversation, withAgents, withDrafts, withTalk } from "@/lib/convex-adapters";
 import { applyCopyOverlays, useCopyOverlays } from "@/lib/copy-overlays";
@@ -15,7 +15,7 @@ import { useDirectoryWithPendingSends } from "@/lib/pending-sends";
 import { useAgentSettings } from "@/lib/settings";
 import { signIn } from "@/lib/sign-in";
 import { listCounts } from "@/lib/list-counts";
-import { sharedBy } from "@/lib/same-rows";
+import { sharedBy, withOlder } from "@/lib/same-rows";
 import { matchesFilters } from "@shared/chat-state";
 import type { ChatSummary, StateCounts, StateFilter, TypeFilter } from "@shared/types";
 import { ChatDirectoryContext, useChatDirectory } from "./use-chat-directory";
@@ -36,6 +36,7 @@ interface UseChatsResult {
 /** Fills the tallest list on first paint; a smaller first page grows the list visibly as it loads. */
 const CONVERSATION_PAGE = 25;
 const CONVERSATIONS_QUESTION: Question = { ask: "conversations" };
+const chatId = (chat: ChatSummary) => chat.conversationId;
 
 /**
  * Every conversation from the device copy when complete, with live Convex paginated queries beside
@@ -81,7 +82,7 @@ export function useConvexChats(): { chats: ChatSummary[] | null } {
     if (status !== "Exhausted") return;
     saveChatSnapshot(chats);
   }, [status, chats]);
-  const bridged = useMemo(() => (snapshot && status !== "Exhausted" ? bridgeSnapshot(chats, snapshot) : chats), [snapshot, status, chats]);
+  const bridged = useMemo(() => (snapshot && status !== "Exhausted" ? withOlder(chats, snapshot, chatId) : chats), [snapshot, status, chats]);
   return { chats: useSameList(useCopy && copyChats ? copyChats : status === "LoadingFirstPage" ? snapshot : bridged) };
 }
 
