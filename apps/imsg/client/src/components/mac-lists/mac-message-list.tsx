@@ -94,7 +94,7 @@ function MacMessageListInner<T>(
     anchorRef.current = null;
     goalRef.current = null;
     endReachedLenRef.current = -1;
-    heightsRef.current.clear();
+    // The heights stay: a row that is on both pages is not drawn anew, so nothing would measure it again.
   }
 
   const [measureFrame] = useState(() => createFrameScheduler(() => bumpMeasure((v) => v + 1)));

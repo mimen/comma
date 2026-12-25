@@ -336,6 +336,30 @@ describe("scrolling somewhere on purpose", () => {
     });
   });
 
+  test("sending from an old search hit shows the sent message at once, also when both pages hold the same messages", () => {
+    const all = messages(300, varied);
+    for (const hit of [100, 280, 296]) {
+      const ref = createRef<MacMessageListHandle>();
+      const around = all.filter(({ id }) => Math.abs(Number(id.slice(1)) - hit) <= 40);
+      mount(thread(around, { ref, resetKey: "chat" } as object), 600, (stage) => {
+        stage.frames(4);
+        act(() => { ref.current!.scrollToIndex({ index: around.findIndex(({ id }) => id === `m${hit}`), viewPosition: 0.5, animated: false }); });
+        stage.frames(4);
+        const newest = [{ id: "sent", h: 44 }, ...all.slice(0, 50)];
+        stage.render(thread(newest, { ref, resetKey: "chat:latest" } as object));
+        expect(stage.below(), `before any scroll, from a hit at m${hit}`).toBe(0);
+        act(() => { ref.current!.scrollToOffset({ offset: 0, animated: true }); });
+        stage.frames(60);
+        expect(stage.below()).toBe(0);
+        expect(stage.row("sent")!.bottom).toBe(600);
+        // Each message still sits on top of the next one.
+        for (let i = 0; stage.row(newest[i + 1]!.id) && stage.row(newest[i]!.id)!.top > 0; i++) {
+          expect(stage.row(newest[i + 1]!.id)!.bottom, `${newest[i + 1]!.id}, from a hit at m${hit}`).toBe(stage.row(newest[i]!.id)!.top);
+        }
+      });
+    }
+  });
+
   test("a found message ends up on screen, however tall the ones around it turn out to be", () => {
     for (const animated of [false, true]) {
       const ref = createRef<MacMessageListHandle>();
