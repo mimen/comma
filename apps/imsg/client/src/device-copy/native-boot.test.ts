@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { FOLLOWED, SHARDS, type FollowedTable } from "../../../../../convex/comma/followed";
 import { readTimings, summarizeWaits, TIMINGS_KEY } from "@/lib/timings";
@@ -109,7 +109,8 @@ interface ChangeEntry {
  */
 function makeFakeConvexServer(initiallyConnected = true) {
   let connected = initiallyConnected;
-  const version = 1;
+  let version = 1;
+  let refusesLog = false;
   let seq = 0;
   const tables = new Map<FollowedTable, Map<string, Row>>(
     FOLLOWED.map((t) => [t, new Map<string, Row>()]),
@@ -125,6 +126,7 @@ function makeFakeConvexServer(initiallyConnected = true) {
   };
 
   const followResult = (args: Record<string, unknown>) => {
+    if (refusesLog) throw new Error("Server Error");
     const after = args.after as number[] | undefined;
     if (!after) {
       return { version, place: placeOf(seq), rows: [], urls: {}, more: false, refill: false };
@@ -218,6 +220,15 @@ function makeFakeConvexServer(initiallyConnected = true) {
       const state = { isWebSocketConnected: connected, connectionRetries: 0 };
       for (const cb of connListeners) cb(state);
       if (connected) notifyWatches();
+    },
+    /** Connected, but what changed can't be had, as after a push that broke it. */
+    setLogRefused(next: boolean) {
+      refusesLog = next;
+      notifyWatches();
+    },
+    raiseVersion() {
+      version += 1;
+      notifyWatches();
     },
     queriesServed: () => queriesServed,
     resetQueryCount: () => { queriesServed = 0; },
@@ -564,3 +575,84 @@ describe("phone timings read helper", () => {
     expect(summarizeWaits(timings, "wake")).toEqual({ count: 0, p50Ms: null, p75Ms: null, maxMs: null });
   });
 });
+
+const soon = (ms: number, run: () => void) => { const timer = setTimeout(run, Math.min(ms, 5)); return () => clearTimeout(timer); };
+async function until(done: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(done()).toBe(true);
+}
+
+test("on the iPhone too, a copy that stays behind gives way wherever the server has answered, and stays for the rest", async () => {
+  const srv = makeFakeConvexServer();
+  srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
+  const fs = makeMemoryFs();
+  const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  await until(() => first.runtime.getStatus().caughtUp);
+  first.dispose();
+
+  srv.setLogRefused(true);
+  const { runtime, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  const answered = { key: "conversations", copyValue: ["old"], liveValue: ["new"] };
+  const question = JSON.stringify({ ask: "conversations" });
+  runtime.subscribeFollow(question, () => undefined);
+  await until(() => runtime.getFollow(question)?.complete === true);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(runtime.getStatus()).toMatchObject({ filled: true, caughtUp: false });
+  expect(runtime.shouldUseCopy(answered)).toBe(false);
+  expect(runtime.getFollow(question)?.complete, "for a question the server has not answered yet").toBe(true);
+
+  srv.setLogRefused(false);
+  await until(() => runtime.getStatus().caughtUp);
+  srv.setConnected(false);
+  await until(() => !runtime.getStatus().caughtUp);
+  expect(runtime.shouldUseCopy(answered), "offline, what the server said last is no newer").toBe(true);
+  dispose();
+});
+
+// Starting the app's own copy means standing in for its modules, and those stay replaced for the rest of a process.
+const ALONE = "on the iPhone, Today's saved ranking goes when the copy erases itself";
+const isAlone = process.env.COMMA_NATIVE_BOOT_CHILD === "1";
+test.if(!isAlone)(ALONE, async () => {
+  const child = Bun.spawn([process.execPath, "test", import.meta.filename, "-t", ALONE], {
+    cwd: import.meta.dir, env: { ...process.env, COMMA_NATIVE_BOOT_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
+  });
+  const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
+}, 20_000);
+test.if(isAlone)(ALONE, async () => {
+  const srv = makeFakeConvexServer();
+  srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
+  const kept = new Map<string, string>([["imsg.drafts.v2", "an unsent draft"]]);
+  const items = {
+    getItem: async (key: string) => kept.get(key) ?? null,
+    setItem: async (key: string, value: string) => { kept.set(key, value); },
+    removeItem: async (key: string) => { kept.delete(key); },
+  };
+  const native = { ...await import("./native-storage") };
+  const fs = makeMemoryFs();
+  mock.module("@react-native-async-storage/async-storage", () => ({ default: items }));
+  mock.module("react-native", () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) } }));
+  mock.module("@/lib/identity", () => ({ convexClient: srv.client }));
+  mock.module("./native-storage", () => ({ ...native, nativeStorage: () => native.nativeStorage(fs) }));
+  const { getCachedTodayRow, noteTodaySnapshot, setTodaySnapshotStorageForTests, TODAY_SNAPSHOT_KEY } = await import("@/lib/today-snapshot");
+  setTodaySnapshotStorageForTests(items);
+  const { bootCopy } = await import("./boot.native");
+
+  const runtime = (await bootCopy())!;
+  await until(() => runtime.getStatus().caughtUp);
+  noteTodaySnapshot("2026-12-24", null);
+  await until(() => kept.has(TODAY_SNAPSHOT_KEY));
+
+  let wasGone = false;
+  runtime.subscribeState(() => { if (!runtime.getStatus().filled) wasGone = !kept.has(TODAY_SNAPSHOT_KEY); });
+  srv.raiseVersion();
+  await until(() => wasGone);
+  expect(getCachedTodayRow("2026-12-24")).toBeUndefined();
+  expect(kept.get("imsg.drafts.v2")).toBe("an unsent draft");
+
+  // It has filled again, so the server still answers this device, and the next ranking is kept.
+  await until(() => runtime.getStatus().caughtUp && runtime.getStatus().filled);
+  noteTodaySnapshot("2026-12-25", null);
+  await until(() => kept.has(TODAY_SNAPSHOT_KEY));
+  runtime.dispose();
+}, 20_000);

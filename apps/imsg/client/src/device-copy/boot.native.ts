@@ -7,6 +7,7 @@
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { flushTimings } from "@/lib/timings";
+import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { createDeviceCopy } from "./index";
 import { convexDeviceServer, type ConvexLikeClient } from "./native-server";
 import { nativeCipher, nativeStorage, type NativeFs } from "./native-storage";
@@ -111,12 +112,20 @@ export async function bootCopy(): Promise<CopyRuntime | null> {
     }
   });
   const stopHearing = hearServerTerms(convexClient, sideBySide);
+  const storage = nativeStorage();
   const started = await startNativeCopy(convexClient as unknown as ConvexLikeClient, {
     sideBySide,
+    storage: { ...storage, clear: async () => { await forgetTodaySnapshot(); await storage.clear(); } },
     onDispose: () => {
       stopHearing();
       appStateSub?.remove?.();
     },
+  });
+  let filled = started.copy.status().filled;
+  started.copy.onStatus(() => {
+    const now = started.copy.status().filled;
+    if (now && !filled) keepTodaySnapshot();
+    filled = now;
   });
   return started.runtime;
 }
