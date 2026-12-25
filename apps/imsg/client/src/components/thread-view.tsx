@@ -1014,9 +1014,8 @@ const ThreadRow = memo(function ThreadRow({
       </Pressable>
     </View>
   ) : body;
-  const entering = Date.now() - message.dateCreated < 4000
-    ? FadeInUp.springify().damping(22)
-    : undefined;
+  // Answered once: a row that stopped being new would get another element around it, and its bubble would be built again.
+  const [entering] = useState(() => Date.now() - message.dateCreated < 4000 ? FadeInUp.springify().damping(22) : undefined);
   const content = (
     <>
       {row.unreadBoundary && !sinceStart && (
@@ -1053,7 +1052,7 @@ const ThreadRow = memo(function ThreadRow({
       ) : withThread}
     </>
   );
-  // Desktop/web skips empty Reanimated.View wrappers when a message is not freshly entering.
+  // Desktop/web skips empty Reanimated.View wrappers when a message was not fresh as it was first drawn.
   if (Platform.OS === "web" && !entering) return box(undefined, content);
   return <Reanimated.View entering={entering}>{content}</Reanimated.View>;
 });
