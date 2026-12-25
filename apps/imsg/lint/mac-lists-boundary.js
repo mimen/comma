@@ -84,8 +84,11 @@ const noBusinessLogic = {
   },
 };
 
-/** The two lists, and the only files that may draw with Mac-only code. Every other screen uses the shared list. */
-const TWO_LISTS = /(^|\/)components\/(conversation-list-pane|thread-view)\.tsx$/;
+/**
+ * The two lists, and the only files that may draw with Mac-only code. `bubble` is the message list's row. Every other
+ * screen uses the shared list.
+ */
+const TWO_LISTS = /(^|\/)components\/(conversation-list-pane|thread-view|bubble)\.tsx$/;
 const MAC_LISTS = /(^|\/)mac-lists\//;
 
 const onlyTwoLists = {
