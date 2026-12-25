@@ -52,6 +52,7 @@ import { BlurSwap } from "./motion/blur-swap";
 import { ThreadSkeleton } from "./thread-skeleton";
 import { MacMessageList, type MacMessageListHandle } from "./mac-lists/mac-message-list";
 import { NativeFlatList } from "./mac-lists/native-conversation-list";
+import { box, label } from "./mac-lists/plain";
 import { FaceTimeButton } from "./facetime-button";
 import { IconButton } from "./ui/icon-button";
 import { SourceIcon } from "./service-label";
@@ -994,19 +995,16 @@ const ThreadRow = memo(function ThreadRow({
         </View>
       )}
       {row.newDay && !sinceStart && (
-        <Text style={[styles.dayDivider, !desk && styles.dayDividerPhone, { color: theme.textTertiary }]}>
-          {formatThreadTime(message.dateCreated)}
-        </Text>
+        label([styles.dayDivider, !desk && styles.dayDividerPhone, { color: theme.textTertiary }], formatThreadTime(message.dateCreated))
       )}
       {row.since ? (
-        <View
-          style={[
+        box(
+          [
             desk ? styles.sinceRunDesk : styles.sinceRunPhone,
             sinceStart && (desk ? styles.sinceStartDesk : styles.sinceStartPhone),
             { borderLeftColor: theme.turnMark },
-          ]}
-        >
-          {sinceStart && (
+          ],
+          sinceStart && (
             <View style={[styles.sinceLabel, desk ? styles.sinceLabelDesk : styles.sinceLabelPhone]}>
               <Text style={[styles.sinceCount, { color: theme.turn, fontSize: desk ? 11.5 : 13 }]}>
                 {row.since.count} since your reply
@@ -1015,14 +1013,14 @@ const ThreadRow = memo(function ThreadRow({
                 {formatThreadTime(message.dateCreated)}
               </Text>
             </View>
-          )}
-          {withThread}
-        </View>
+          ),
+          withThread,
+        )
       ) : withThread}
     </>
   );
   // Desktop/web skips empty Reanimated.View wrappers when a message is not freshly entering.
-  if (Platform.OS === "web" && !entering) return <View>{content}</View>;
+  if (Platform.OS === "web" && !entering) return box(undefined, content);
   return <Reanimated.View entering={entering}>{content}</Reanimated.View>;
 });
 

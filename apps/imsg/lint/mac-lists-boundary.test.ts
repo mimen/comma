@@ -59,7 +59,7 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
     const list = "./mac-lists/mac-conversation-list";
     expect(["search-content", "composer", "mail-workspace"].map((name) => from(`client/src/components/${name}.tsx`, list))).toEqual([1, 1, 1]);
     expect(from("client/src/lib/anything.ts", "@/components/mac-lists/virtual-window")).toBe(1);
-    expect(["conversation-list-pane", "thread-view"].map((name) => from(`client/src/components/${name}.tsx`, list))).toEqual([0, 0]);
+    expect(["conversation-list-pane", "thread-view", "bubble"].map((name) => from(`client/src/components/${name}.tsx`, list))).toEqual([0, 0, 0]);
     expect(from("client/src/components/search-content.tsx", "react-native")).toBe(0);
     const result = spawnSync("bunx", ["oxlint", "client/src"], { cwd: IMSG_DIR, encoding: "utf8" });
     expect(result.stdout).not.toContain("only-two-lists");
