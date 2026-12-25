@@ -1,6 +1,7 @@
 import { useSyncExternalStore, type ComponentProps, type ComponentType, type JSX } from "react";
-import { StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 
+import { ErrorState } from "@/components/empty-state";
 import type { RowPan as RowPanComponent } from "@/components/row-pan";
 import { clearPickRequest } from "@/lib/later";
 import { showToast } from "@/lib/toast";
@@ -22,20 +23,35 @@ function afterFirstPaint(run: () => void): void {
 const fill = () => <View style={styles.fill} />;
 const empty = () => <></>;
 
+/**
+ * Whether the file never came. If it did come and the page still isn't there, a release took the file away: the server
+ * answers a path it doesn't know with the start page, so asking again never helps and a reload does.
+ */
+const neverCame = (error: unknown): boolean => Platform.OS !== "web" || String(error).includes("Failed to load chunk");
+
+/**
+ * A pane or page that fills its place (`fill`) and whose code doesn't come says so there, with a way to load it. What
+ * has a fallback of its own (a row, a picker, an overlay) keeps showing that.
+ */
 export function deferred<P extends object>(
   load: () => Promise<ComponentType<P>>,
   Fallback: (props: P) => JSX.Element = fill,
   onLoadError?: () => void,
   waitForPaint = false,
 ) {
-  let loaded: ComponentType<P> | null = null;
+  let loaded = false;
+  let shown: ComponentType<P> = Fallback;
   let pending: Promise<ComponentType<P>> | null = null;
   const listeners = new Set<() => void>();
+  const show = (next: ComponentType<P>): void => {
+    shown = next;
+    for (const listener of listeners) listener();
+  };
   const preload = (): Promise<ComponentType<P>> =>
     (pending ??= load().then(
       (Component) => {
-        loaded = Component;
-        for (const listener of listeners) listener();
+        loaded = true;
+        show(Component);
         return Component;
       },
       (error: unknown) => {
@@ -44,10 +60,16 @@ export function deferred<P extends object>(
       },
     ));
   const start = (): void => {
-    void preload().catch(() => {
+    if (!loaded) show(Fallback);
+    void preload().catch((error: unknown) => {
       onLoadError?.();
+      if (Fallback === fill) show(neverCame(error) ? Unreached : Gone);
     });
   };
+  const Unreached = (): JSX.Element =>
+    <ErrorState title="Couldn't load this page" message="Check your connection, then try again." onRetry={start} />;
+  const Gone = (): JSX.Element =>
+    <ErrorState title="Couldn't load this page" message="Comma may have been updated since you opened it." action="Reload" onRetry={() => window.location.reload()} />;
   const subscribe = (listener: () => void): (() => void) => {
     listeners.add(listener);
     if (!loaded) {
@@ -58,17 +80,18 @@ export function deferred<P extends object>(
       listeners.delete(listener);
     };
   };
-  const getSnapshot = (): ComponentType<P> | null => loaded;
+  const getSnapshot = (): ComponentType<P> => shown;
   function Deferred(props: P): JSX.Element {
-    const Component = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    return Component ? <Component {...props} /> : <Fallback {...props} />;
+    const Shown = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    return <Shown {...props} />;
   }
   return Object.assign(Deferred, { preload });
 }
 
 export const AgentPane = deferred(() => import("@/components/agent/agent-pane").then((m) => m.AgentPane));
 export const ChatInfoContent = deferred(() => import("@/components/chat-info-content").then((m) => m.ChatInfoContent));
-export const CommandPalette = deferred(() => import("@/components/command-palette").then((m) => m.CommandPalette));
+/** Floats over the page with no card of its own, so there is no pane to say anything in. */
+export const CommandPalette = deferred(() => import("@/components/command-palette").then((m) => m.CommandPalette), empty);
 export const ContactsWorkspace = deferred(() => import("@/components/contacts-workspace").then((m) => m.ContactsWorkspace));
 /** Its own chunk: the Mail list and reader load on the first visit, off the first-visit bundle. */
 export const MailWorkspace = deferred(() => import("@/components/mail-workspace").then((m) => m.MailWorkspace));

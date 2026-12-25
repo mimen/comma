@@ -77,11 +77,13 @@ export function CenteredSpinner({ style }: CenteredSpinnerProps) {
 export interface ErrorStateProps {
   title: string;
   message: string;
+  /** Says what `onRetry` does when that is more than trying again. */
+  action?: string;
   onRetry: () => void;
 }
 
 /** A load that failed: what failed, the one thing to check, and Try again as the only action. */
-export function ErrorState({ title, message, onRetry }: ErrorStateProps) {
+export function ErrorState({ title, message, action = "Try again", onRetry }: ErrorStateProps) {
   const c = useTheme();
   return (
     <View style={styles.error}>
@@ -94,7 +96,7 @@ export function ErrorState({ title, message, onRetry }: ErrorStateProps) {
         style={({ hovered, pressed }) => [styles.retry, { backgroundColor: hovered || pressed ? c.field : c.surface, borderColor: c.dividerStrong }]}
       >
         <Ionicons name="refresh" size={14} color={c.text} />
-        <Text style={[styles.retryText, { color: c.text }]}>Try again</Text>
+        <Text style={[styles.retryText, { color: c.text }]}>{action}</Text>
       </Pressable>
     </View>
   );
