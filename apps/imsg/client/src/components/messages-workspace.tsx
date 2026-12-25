@@ -226,17 +226,18 @@ export function MessagesWorkspace({
     router.push(conversationRoute(chat.conversationId));
   }, [wide, commitChatSelection]);
 
+  // Every row holds this, so it asks the store what is open instead of changing with it, which drew all the rows again.
   const openTalkPerson = useCallback((person: OpenTalkPerson): void => {
     setSelectedTalkPersonId(person.personId);
     if (wide) {
-      if (selectedId !== null) {
-        setSelectedId(null);
+      setSelectedId(null);
+      if (store.getState().messages.selection !== null) {
         dispatch({ type: "messages/chat-settled" });
         router.replace("/");
       }
       setListMode(false);
     }
-  }, [wide, selectedId, dispatch]);
+  }, [wide, dispatch, store]);
 
   // Auto-advance (round4 ux.md daily loop): in Today, To review and Unread, a reply or a settle
   // moves straight on to the next conversation in lens order with the composer focused.
