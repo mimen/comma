@@ -69,9 +69,8 @@ test("an unknown attachment outcome shows a component toast and does not retry",
   expect(sends).toBe(1);
 });
 
-// A text sent from a hit is a new last message, so its page is loaded and drawn anew. A file is not, until it has gone
-// out: the newest messages are there at once, and the ones that were on the hit's page stay on screen.
-test("a file sent from a recent search hit leaves no message on top of another", async ({ desk }) => {
+// The newest messages take the place of the hit's page in one draw, and the ones on both pages stay on screen.
+test("a file sent from a recent search hit shows before the server has it, and leaves no message on top of another", async ({ desk }) => {
   const page = desk.page;
   const chat = desk.chats.needs;
   for (let i = 1; i <= 12; i++) {
@@ -89,20 +88,33 @@ test("a file sent from a recent search hit leaves no message on top of another",
   });
   await expect(page.getByRole("button", { name: "Remove attachment" })).toHaveCount(1);
 
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/__fixture/convex", async (route) => {
+    const body = route.request().postDataJSON() as { name: string };
+    if (body.name.startsWith("comma/outbox:")) await held;
+    await route.continue();
+  });
   await list.evaluate((node) => {
-    const seen = { frames: 0, covered: 0 };
+    const seen = { frames: 0, covered: 0, fewest: Infinity };
     (window as unknown as { __seen: typeof seen }).__seen = seen;
     const look = (): void => {
       const rows = [...node.querySelectorAll("[data-mac-row-key]")].map((row) => row.getBoundingClientRect()).sort((a, b) => a.top - b.top);
       seen.frames++;
+      seen.fewest = Math.min(seen.fewest, rows.length);
       for (let i = 1; i < rows.length; i++) seen.covered = Math.max(seen.covered, Math.round(rows[i - 1]!.bottom - rows[i]!.top));
       requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
   });
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(list.getByText("from-the-hit.txt", { exact: true })).toBeInViewport();
-  const seen = await page.evaluate(() => (window as unknown as { __seen: { frames: number; covered: number } }).__seen);
+  const file = list.getByText("from-the-hit.txt", { exact: true });
+  await expect(file, "while the server still holds the send").toBeInViewport();
+  release();
+  await expect(list.getByText("Sent", { exact: true })).toBeInViewport();
+  await expect(file).toHaveCount(1);
+  const seen = await page.evaluate(() => (window as unknown as { __seen: { frames: number; covered: number; fewest: number } }).__seen);
   expect(seen.frames).toBeGreaterThan(5);
+  expect(seen.fewest, "messages drawn, in the emptiest frame").toBeGreaterThan(5);
   expect(seen.covered, "pixels of a message under the next one, in the worst frame").toBe(0);
 });

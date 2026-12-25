@@ -34,9 +34,6 @@ export interface UseMessagesResult {
   hasNewer: boolean;
   loadOlder: () => void;
   loadNewer: () => void;
-  upsert: (message: Message) => void;
-  replaceTemp: (tempGuid: string, message: Message) => void;
-  remove: (guid: string) => void;
   /** Latest live window, including while viewing anchored history. */
   newestMessages: Message[];
 }
@@ -108,15 +105,6 @@ function useConvexMessages(
     pendingSends.retain(conversationId, (message) => !confirmed.some((row) => row.guid === message.guid ||
       (message.clientKey && row.clientKey === message.clientKey)));
   }, [conversationId, mirrored, local, copyPage, status, results.length, loadMore]);
-  const upsert = useCallback((message: Message) => {
-    if (conversationId) pendingSends.upsert(conversationId, message);
-  }, [conversationId]);
-  const replaceTemp = useCallback((tempGuid: string, message: Message) => {
-    if (conversationId) pendingSends.settle(conversationId, tempGuid, message);
-  }, [conversationId]);
-  const remove = useCallback((guid: string) => {
-    if (conversationId) pendingSends.retain(conversationId, (m) => m.guid !== guid);
-  }, [conversationId]);
   const noop = useCallback(() => undefined, []);
   const loadOlder = useCallback(() => {
     if (conversationId && usingCopy && copyPage && !copyPage.done) {
@@ -134,9 +122,6 @@ function useConvexMessages(
     hasNewer: false,
     loadOlder,
     loadNewer: noop,
-    upsert,
-    replaceTemp,
-    remove,
     newestMessages: [...newest],
   };
 }
@@ -144,13 +129,23 @@ function useConvexMessages(
 export interface ThreadMessages extends UseMessagesResult {
   /** Shows an intent on a server-held message at once; the returned rollback undoes it if the command fails. */
   pend: (messageGuid: string, edit: PendingEdit) => () => void;
+  /** This session's own sends, held until Convex has them. */
+  upsert: (message: Message) => void;
+  replaceTemp: (tempGuid: string, message: Message) => void;
+  remove: (guid: string) => void;
 }
 
 const EMPTY_EDITS: PendingEdits = new Map();
 
 export function useMessages(conversationId: ConversationId | null, target: JumpTarget | null): ThreadMessages {
   const conversation = useConversation(conversationId);
-  const lastMessageAt = conversation?.lastMessage?.dateCreated ?? null;
+  // A send on its way is the directory's newest message, but the server doesn't hold it yet. The page asked for stays the
+  // one before it: a new question would leave that send alone on screen until the answer.
+  const last = conversation?.lastMessage;
+  const [asked, setAsked] = useState({ conversationId, at: last?.dateCreated ?? null });
+  const lastMessageAt = last && isPendingGuid(last.guid) && asked.conversationId === conversationId && asked.at !== null
+    ? asked.at : last?.dateCreated ?? null;
+  if (asked.conversationId !== conversationId || asked.at !== lastMessageAt) setAsked({ conversationId, at: lastMessageAt });
   const platform = conversation?.route.platform;
   // This window can render the sidebar's newest message while pagination loads,
   // and keeps the active thread's read observer live during a historical jump.
@@ -185,10 +180,29 @@ export function useMessages(conversationId: ConversationId | null, target: JumpT
       return { conversationId, map: next };
     });
   }, [conversationId]);
+  // A send leaves the old page it was made from, and what is written to that page goes with it. So it is held here from
+  // the start, and what comes of it is written here too.
+  const { upsert: upsertOnPage } = anchored;
+  const jumped = target !== null;
+  const upsert = useCallback((message: Message) => {
+    if (!conversationId) return;
+    pendingSends.upsert(conversationId, message);
+    // A FaceTime link stays on the old page.
+    if (jumped) upsertOnPage(message);
+  }, [conversationId, jumped, upsertOnPage]);
+  const replaceTemp = useCallback((tempGuid: string, message: Message) => {
+    if (conversationId) pendingSends.settle(conversationId, tempGuid, message);
+  }, [conversationId]);
+  const remove = useCallback((guid: string) => {
+    if (conversationId) pendingSends.retain(conversationId, (m) => m.guid !== guid);
+  }, [conversationId]);
   const result = {
     ...selected,
     messages: shown,
     pend,
+    upsert,
+    replaceTemp,
+    remove,
     newestMessages: newest,
     loading: conversationId !== null && selected.messages.length === 0 && (conversation === undefined || selected.loading),
   };
