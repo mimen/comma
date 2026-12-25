@@ -1,4 +1,6 @@
+import { fixtureConversationId } from "../../shared/fixture-ids";
 import { expect, test } from "../fixtures/desk";
+import { FIXTURE_NOW } from "./world";
 
 test("staged files upload through Convex with the caption on the first attachment", async ({ desk }) => {
   const page = desk.page;
@@ -65,4 +67,42 @@ test("an unknown attachment outcome shows a component toast and does not retry",
   await expect(page.getByText("Not sure this went through. Check the conversation before trying again.", { exact: true })).toBeVisible();
   await expect(page.getByText("Couldn't send the attachment. Check the bridge connection.", { exact: true })).toHaveCount(0);
   expect(sends).toBe(1);
+});
+
+// A text sent from a hit is a new last message, so its page is loaded and drawn anew. A file is not, until it has gone
+// out: the newest messages are there at once, and the ones that were on the hit's page stay on screen.
+test("a file sent from a recent search hit leaves no message on top of another", async ({ desk }) => {
+  const page = desk.page;
+  const chat = desk.chats.needs;
+  for (let i = 1; i <= 12; i++) {
+    await desk.receive(chat, i % 3 === 0 ? `Long ${i}. ${"Made-up words that wrap over several lines. ".repeat(8)}` : `Short ${i}`, "+16195550101");
+  }
+  await page.goto(`/c/${fixtureConversationId(chat)}?targetGuid=needs-2&targetDate=${FIXTURE_NOW - 18 * 60_000}`, { waitUntil: "domcontentloaded" });
+  const thread = page.getByTestId("thread-view");
+  const list = page.getByTestId("thread-message-list");
+  await expect(thread.getByText("Can you send the final arrival time?", { exact: true })).toBeInViewport();
+  await expect(list.getByText(/^Long 12\./)).toBeAttached();
+  await thread.evaluate((node) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["made up"], "from-the-hit.txt", { type: "text/plain" }));
+    node.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+  });
+  await expect(page.getByRole("button", { name: "Remove attachment" })).toHaveCount(1);
+
+  await list.evaluate((node) => {
+    const seen = { frames: 0, covered: 0 };
+    (window as unknown as { __seen: typeof seen }).__seen = seen;
+    const look = (): void => {
+      const rows = [...node.querySelectorAll("[data-mac-row-key]")].map((row) => row.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      seen.frames++;
+      for (let i = 1; i < rows.length; i++) seen.covered = Math.max(seen.covered, Math.round(rows[i - 1]!.bottom - rows[i]!.top));
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(list.getByText("from-the-hit.txt", { exact: true })).toBeInViewport();
+  const seen = await page.evaluate(() => (window as unknown as { __seen: { frames: number; covered: number } }).__seen);
+  expect(seen.frames).toBeGreaterThan(5);
+  expect(seen.covered, "pixels of a message under the next one, in the worst frame").toBe(0);
 });

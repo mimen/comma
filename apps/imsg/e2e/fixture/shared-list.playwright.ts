@@ -30,21 +30,27 @@ test("a conversation never asks for the toolkit's list, and the + menu does", as
   await expect.poll(() => asked).toContain("toolkit-list");
 });
 
-for (const pause of [0, 250, 700]) {
-  test(`on a slow network the contact picker opens on the press and finds a typed name, ${pause} ms after its menu`, async ({ desk }) => {
+// The file itself is held back, not the browser's whole network slowed down. That also slows the made-up server's polls,
+// which the app doesn't have. They then take every connection there is, and no script gets through.
+for (const when of ["before", "after"] as const) {
+  test(`the contact picker opens on the press ${when} its list has come, and finds a typed name`, async ({ desk }) => {
     const page = desk.page;
+    let release = (): void => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route(/\/toolkit-list-[0-9a-f]+\.js/, async (route) => { await held; await route.continue(); });
     await openConversation(page);
-    const network = await page.context().newCDPSession(page);
-    await network.send("Network.enable");
-    await network.send("Network.emulateNetworkConditions", { offline: false, latency: 300, downloadThroughput: -1, uploadThroughput: -1 });
+    const asked = page.waitForRequest(/\/toolkit-list-[0-9a-f]+\.js/);
     await page.getByRole("button", { name: "Add attachment" }).click();
-    const contact = page.getByText("Contact", { exact: true });
-    await expect(contact).toBeVisible();
-    await page.waitForTimeout(pause);
-    await contact.click();
+    const file = await asked;
+    if (when === "after") {
+      release();
+      await (await file.response())?.finished();
+    }
+    await page.getByText("Contact", { exact: true }).click();
     const picker = page.getByText("Send Contact", { exact: true }).locator("..");
     await expect(picker).toBeVisible();
     await picker.getByPlaceholder("Search contacts").fill("Nina");
+    release();
     await picker.getByText("Nina Park", { exact: true }).click();
     await expect(picker).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Remove attachment" })).toBeVisible();
