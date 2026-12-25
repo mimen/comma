@@ -2,7 +2,7 @@ import { addressesMatch } from "@shared/address";
 import type { ChatSummary, Contact, ConversationId, Platform } from "@shared/types";
 import type { SearchHit } from "@/lib/api";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
-import { askCopy, isCopyCaughtUp, isCopyReady, onCopyState } from "@/lib/copy-start";
+import { askCopy } from "@/lib/copy-start";
 import { fold, searchWords } from "@/lib/search-words";
 
 export interface CopySearchOpts {
@@ -105,24 +105,6 @@ export async function searchConversationIdsFromCopy(
   }, true);
   if (!answer?.complete || !answer.value || typeof answer.value !== "object") return null;
   return (answer.value as RawCopySearchValue).conversationIds as ConversationId[];
-}
-
-/**
- * Runs `again` whenever a search has a better answer than the one it got: the copy was behind and has caught up, so a
- * message may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the
- * server may be out of reach. Searches are asked once, not followed, so without this one typed after a night asleep keeps
- * its old answer. Returns a function that stops it.
- */
-export function onSearchOutdated(again: () => void): () => void {
-  let ready = isCopyReady();
-  let behind = ready && !isCopyCaughtUp();
-  return onCopyState(() => {
-    const was = ready;
-    ready = isCopyReady();
-    const wasBehind = behind;
-    behind = ready && !isCopyCaughtUp();
-    if (was !== ready || (wasBehind && !behind)) again();
-  });
 }
 
 /** Matches contacts locally from the loaded conversation directory so Contacts paint offline and immediately. */

@@ -7,13 +7,12 @@ import { SearchIndex, fold } from "./search";
 import {
   localDirectoryContacts,
   mergeContacts,
-  onSearchOutdated,
   searchConversationIdsFromCopy,
   searchMessagesFromCopy,
   type ServerSearchFallback,
 } from "./search-client";
 import { createSideBySide, LONG_DIFF_MS } from "./side-by-side";
-import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
+import { onSearchOutdated, resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
 
 function makeSearchRow(
