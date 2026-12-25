@@ -719,7 +719,8 @@ const ThreadBody = memo(function ThreadBody({
         <MacMessageList
           testID="thread-message-list"
           ref={listRef as React.RefObject<MacMessageListHandle | null>}
-          resetKey={conversationId}
+          // Leaving a jump starts the list over at its newest end.
+          resetKey={jumpTarget && !target ? `${conversationId}:latest` : conversationId}
           data={rows}
           keyExtractor={rowKeyExtractor}
           onEndReached={() => {
