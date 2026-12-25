@@ -111,7 +111,10 @@ export function isTodaySnapshotHydrated(): boolean {
   return hydrated;
 }
 
-/** Persists the latest live `todayApi.get` row (including `null` when no ranking exists yet) under the sealed store. */
+/**
+ * Persists the latest live `todayApi.get` row (including `null` when no ranking exists yet) under the sealed store. It
+ * runs while Today is drawn from that same row, so it tells nobody.
+ */
 export function noteTodaySnapshot(day: string, row: TodayGetRow): void {
   if (erased) return;
   const payload: StoredTodaySnapshot = { day, row };
@@ -119,7 +122,6 @@ export function noteTodaySnapshot(day: string, row: TodayGetRow): void {
   if (serialized === lastWrittenJson) return;
   lastWrittenJson = serialized;
   cached = payload;
-  notify();
   void write((storage) => storage.setItem(TODAY_SNAPSHOT_KEY, serialized));
 }
 
