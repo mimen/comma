@@ -239,6 +239,18 @@ describe("the Mail list over the device copy", () => {
     }, threads);
   });
 
+  test("the first load-more Mail was given still works after the inbox has changed", async () => {
+    const threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i, i >= 60 && i < 63 ? "list@example.test" : undefined));
+    await withInbox(async ({ seen, server, copyShows }) => {
+      const first = seen().loadMoreEmailThreads;
+      const next = [thread("em-new", 2_000_000), ...threads];
+      await act(async () => { server.list(LIST, next); copyShows(next); await settle(); });
+      expect(seen().loadMoreEmailThreads).toBe(first);
+      await act(async () => { first(50); await settle(); });
+      expect(seen().regularSenders.has("list@example.test")).toBe(true);
+    }, threads);
+  });
+
   test("a difference that lasts trips the 10 second fallback and shows the live list", async () => {
     await withInbox(async ({ seen, time, sideBySide, copyShows, threads }) => {
       await act(async () => { copyShows(threads.map((row, i) => i === 4 ? { ...row, displayName: "stale name" } : row)); await settle(); });

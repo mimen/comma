@@ -1,4 +1,4 @@
-import { useConvex, useConvexAuth, useConvexConnectionState, usePaginatedQuery, useQuery } from "convex/react";
+import { useConvex, useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { todayWindow } from "@shared/today";
 import type { ChatSummary } from "@shared/types";
@@ -10,6 +10,8 @@ import { shouldUseCopy, useCopyFollow, useCopyStatus, useSideBySideFallenBack } 
 import { inLens, regularSenders } from "@/lib/mail-lens";
 import { sharedBy } from "@/lib/same-rows";
 import { toTodayView, type TodayMode, type TodayView } from "@/lib/today";
+import { useConnection } from "./use-connection";
+import { useLatest } from "./use-latest";
 import { useSameList } from "./use-same-list";
 import {
   getCachedTodayRow,
@@ -70,17 +72,14 @@ export function TodayProvider({ children }: { readonly children: ReactNode }) {
   );
   const liveRow = useQuery(todayApi.get, { day });
   const { isAuthenticated } = useConvexAuth();
-  const connection = useConvexConnectionState();
   const copyStatus = useCopyStatus();
-  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
   // Unreachable server fallback for a brand-new day with no cached row yet:
   // - Avoids flashing chronological order on a normal online cold boot while the WebSocket connects (~150 ms).
   // - Never hangs on SkeletonList when offline, after a disconnect, on retry failure, or when the device copy
   //   is already ready from disk while unauthenticated/disconnected.
-  const serverUnavailable =
-    offline
-    || (connection.hasEverConnected && !connection.isWebSocketConnected)
-    || (!connection.isWebSocketConnected && (connection.connectionRetries > 0 || (copyStatus.filled && !isAuthenticated)));
+  const serverUnavailable = useConnection(({ isWebSocketConnected, hasEverConnected, connectionRetries }) =>
+    (typeof navigator !== "undefined" && navigator.onLine === false)
+    || (!isWebSocketConnected && (hasEverConnected || connectionRetries > 0 || (copyStatus.filled && !isAuthenticated))));
   // Use the sealed local snapshot immediately on boot (covering both a cached ranking and `{ day, row: null }`),
   // upgrading to live Convex when it lands.
   const effectiveRow =
@@ -161,17 +160,18 @@ function useTodayMail(): {
   // A difference corrects the threads the server has answered for. The rest of the inbox stays, or the list would drop
   // to its first page for a moment on every new email.
   const correcting = !usingCopy && copyRows !== null && results.length > 0 && status !== "Exhausted";
-  const emailThreads = useMemo(
-    () => (usingCopy && copyRows ? copyRows : correcting && copyRows ? withOlder(results, copyRows) : results),
-    [usingCopy, correcting, copyRows, results],
-  );
+  // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
+  // same stays the same object: the list pane, Mail and the composer hang off this, and drew again for each one.
+  const [sameRow] = useState(() => sharedBy((row: ConvexConversation) => row._id, (row) => row));
+  const emailThreads = useSameList(useMemo(
+    () => (usingCopy && copyRows ? copyRows : correcting && copyRows ? withOlder(results, copyRows) : results).map(sameRow),
+    [usingCopy, correcting, copyRows, results, sameRow],
+  ));
   const showsCopy = usingCopy || correcting;
   const emailThreadsStatus: EmailThreadsStatus = showsCopy ? "Exhausted" : status;
   // What Mail would have loaded without the copy, which holds the whole inbox at once. Today ranks these (CONTEXT.md,
   // Today's platforms), or an old unanswered email would join it.
   const loaded = useMemo(() => emailThreads.slice(0, counted), [emailThreads, counted]);
-  // While a read is on its way, Convex hands these threads over anew with every answer to anything. What still says the
-  // same stays the same object: the list pane and the composer hang off this, and drew again for each one.
   const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));
   const mail = useSameList(useMemo(() => loaded.filter((row) => inLens(row, "people")).map(summaryOf), [loaded, summaryOf]));
   // Images load without asking for a sender with three of them. Counting the whole inbox would let more senders see that
@@ -179,12 +179,12 @@ function useTodayMail(): {
   const senders = useSameList(useMemo(() => [...regularSenders(loaded)].sort(), [loaded]));
   const regular = useMemo(() => new Set(senders), [senders]);
   const shownCount = emailThreads.length;
-  const loadMoreEmailThreads = useCallback((numItems: number) => {
+  const loadMoreEmailThreads = useLatest((numItems: number) => {
     if (showsCopy) return setCounted((held) => (held < shownCount ? held + numItems : held));
     if (status !== "CanLoadMore") return;
     setCounted((held) => held + numItems);
     loadMore(numItems);
-  }, [showsCopy, shownCount, status, loadMore]);
+  });
   return { mail, regular, emailThreads, emailThreadsStatus, loadMoreEmailThreads };
 }
 
