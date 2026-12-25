@@ -2,7 +2,7 @@ import { addressesMatch } from "@shared/address";
 import type { ChatSummary, Contact, ConversationId, Platform } from "@shared/types";
 import type { SearchHit } from "@/lib/api";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
-import { getCopyLink, isCopyCaughtUp, isCopyReady, onCopyState } from "@/lib/copy-start";
+import { getCopyLink, isCopyReady } from "@/lib/copy-start";
 import { fold, searchWords } from "@/lib/search-words";
 
 export interface CopySearchOpts {
@@ -111,28 +111,6 @@ export async function searchConversationIdsFromCopy(
   } catch {
     return null;
   }
-}
-
-/**
- * Runs `again` whenever what the copy answered a search with is out of date: it was behind and has caught up, so a
- * message may be gone and another new, or it has been set aside for the server's answers. Searches are asked once, not
- * followed, so without this one typed after a night asleep keeps its old answer. Returns a function that stops it.
- */
-export function onSearchOutdated(again: () => void): () => void {
-  if (!isCopyReady()) return () => undefined;
-  let behind = !isCopyCaughtUp();
-  const stop = onCopyState(() => {
-    if (isCopyReady()) {
-      if (!isCopyCaughtUp()) {
-        behind = true;
-        return;
-      }
-      if (!behind) return;
-      behind = false;
-    } else stop();
-    again();
-  });
-  return stop;
 }
 
 /** Matches contacts locally from the loaded conversation directory so Contacts paint offline and immediately. */

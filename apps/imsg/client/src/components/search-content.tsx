@@ -10,12 +10,12 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-na
 
 import { ListRow } from "./list-row";
 
-import { localDirectoryContacts, mergeContacts, onSearchOutdated, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useTheme } from "@/hooks/use-theme";
 import { api, type SearchHit } from "@/lib/api";
-import { useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { onSearchOutdated, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";

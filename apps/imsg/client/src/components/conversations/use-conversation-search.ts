@@ -2,8 +2,7 @@ import { useCallback, useMemo, useReducer, useRef } from "react";
 import type { ConversationId } from "@shared/types";
 
 import { api, type SearchHit } from "@/lib/api";
-import { onSearchOutdated } from "@/device-copy/search-client";
-import { getCopyLink, isCopyReady } from "@/lib/copy-start";
+import { getCopyLink, isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import {
   conversationSearchReducer,
   hasEveryWord,

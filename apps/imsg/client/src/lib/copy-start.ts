@@ -61,6 +61,29 @@ export const useSideBySideFallenBack = (): boolean =>
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;
 
+/**
+ * Runs `again` whenever what the copy answered a search with is out of date: it was behind and has caught up, so a
+ * message may be gone and another new, or it has been set aside for the server's answers. Searches are asked once, not
+ * followed, so without this one typed after a night asleep keeps its old answer. Returns a function that stops it. It is
+ * here because the list needs it from the start, while the searches themselves load with the screens that ask them.
+ */
+export function onSearchOutdated(again: () => void): () => void {
+  if (!isCopyReady()) return () => undefined;
+  let behind = !isCopyCaughtUp();
+  const stop = subscribeState(() => {
+    if (isCopyReady()) {
+      if (!isCopyCaughtUp()) {
+        behind = true;
+        return;
+      }
+      if (!behind) return;
+      behind = false;
+    } else stop();
+    again();
+  });
+  return stop;
+}
+
 /** Every query has the server's answer as of now. The browser can know of a lost network before the connection does. */
 export const isConnected = (client: Pick<ConvexReactClient, "connectionState">): boolean =>
   isCaughtUp(client.connectionState()) && (typeof navigator === "undefined" || navigator.onLine !== false);

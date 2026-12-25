@@ -8,9 +8,9 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
-import { onSearchOutdated, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
-import { isCopyReady } from "@/lib/copy-start";
+import { isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
 import {
   agentChatsSection,
