@@ -1,7 +1,7 @@
 import type { ChatSummary } from "@shared/types";
 import { Redirect } from "expo-router";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { takeForwardText } from "@/lib/forward";
 import { pendingSends } from "@/lib/pending-sends";
@@ -14,6 +14,7 @@ import { ChatAvatar } from "./avatar";
 import { ChipField, ComposeSheet, SheetFooter } from "./compose-sheet";
 import { CenteredSpinner, EmptyState } from "./empty-state";
 import { SourceIcon } from "./service-label";
+import { SharedList } from "./shared-list";
 import { useTheme } from "@/hooks/use-theme";
 
 export interface ForwardContentProps {
@@ -83,7 +84,7 @@ export function ForwardContent({ onClose, onOpenChat, presentation }: ForwardCon
         <Text numberOfLines={picking ? 2 : 12} style={[styles.previewText, { color: theme.text }]}>{text}</Text>
       </View>
       {!picking ? <View style={styles.fill} /> : loading ? <CenteredSpinner /> : (
-        <FlatList
+        <SharedList
           style={styles.fill}
           data={offered}
           keyExtractor={(chat) => chat.conversationId}

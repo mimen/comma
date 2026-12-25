@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native";
 import { afterFirstPaint, deferred, page } from "@/components/deferred";
 import { OverlayShell } from "@/components/overlay-shell";
 import type { RowPan as RowPanComponent } from "@/components/row-pan";
+import { loadSharedList } from "@/components/shared-list";
 import { WorkspaceFrame } from "@/components/workspace-frame";
 import { clearPickRequest } from "@/lib/later";
 import { showToast } from "@/lib/toast";
@@ -22,20 +23,26 @@ function SheetPlace({ presentation, onClose, failed, children }: {
   return <OverlayShell visible={failed} onClose={onClose} cardStyle={styles.sheet}>{children}</OverlayShell>;
 }
 
+/**
+ * A surface that draws the shared list asks for the list's file in the same moment as for its own, and shows once it has
+ * both. Its list is then there on its first frame.
+ */
+const withList = <T,>(surface: Promise<T>): Promise<T> => Promise.all([surface, loadSharedList()]).then(([loaded]) => loaded);
+
 export const AgentPane = page(() => import("@/components/agent/agent-pane").then((m) => m.AgentPane));
 export const ChatInfoContent = page(() => import("@/components/chat-info-content").then((m) => m.ChatInfoContent));
 /** Floats over the page with no card of its own, so there is no pane to say anything in. */
 export const CommandPalette = deferred(() => import("@/components/command-palette").then((m) => m.CommandPalette), empty);
 export const ContactsWorkspace = page(
-  () => import("@/components/contacts-workspace").then((m) => m.ContactsWorkspace),
+  () => withList(import("@/components/contacts-workspace")).then((m) => m.ContactsWorkspace),
   ({ wide, children }) => <WorkspaceFrame workspace="contacts" wide={wide}>{children}</WorkspaceFrame>,
 );
 /** Its own chunk: the Mail list and reader load on the first visit, off the first-visit bundle. */
 export const MailWorkspace = page(
-  () => import("@/components/mail-workspace").then((m) => m.MailWorkspace),
+  () => withList(import("@/components/mail-workspace")).then((m) => m.MailWorkspace),
   ({ wide, children }) => <WorkspaceFrame workspace="mail" wide={wide}>{children}</WorkspaceFrame>,
 );
-/** The Mail reader in the Messages pane, for an email row Today ranks. Same chunk as the Mail workspace. */
+/** The Mail reader in the Messages pane, for an email row Today ranks. Same chunk as the Mail workspace, without its list. */
 export const EmailReader = page(() => import("@/components/mail-workspace").then((m) => m.EmailReader));
 const loadTalkPerson = () => import("@/components/conversations/talk-person-detail");
 export const TalkPersonDetail = page(() => loadTalkPerson().then((m) => m.TalkPersonDetail));
@@ -44,7 +51,7 @@ export const TalkPersonRow = deferred(
   () => loadTalkPerson().then((m) => m.TalkPersonRow),
   empty,
 );
-export const ForwardContent = page(() => import("@/components/forward-content").then((m) => m.ForwardContent), SheetPlace);
+export const ForwardContent = page(() => withList(import("@/components/forward-content")).then((m) => m.ForwardContent), SheetPlace);
 export const NewChatContent = page(() => import("@/components/new-chat-content").then((m) => m.NewChatContent), SheetPlace);
 export const PersonContent = page(() => import("@/components/person-content").then((m) => m.PersonContent));
 export const ScheduledContent = page(() => import("@/components/scheduled-content").then((m) => m.ScheduledContent));
@@ -57,7 +64,7 @@ export const LaterPicker = deferred(
     showToast("Couldn't open date picker. Try again.");
   },
 );
-export const SearchContent = page(() => import("@/components/search-content").then((m) => m.SearchContent));
+export const SearchContent = page(() => withList(import("@/components/search-content")).then((m) => m.SearchContent));
 /** A conversation opens right after the list paints, so its chunk preloads right after first paint. */
 export const ThreadView = page(() => import("@/components/thread-view").then((m) => m.ThreadView));
 afterFirstPaint(() => { void ThreadView.preload().catch(() => undefined); });

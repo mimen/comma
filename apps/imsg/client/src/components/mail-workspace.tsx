@@ -17,7 +17,7 @@ import { useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
 import { anyApi, type FunctionReturnType } from "convex/server";
 import { router, useGlobalSearchParams } from "expo-router";
 import { createElement, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type JSX } from "react";
-import { ActivityIndicator, FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type TextInput } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type TextInput } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { mailboxSelf, parseTyped, replyTargetOf, type MailAddress, type ReplyMode } from "@shared/email-reply";
@@ -33,6 +33,7 @@ import { FileCard } from "@/components/media";
 import { MailHealthBanner } from "@/components/mail-health-banner";
 import { LiquidTabs } from "@/components/motion/liquid-tabs";
 import { PHONE_TAB_BAR_CLEARANCE } from "@/components/phone-tab-bar";
+import { SharedList } from "@/components/shared-list";
 import { ChromeIconButton } from "@/components/sidebar/chrome-icon-button";
 import { SidebarChrome } from "@/components/sidebar/sidebar-chrome";
 import { SidebarFooter } from "@/components/sidebar/sidebar-footer";
@@ -400,7 +401,7 @@ export function MailWorkspace({ wide, active = false }: {
     >
       {wide ? <MailHealthBanner accounts={accounts} wide /> : null}
       {status === "LoadingFirstPage" ? <ActivityIndicator style={styles.loading} /> : (
-        <FlatList
+        <SharedList
           testID="mail-list"
           data={chats}
           keyExtractor={(chat) => chat.conversationId}

@@ -63,6 +63,24 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
     expect(from("client/src/components/search-content.tsx", "react-native")).toBe(0);
     const result = spawnSync("bunx", ["oxlint", "client/src"], { cwd: IMSG_DIR, encoding: "utf8" });
     expect(result.stdout).not.toContain("only-two-lists");
+    expect(result.stdout).not.toContain("one-shared-list");
+  });
+
+  test("the toolkit's list is taken from one place, so it keeps a file of its own", () => {
+    const probe = join(IMSG_DIR, "client/src/components/__list_probe__.tsx");
+    writeFileSync(probe, [
+      'import { FlatList, type SectionList, View } from "react-native";',
+      'export { VirtualizedList } from "react-native";',
+      'export const again = () => import("./toolkit-list.web");',
+      "export const used = [FlatList, View] as [typeof FlatList, typeof View, SectionList?];",
+    ].join("\n"), "utf8");
+    try {
+      const { stdout } = spawnSync("bunx", ["oxlint", "client/src/components/__list_probe__.tsx"], { cwd: IMSG_DIR, encoding: "utf8" });
+      const named = [...stdout.matchAll(/one-shared-list\): Use `SharedList` from components\/shared-list, not `([^`]+)`/g)].map((match) => match[1]);
+      expect(named.sort()).toEqual(["./toolkit-list.web", "FlatList", "VirtualizedList"]);
+    } finally {
+      unlinkSync(probe);
+    }
   });
 
   test("plugin visitor reports forbidden symbols and ignores clean drawing helpers", () => {

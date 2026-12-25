@@ -1,6 +1,5 @@
 import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  FlatList,
   type GestureResponderEvent,
   Platform,
   Pressable,
@@ -65,6 +64,7 @@ import { PersonAvatar } from "./avatar";
 import { OverlayShell } from "./overlay-shell";
 import { MorphSendButton, type SendStatus } from "./motion/morph-send-button";
 import { ScheduleEditor } from "./schedule-editor";
+import { loadSharedList, SharedList } from "./shared-list";
 import { scheduleOptions } from "@/lib/schedule-options";
 
 interface ComposerProps {
@@ -199,7 +199,7 @@ function ContactPicker({
           style={[pickerStyles.input, { color: theme.text }]}
         />
       </View>
-      <FlatList
+      <SharedList
         data={results}
         keyExtractor={(c) => `${c.address}-${c.name}`}
         keyboardShouldPersistTaps="handled"
@@ -389,8 +389,8 @@ export function Composer({
   };
   const openContactPicker = (): void => {
     setContactQuery("");
-    setContactPickerOpen(true);
     scheduleContactSearch("");
+    void loadSharedList().then(() => setContactPickerOpen(true), () => showToast("Couldn't open contacts. Try again."));
   };
   const closeContactPicker = (): void => {
     if (contactTimerRef.current) {
@@ -852,6 +852,8 @@ ${url}` : url;
     type Pickers = typeof import("@/lib/attachment-pickers");
     const pick = (name: keyof Pickers) => () => void import("@/lib/attachment-pickers").then((pickers) => pickers[name]()).then(stage);
     const media = can("attachments");
+    // The contact picker's list is not part of a conversation, so it comes with the menu that offers the picker.
+    void loadSharedList().catch(() => undefined);
     const actions = [
       ...(Platform.OS !== "web" ? gated(media, { label: "Take Photo or Video", onPress: pick("takePhoto") }) : []),
       ...gated(media, { label: "Photo or Video Library", onPress: pick("pickPhotos") }),
