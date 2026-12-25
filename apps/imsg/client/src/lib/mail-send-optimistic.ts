@@ -55,7 +55,7 @@ export function mailSendActionsVia(client: MailSendClient) {
       return client.mutation(pendingSendsApi.cancelSend, { clientKey }, { optimisticUpdate: optimisticMailSend.cancel }).then(() => undefined);
     },
     retry(clientKey: string, retryKey: string): Promise<void> {
-      return client.mutation(pendingSendsApi.retrySend, { clientKey, retryKey }, { optimisticUpdate: optimisticMailSend.retry }).then(() => undefined);
+      return client.mutation(pendingSendsApi.retrySend, { clientKey, retryKey, clientSentAt: Date.now() }, { optimisticUpdate: optimisticMailSend.retry }).then(() => undefined);
     },
   };
 }

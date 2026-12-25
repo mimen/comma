@@ -423,7 +423,7 @@ export const pendingSends = {
     return deliver(conversationId, revived, via, local
       ? queueSend(via, conversationId, revived)
       : async () => {
-        const commandId = await via.mutation(pendingSendsApi.retrySend, { clientKey, retryKey }) as GenericId<"comma_outbox">;
+        const commandId = await via.mutation(pendingSendsApi.retrySend, { clientKey, retryKey, clientSentAt: revived.dateCreated }) as GenericId<"comma_outbox">;
         retried = true;
         return watchCommandVia(via, commandId, "send");
       }, local ? undefined : () => (retried ? undefined : clientKey));
