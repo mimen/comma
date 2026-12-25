@@ -6,10 +6,15 @@
 import type { ConnectionState } from "convex/browser";
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import { isCaughtUp } from "@/lib/live-socket";
+import { signIn } from "@/lib/sign-in";
 import type { DeviceServer } from "./port";
 
 /** Small breather between fill pages so Hermes UI gestures stay smooth. */
 const DEFAULT_FILL_PAUSE_MS = 16;
+
+/** What the copy is told of a failed read. It erases itself when refused often enough, and a missing sign-in is no refusal. */
+const reasonOf = (error: unknown): Error =>
+  signIn.state() !== "answered" ? new Error("Not signed in yet") : error instanceof Error ? error : new Error(String(error));
 
 export interface ConvexWatchHandle {
   localQueryResult(): unknown;
@@ -94,7 +99,7 @@ export function convexDeviceServer(
               finishResolve(value);
             }
           },
-          (error: unknown) => finishReject(error instanceof Error ? error : new Error(String(error))),
+          (error: unknown) => finishReject(reasonOf(error)),
         );
       });
     },
@@ -114,7 +119,7 @@ export function convexDeviceServer(
           const value: unknown = handle.localQueryResult();
           if (value !== undefined) onValue(value);
         } catch (error) {
-          onError(error instanceof Error ? error : new Error(String(error)));
+          onError(reasonOf(error));
         }
       };
       const stop = handle.onUpdate(tell);

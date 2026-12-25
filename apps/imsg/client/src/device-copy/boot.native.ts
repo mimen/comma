@@ -6,6 +6,7 @@
  * (`expo-file-system` under `Paths.cache/comma-copy/`) and `convexDeviceServer`.
  */
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { signIn } from "@/lib/sign-in";
 import { flushTimings } from "@/lib/timings";
 import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { createDeviceCopy } from "./index";
@@ -82,7 +83,8 @@ export async function startNativeCopy(
     server.dispose();
   };
   const sideBySide = deps.sideBySide !== undefined ? deps.sideBySide : createSideBySide({ store: null });
-  const runtime = createCopyRuntime(copy, sideBySide, () => server.connected(), dispose);
+  // Before the sign-in Convex calls itself connected, but it has no answers that the copy could give way to.
+  const runtime = createCopyRuntime(copy, sideBySide, () => signIn.state() === "answered" && server.connected(), dispose);
   return { copy, runtime, dispose };
 }
 

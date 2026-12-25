@@ -1,12 +1,15 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { FOLLOWED, SHARDS, type FollowedTable } from "../../../../../convex/comma/followed";
+import { resetSignInForTests, signIn } from "@/lib/sign-in";
 import { readTimings, summarizeWaits, TIMINGS_KEY } from "@/lib/timings";
 import { startNativeCopy } from "./boot.native";
 import { convexDeviceServer, type ConvexLikeClient, type ConvexWatchHandle } from "./native-server";
 import type { NativeFs } from "./native-storage";
 import type { Answer } from "./port";
 import { fold } from "./search";
+
+afterEach(resetSignInForTests);
 
 type Row = { _id: string; _creationTime: number } & Record<string, unknown>;
 
@@ -110,7 +113,7 @@ interface ChangeEntry {
 function makeFakeConvexServer(initiallyConnected = true) {
   let connected = initiallyConnected;
   let version = 1;
-  let refusesLog = false;
+  let refusesLog: string | null = null;
   let seq = 0;
   const tables = new Map<FollowedTable, Map<string, Row>>(
     FOLLOWED.map((t) => [t, new Map<string, Row>()]),
@@ -126,7 +129,7 @@ function makeFakeConvexServer(initiallyConnected = true) {
   };
 
   const followResult = (args: Record<string, unknown>) => {
-    if (refusesLog) throw new Error("Server Error");
+    if (refusesLog !== null) throw new Error(refusesLog);
     const after = args.after as number[] | undefined;
     if (!after) {
       return { version, place: placeOf(seq), rows: [], urls: {}, more: false, refill: false };
@@ -222,8 +225,8 @@ function makeFakeConvexServer(initiallyConnected = true) {
       if (connected) notifyWatches();
     },
     /** Connected, but what changed can't be had, as after a push that broke it. */
-    setLogRefused(next: boolean) {
-      refusesLog = next;
+    setLogRefused(next: boolean, words = "Server Error") {
+      refusesLog = next ? words : null;
       notifyWatches();
     },
     raiseVersion() {
@@ -583,6 +586,7 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 test("on the iPhone too, a copy that stays behind gives way wherever the server has answered, and stays for the rest", async () => {
+  signIn.set("answered");
   const srv = makeFakeConvexServer();
   srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
   const fs = makeMemoryFs();
@@ -606,6 +610,27 @@ test("on the iPhone too, a copy that stays behind gives way wherever the server 
   srv.setConnected(false);
   await until(() => !runtime.getStatus().caughtUp);
   expect(runtime.shouldUseCopy(answered), "offline, what the server said last is no newer").toBe(true);
+  dispose();
+});
+
+test("an iPhone that has reached nobody to sign in with keeps its copy, however often its reads are refused", async () => {
+  const srv = makeFakeConvexServer();
+  srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
+  const fs = makeMemoryFs();
+  const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  await until(() => first.runtime.getStatus().caughtUp);
+  first.dispose();
+
+  // Convex says the same to a read without a sign-in as to one by somebody who may not read. `soon` makes each minute 5 ms.
+  srv.setLogRefused(true, "[CONVEX Q(comma/copy:follow)] Server Error Uncaught ConvexError: Unauthorized");
+  signIn.set("unreachable");
+  const { runtime, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(runtime.getStatus().filled).toBe(true);
+  expect(runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["older"] })).toBe(true);
+
+  signIn.set("answered");
+  await until(() => !runtime.getStatus().filled);
   dispose();
 });
 
