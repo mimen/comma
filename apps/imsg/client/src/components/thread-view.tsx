@@ -1,6 +1,6 @@
 import { runCommand } from "@/lib/convex-commands";
 import { messagingCommandError } from "@/lib/messaging-api";
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Reanimated, { FadeInUp } from "react-native-reanimated";
 import {
   type FlatList,
@@ -896,8 +896,14 @@ const ThreadHeader = memo(function ThreadHeader({ chat, conversationId, isGroup,
   );
 });
 
-/** Everything it is given stays the same while pages load, so it is drawn again only when something in it changes. */
-const SteadyComposer = memo(Composer);
+/**
+ * Everything it is given stays the same while pages load, so it is drawn again only when something in it changes. The
+ * composer stays a plain component inside, because React never updates an effect event that `memo` holds directly
+ * (lib/effect-event-memo.test.ts).
+ */
+const SteadyComposer = memo(function SteadyComposer(props: ComponentProps<typeof Composer>) {
+  return <Composer {...props} />;
+});
 
 /** The loaded messages, for the one line in the composer that reads them. Handed down as a prop they drew all of it again. */
 const LoadedMessages = createContext<{ messages: readonly Message[]; complete: boolean }>({ messages: [], complete: false });
