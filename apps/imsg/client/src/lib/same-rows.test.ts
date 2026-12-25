@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatSummary, ConversationId } from "@shared/types";
-import { joining, namingOf, sameList, sameValue, sharedBy } from "./same-rows";
+import { joining, namingOf, sameList, sameValue, sharedBy, withOlder } from "./same-rows";
 
 const chat = (id: string, more: Partial<ChatSummary> = {}): ChatSummary => ({
   conversationId: id as ConversationId, route: { platform: "imessage", accountId: null, imessage: { chatGuid: `iMessage;-;${id}` } }, displayName: id, kind: "dm", isGroup: false, known: true,
@@ -67,4 +67,34 @@ test("joining gives a row back as it was while it and what was added say the sam
   expect(join(row, { count: 1, why: "call back", bots: [] })).toBe(joined);
   expect(join(row, { count: 2, why: "call back", bots: [] }).talk?.count).toBe(2);
   expect(join(chat("a", { unreadCount: 0 }), { count: 1, why: "call back", bots: [] }).unreadCount).toBe(0);
+});
+
+describe("withOlder", () => {
+  /** `at`: how recent the row is, so a list runs from high to low. */
+  const row = (id: string, at: number, more: Partial<ChatSummary> = {}) => chat(id, { lastMessage: { ...chat(id).lastMessage!, dateCreated: at }, ...more });
+  const under = (live: ChatSummary[], held: ChatSummary[]) => withOlder(live, held, (each) => each.conversationId);
+  const ids = (rows: ChatSummary[]) => rows.map((each) => String(each.conversationId));
+  const [a, b, c, d] = [row("a", 9), row("b", 8), row("c", 7), row("d", 6)];
+
+  test("the first live page keeps the older rows held, so counts do not drop", () => {
+    expect(ids(under([a, b], [a, b, c, d]))).toEqual(["a", "b", "c", "d"]);
+  });
+
+  test("the live row wins where both have one", () => {
+    const read = row("a", 9, { unreadCount: 0 });
+    expect(under([read], [a, b])).toEqual([read, b]);
+  });
+
+  test("a held row newer than the oldest live one is stale and dropped", () => {
+    // b moved or left: it would have been in the live page if it were still that recent.
+    expect(ids(under([a, c], [a, b, c, d]))).toEqual(["a", "c", "d"]);
+  });
+
+  test("a held row exactly as old as the oldest live one may be the first of the next page, so it stays", () => {
+    expect(ids(under([a, b], [a, b, row("e", 8), c]))).toEqual(["a", "b", "e", "c"]);
+  });
+
+  test("with no live rows yet, the held list shows as it is", () => {
+    expect(under([], [a, b])).toEqual([a, b]);
+  });
 });
