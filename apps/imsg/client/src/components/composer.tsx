@@ -25,7 +25,6 @@ import { useActionSheet } from "@/lib/action-sheet";
 import { api } from "@/lib/api";
 import { conversationRoute } from "@shared/imessage";
 import { INPUT_BORDER_W, INPUT_PADDING_H, MIRROR_INSET_H } from "@/lib/composer-metrics";
-import { uploadAndSendAttachment } from "@/lib/attachment-upload";
 import { setTyping as sendTyping } from "@/lib/presence-api";
 import { messagingCommandError } from "@/lib/messaging-api";
 import { UnknownCommandError } from "@/lib/command-results";
@@ -66,6 +65,10 @@ import { MorphSendButton, type SendStatus } from "./motion/morph-send-button";
 import { ScheduleEditor } from "./schedule-editor";
 import { loadSharedList, SharedList } from "./shared-list";
 import { scheduleOptions } from "@/lib/schedule-options";
+
+/** Loaded with the first file sent, as the email composer and the agent pane do. */
+const uploadAndSendAttachment: typeof import("@/lib/attachment-upload").uploadAndSendAttachment = async (...args) =>
+  (await import("@/lib/attachment-upload")).uploadAndSendAttachment(...args);
 
 interface ComposerProps {
   chat: Pick<ChatSummary, "conversationId" | "route" | "displayName">;
