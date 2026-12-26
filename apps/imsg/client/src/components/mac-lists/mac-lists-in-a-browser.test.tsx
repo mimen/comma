@@ -3,12 +3,15 @@
  * lists rely on: rows are as tall as their `data-h`, the scroller clamps, a write to `scrollTop` ends a smooth scroll,
  * and each frame runs scroll events, then animation frames, then resize observers, in that order.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { act, createElement, createRef, useState, type ReactElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { MacConversationList } from "./mac-conversation-list";
 import { MacMessageList, type MacMessageListHandle } from "./mac-message-list";
+
+let draws = 0;
+mock.module("./draw-now", () => ({ drawNow: (change: () => void) => { draws++; change(); } }));
 
 interface Item { id: string; h: number }
 
@@ -167,6 +170,36 @@ describe("a row that changes height after the list opened", () => {
       stage.frames(4);
       expect(stage.row("m37")!.top).toBe(stage.row("m36")!.bottom);
       expect(stage.below()).toBe(0);
+    });
+  });
+
+  test("the ones below it move in the frame that shows its new height, not in the one after", () => {
+    const items = messages(40);
+    mount(thread(items), 600, (stage) => {
+      stage.frames(4);
+      for (const h of [200, 30]) {
+        stage.render(thread(grow(items, "m36", h)));
+        stage.frames(1);
+        expect(stage.row("m37")!.top).toBe(stage.row("m36")!.bottom);
+        expect(stage.below()).toBe(0);
+      }
+    });
+  });
+
+  test("opening draws nothing for that, one message draws once, and many that change together also draw once", () => {
+    const items = messages(40, varied);
+    draws = 0;
+    mount(thread(items), 600, (stage) => {
+      stage.frames(6);
+      expect(draws, "while it opens").toBe(0);
+      stage.render(thread(grow(items, "m36", 200)));
+      stage.frames(4);
+      expect(draws, "one message").toBe(1);
+      const drawn = stage.el.querySelectorAll("[data-row]").length;
+      expect(drawn).toBeGreaterThan(10);
+      stage.render(thread(items.map((item) => ({ ...item, h: item.h + 18 }))));
+      stage.frames(4);
+      expect(draws, `${drawn} messages at once`).toBe(2);
     });
   });
 
