@@ -75,6 +75,7 @@ export function ScheduleEditor({
 
   return (
     <OverlayShell
+      still
       visible={visible}
       onClose={onClose}
       accessibilityLabel={title}

@@ -13,6 +13,8 @@ export interface OverlayShellProps {
   children: ReactNode;
   /** "fade" (default) springs the panel open from 0.98 on snappy; "slide" is the native bottom sheet. */
   animationType?: "fade" | "slide" | "none";
+  /** The panel stands at its final size from the first frame and only fades, so a press on its button never lands on a moving one. */
+  still?: boolean;
   /** Backdrop scrim color. Defaults to the shared `backdrop` token; pass a
    * literal rgba for a site with a documented lighter or heavier scrim. */
   backdropColor?: string;
@@ -61,6 +63,7 @@ export function OverlayShell({
   onClose,
   children,
   animationType = "fade",
+  still = false,
   backdropColor,
   backdropStyle,
   backdropAccessibilityLabel,
@@ -113,7 +116,7 @@ export function OverlayShell({
         />
         <Animated.View
           {...(accessibilityLabel ? { role: "dialog", "aria-modal": true, "aria-label": accessibilityLabel } as object : null)}
-          style={[card && [styles.card, { backgroundColor: theme.background }], cardStyle, animated && panel]}
+          style={[card && [styles.card, { backgroundColor: theme.background }], cardStyle, animated && !still && panel]}
         >
           {children}
         </Animated.View>
