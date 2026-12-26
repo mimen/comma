@@ -10,6 +10,7 @@ import {
   type Ref,
 } from "react";
 
+import { drawNow } from "./draw-now";
 import {
   anchoredScrollTop,
   computeOffsets,
@@ -97,7 +98,6 @@ function MacMessageListInner<T>(
     // The heights stay: a row that is on both pages is not drawn anew, so nothing would measure it again.
   }
 
-  const [measureFrame] = useState(() => createFrameScheduler(() => bumpMeasure((v) => v + 1)));
   const [scrollFrame] = useState(() =>
     createFrameScheduler(() => {
       if (scrollElRef.current) setScrollTop(scrollElRef.current.scrollTop);
@@ -249,12 +249,13 @@ function MacMessageListInner<T>(
             if (!key || nextH <= 0) continue;
             const prevH = heightsRef.current.get(key);
             if (prevH !== undefined && Math.abs(prevH - nextH) < 0.5) continue;
-            // The rows move on the next draw, and `syncAnchorRef` moves the scroll with them. Moving it here as well
+            // The rows move in the draw below, and `syncAnchorRef` moves the scroll with them. Moving it here as well
             // counted a row above the screen twice, and what was being read jumped by its height.
             heightsRef.current.set(key, nextH);
             changed = true;
           }
-          if (changed) measureFrame.schedule();
+          // A frame later, the rows below would first be seen at a distance from this one, or on top of it.
+          if (changed) drawNow(() => bumpMeasure((v) => v + 1));
         })
       : null;
     itemObsRef.current = itemObs;
@@ -265,11 +266,10 @@ function MacMessageListInner<T>(
       itemObs?.disconnect();
       if (itemObsRef.current === itemObs) itemObsRef.current = null;
       scrollFrame.cancel();
-      measureFrame.cancel();
       endFrame.cancel();
       if (scrollElRef.current === el) scrollElRef.current = null;
     };
-  }, [endFrame, measureFrame, scrollFrame]);
+  }, [endFrame, scrollFrame]);
 
   const measureNodeRef = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
