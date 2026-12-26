@@ -431,6 +431,11 @@ const start = async (w: World, storage: DeviceStorage, server: DeviceServer) => 
 const HISTORIES = Number(process.env.COPY_HISTORIES ?? 25);
 const FIRST_SEED = Number(process.env.COPY_SEED ?? 1);
 
+const until = async (done: () => boolean | Promise<boolean>) => {
+  for (let i = 0; i < 2_000; i++) { if (await done()) return; await tick(1); }
+  throw new Error("It never happened");
+};
+
 describe("the device copy ends where the server is", () => {
   test(`${HISTORIES} random histories, with the connection, the disk and the app failing`, async () => {
     const done: Record<string, number> = {};
@@ -1125,6 +1130,65 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
+  for (const raised of [false, true]) test(`a conversation the disk can't read holds back later changes, and every answer says so until it can${raised ? ", also in a copy made anew over a log with another number of shards" : ""}`, async () => {
+    const w = world(rng(42));
+    const { does, chats, sent } = life(w, rng(42));
+    for (let i = 0; i < 3; i++) await does.chat();
+    const [open, broken] = chats as [(typeof chats)[number], (typeof chats)[number]];
+    const question: Question = { ask: "messages", conversationId: open.id, count: 50 };
+    w.tracked.push(question);
+    const { storage } = disk().open();
+    const net = w.connect();
+    let readable = true;
+    const { length: shards } = (await w.me.query(api.comma.copy.follow, {})).place;
+    let more: number[] = [];
+    const ask = (args: Record<string, unknown>) => Array.isArray(args.after) ? { ...args, after: args.after.slice(0, shards) } : args;
+    const said = (value: unknown) => value && typeof value === "object" && "place" in value ? { ...value, place: [...value.place as number[], ...more] } : value;
+    const server: DeviceServer = { ...net.server, query: async (name, args) => said(await net.server.query(name, ask(args))),
+      watch: (name, args, onValue, onError) => net.server.watch(name, ask(args), (value) => { onValue(said(value)); }, onError) };
+    const copy = await start(w, { ...storage, get: async (store, key) => {
+      if (!readable && store === "messages" && key === broken.id) throw new Error("The record could not be read");
+      return await storage.get(store, key);
+    } }, server);
+    await net.push();
+    await quiet(copy);
+    if (raised) {
+      more = [0];
+      await w.t.mutation(internal.comma.copy.raiseVersion, {});
+      await net.push();
+      await until(() => !copy.status().filled);
+      await quiet(copy);
+    }
+    await copy.ask(question);
+    const screen = watchScreen(w, copy);
+    const last: Record<string, boolean> = {};
+    for (const ask of w.tracked) copy.follow(ask, ({ complete }) => { last[ask.ask] = complete; });
+    await until(() => last.messages === true && last.conversations === true);
+
+    readable = false;
+    const first = (chat: (typeof chats)[number]) => sent.find((message) => message.chat === chat)!;
+    const change = async (chat: (typeof chats)[number], patch: Record<string, unknown>) => {
+      const message = first(chat);
+      await w.t.mutation(internal.comma.internal.upsertMessages, { messages: [{ guid: message.guid, conversationId: chat.id, dateCreated: message.at, isFromMe: true, text: "", edited: false, retracted: false,
+        isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 1_000_000, ...patch, imessage: { chatGuid: chat.guids[0]!, service: "iMessage" as const, error: 0, isAssociatedMessage: false } } as never] });
+      await net.push();
+    };
+    await change(broken, { text: "changed", edited: true });
+    await until(() => last.messages === false && last.conversations === false);
+    await change(open, { retracted: true });
+    await tick(50);
+    expect({ last, status: copy.status() }).toEqual({ last: { messages: false, conversations: false }, status: { loaded: true, filled: false, caughtUp: false } });
+    // One it has no answer for says so too, or the screen would keep what it was told before.
+    expect((await copy.ask({ ask: "messages", conversationId: broken.id, count: 50 })).complete).toBe(false);
+
+    readable = true;
+    await quiet(copy);
+    await until(() => last.messages === true && last.conversations === true);
+    await expectSame(w, copy);
+    expect(screen.wrong).toEqual([]);
+    copy.stop();
+  }, 30_000);
+
   test("something done while Comma starts changes nothing before the disk has been read", async () => {
     const w = world(rng(42));
     const { does, chats, step } = life(w, rng(42));
@@ -1249,10 +1313,6 @@ describe("the device copy ends where the server is", () => {
   const placeOnDisk = (stored: ReturnType<typeof disk>, record = "meta") => {
     const bytes = stored.data.get(`meta\n${record}`);
     return bytes ? (JSON.parse(new TextDecoder().decode(bytes)) as { place: number[] }).place : null;
-  };
-  const until = async (done: () => boolean | Promise<boolean>) => {
-    for (let i = 0; i < 2_000; i++) { if (await done()) return; await tick(1); }
-    throw new Error("It never happened");
   };
   /** A few conversations on the server, and how to unsend the last message of the first one. */
   const unsendable = async (seed: number) => {

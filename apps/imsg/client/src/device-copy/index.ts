@@ -108,6 +108,10 @@ function bucketOf(id: string): number {
   return (hash >>> 0) % BUCKETS;
 }
 
+/** What an answer holds when it can't hold anything. */
+const nothingFor = ({ ask }: Question) => ask === "messages" ? { rows: [], done: false }
+  : ask === "search" ? { rows: [], total: 0, conversationIds: [] } : ask === "conversation" ? null : [];
+
 /** Whether `a` has seen everything `b` has. Places come from one log, so of two, one always has. */
 const reaches = (a: Place, b: Place) => a.length === b.length && a.every((seq, shard) => seq >= b[shard]!);
 
@@ -159,8 +163,8 @@ class Copy implements DeviceCopy {
   private needs = NOTHING;
   /** A step that fills or follows is in the queue, or waiting to try again. */
   private fillWaits = false;
-  /** The newest copy already shown, if it has been read again since. */
-  private shown: Meta | null = null;
+  /** The newest place already shown, if the disk has been read again since, or told of by the server and not taken in. */
+  private known: Pick<Meta, "version" | "place"> | null = null;
   private caughtUp = false;
   /** How many times in a row the server said this device may not read. */
   private refusals = 0;
@@ -458,9 +462,27 @@ class Copy implements DeviceCopy {
       return await this.fillAndWatch();
     }
     const moved = !reaches(meta.place, all.place);
-    if (all.changes.length > 0 || moved) await this.apply(all.changes, all.urls, { ...meta, place: all.place });
+    if (all.changes.length > 0 || moved) {
+      try {
+        await this.apply(all.changes, all.urls, { ...meta, place: all.place });
+      } catch (error) {
+        if (!(error instanceof Replaced) && !(error instanceof Damaged)) this.lack({ version: meta.version, place: all.place });
+        throw error;
+      }
+    }
     if (moved) this.watch();
     this.setCaughtUp(this.deps.server.connected());
+  }
+
+  /**
+   * The disk failed while a change was being taken in, for example because one conversation in it can't be read. No later
+   * change gets past it, so until it is in, every answer says that it lacks something and the screens show the server's.
+   */
+  private lack(told: Pick<Meta, "version" | "place">): void {
+    const wasCurrent = this.isCurrent();
+    this.know(told);
+    this.setCaughtUp(false);
+    if (wasCurrent) this.changed();
   }
 
   /** All of an answer that came in parts. Applying one part would show a moment the server was never in. Null: fill again. */
@@ -562,7 +584,7 @@ class Copy implements DeviceCopy {
 
   private forget(): void {
     // Re-reading can land on an older place than was already shown, for example when this window couldn't write.
-    if (this.meta?.filled && (!this.shown || reaches(this.meta.place, this.shown.place))) this.shown = this.meta;
+    if (this.meta?.filled) this.know(this.meta);
     for (const table of this.tables.keys()) this.tables.set(table, new Table());
     for (const map of [this.buckets, this.open, this.counts, this.facts, this.byGuid, this.unsaved]) map.clear();
     this.index.clear();
@@ -575,10 +597,20 @@ class Copy implements DeviceCopy {
     this.generation++;
   }
 
-  /** False while the copy is behind something it has already shown. */
+  private know({ version, place }: Pick<Meta, "version" | "place">): void {
+    if (!this.isBehind({ version, place })) this.known = { version, place };
+  }
+
+  /** Places compare only within one version, and a version is only ever raised. */
+  private isBehind({ version, place }: Pick<Meta, "version" | "place">): boolean {
+    if (!this.known) return false;
+    return version < this.known.version || (version === this.known.version && !reaches(place, this.known.place));
+  }
+
+  /** False while the copy is behind something it has already shown, or knows that it lacks. */
   private isCurrent(): boolean {
     if (!this.meta?.filled || this.damaged || this.needs !== NOTHING) return false;
-    return !this.shown || this.shown.version !== this.meta.version || reaches(this.meta.place, this.shown.place);
+    return !this.isBehind(this.meta);
   }
 
   /* ---------------------------------------------------------------- applying a change */
@@ -912,14 +944,16 @@ class Copy implements DeviceCopy {
         const value = await this.answer(question, generation);
         if (generation === this.generation) return { value, complete: this.isCurrent() };
       } catch (error) {
-        if (!(error instanceof Replaced) && !(error instanceof Damaged)) throw error;
+        if (!(error instanceof Replaced) && !(error instanceof Damaged)) {
+          if (this.isCurrent()) throw error;
+          // Whoever asked may still show what it was told before. It hears again once the copy is whole.
+          return { value: nothingFor(question), complete: false };
+        }
         // While this window stores a change, the disk is a step ahead of memory. In the queue nothing is being stored, so
         // if it fails there too, the copy is put right first.
         await this.enqueue(async () => { await this.answer(question, this.generation); });
         if (!this.stopped) continue;
-        const nothing = question.ask === "messages" ? { rows: [], done: false }
-          : question.ask === "search" ? { rows: [], total: 0, conversationIds: [] } : question.ask === "conversation" ? null : [];
-        return { value: nothing, complete: false };
+        return { value: nothingFor(question), complete: false };
       }
     }
   }

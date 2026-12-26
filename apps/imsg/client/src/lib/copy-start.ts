@@ -56,6 +56,9 @@ export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeSta
 export const useSideBySideFallenBack = (): boolean =>
   useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
+/** Whether the server's answer should be waited for instead of asking a copy that has stayed behind it. */
+export const copyIsLeftBehind = (): boolean => runtime?.isLeftBehind() ?? false;
+
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;
 

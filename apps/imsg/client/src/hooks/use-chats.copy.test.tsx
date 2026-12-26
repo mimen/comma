@@ -31,7 +31,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   const { ConvexProvider } = await import("convex/react");
   const { createCopyRuntime } = await import("@/device-copy/boot");
   const { createSideBySide } = await import("@/device-copy/side-by-side");
-  const { resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
+  const { copyIsLeftBehind, resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
   // The bar gives a start three seconds. Here a second passes in ten milliseconds.
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => realTimeout(run, ms >= 1_000 ? ms / 100 : ms, ...args)) as typeof setTimeout;
@@ -223,7 +223,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
       () => answered ? { page: [message("from today")], isDone: true, continueCursor: "" } : undefined);
     await open(convex.client, true);
     await seconds(30);
-    expect({ shown, thread, error }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind" });
+    expect({ shown, thread, error, leftBehind: copyIsLeftBehind() }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind", leftBehind: true });
     answered = true;
     await convex.answers();
     expect({ shown, thread, error }).toEqual({ shown: ["from today"], thread: ["from today"], error: null });

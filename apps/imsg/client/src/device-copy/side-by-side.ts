@@ -23,6 +23,8 @@ export interface SideBySideDay {
   shortDiffs: number;
   longDiffs: number;
   fallenBackAt?: number;
+  /** How often the copy gave way without a difference: it was left behind, or said itself that it lacks something. */
+  gaveWay?: number;
 }
 
 /** What the server says about itself in `comma/copy:terms`. */
@@ -67,6 +69,16 @@ export interface SideBySide {
   compare(input: CompareInput): CompareResult;
   clearKey(key: string): void;
   setReady(ready: boolean): void;
+  /**
+   * The server has answered and the copy is behind it. If `still` holds ten seconds later, whatever the reason, the copy is
+   * left behind until `caughtUp`. That is no difference and ends nothing for good: after a week asleep a copy can need
+   * longer than that.
+   */
+  behind(still: () => boolean): void;
+  caughtUp(): void;
+  isLeftBehind(): boolean;
+  /** Counts that the copy said itself that it can't answer. */
+  gaveWay(): void;
   isFallenBack(): boolean;
   subscribe(listener: () => void): () => void;
   plantDifference(key: string | null): void;
@@ -234,6 +246,8 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
   let sameViews = true;
   let dirty = false;
   let cancelFlush: (() => void) | null = null;
+  let leftBehind = false;
+  let cancelBehind: (() => void) | null = null;
 
   const listeners = new Set<() => void>();
   const activeDiffs = new Map<string, { startedAt: number; cancel: () => void }>();
@@ -341,6 +355,26 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     return deps.plantedDiff?.(key) ?? false;
   };
 
+  const gaveWay = () => {
+    const day = todayBucket();
+    day.gaveWay = (day.gaveWay ?? 0) + 1;
+    schedulePersist();
+  };
+
+  const behind = (still: () => boolean) => {
+    if (leftBehind || cancelBehind) return;
+    const since = now();
+    cancelBehind = after(LONG_DIFF_MS, () => {
+      cancelBehind = null;
+      if (!still()) return;
+      // Timers stand still while the machine sleeps, and the copy with them.
+      if (now() - since > 2 * LONG_DIFF_MS) return behind(still);
+      leftBehind = true;
+      gaveWay();
+      notify();
+    });
+  };
+
   const cancelAllActive = () => {
     for (const entry of activeDiffs.values()) entry.cancel();
     activeDiffs.clear();
@@ -424,6 +458,20 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     setReady(ready: boolean): void {
       if (!ready) cancelAllActive();
     },
+
+    behind,
+
+    caughtUp(): void {
+      cancelBehind?.();
+      cancelBehind = null;
+      if (!leftBehind) return;
+      leftBehind = false;
+      notify();
+    },
+
+    isLeftBehind: () => leftBehind,
+
+    gaveWay,
 
     isFallenBack(): boolean {
       return fallenBack;

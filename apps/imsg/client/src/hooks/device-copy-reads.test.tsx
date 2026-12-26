@@ -320,6 +320,41 @@ describe("hooks reading from device copy", () => {
     });
   });
 
+  for (const leftBehind of [false, true]) test(`older messages around a found one come from ${leftBehind ? "the server once the copy has stayed behind it" : "the copy while it has only just fallen behind"}`, async () => {
+    await withDom(async (rootEl) => {
+      const clock = fakeClock();
+      const copy = makeFakeCopy({ loaded: true, filled: true, caughtUp: false });
+      const convId = "conv-1" as ConversationId;
+      copy.setAnswer({ ask: "window", conversationId: convId, around: 50 }, { value: Array.from({ length: 80 }, (_, i) => makeRow(i + 11)), complete: true });
+      copy.setAnswer({ ask: "window", conversationId: convId, before: 11 }, { value: [makeRow(1, "m-1", "as it was")], complete: true });
+      const runtime = createCopyRuntime(copy.link, createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 }), () => true);
+      setCopyRuntimeForTests(runtime);
+      const queried: MessageWindowArgs[] = [];
+      const client = {
+        watchQuery: () => ({ onUpdate: () => () => undefined, localQueryResult: () => undefined, journal: () => undefined }),
+        query: async (_ref: FunctionReference<"query">, args: MessageWindowArgs) => { queried.push(args); return [makeRow(1, "m-1", "as it is")]; },
+      } as unknown as ConvexReactClient;
+      let result: ReturnType<typeof useMessageWindow> | undefined;
+      function Probe() {
+        result = useMessageWindow(convId, { guid: "m-50", dateCreated: 50 });
+        return null;
+      }
+      const root = createRoot(rootEl);
+      try {
+        await act(async () => { root.render(createElement(ConvexProvider, { client }, createElement(Probe))); });
+        // The server has answered something else, the list for example.
+        expect(runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] })).toBe(false);
+        await act(async () => { clock.advance(leftBehind ? LONG_DIFF_MS : LONG_DIFF_MS - 1); });
+        expect(result?.messages, "what is on screen stays").toHaveLength(80);
+        await act(async () => { result?.loadOlder(); });
+        expect({ first: result?.messages[0]?.text, queried }).toEqual(leftBehind
+          ? { first: "as it is", queried: [{ conversationId: convId as MessageWindowArgs["conversationId"], before: 11 }] } : { first: "as it was", queried: [] });
+      } finally {
+        await act(async () => { root.unmount(); });
+      }
+    });
+  });
+
   test("back online, a thread shows the server's answer as soon as it is there, not once the copy has caught up", async () => {
     await withDom(async (rootEl) => {
       const copy = makeFakeCopy({ loaded: true, filled: true, caughtUp: false });

@@ -172,4 +172,107 @@ describe("copy-start reactive singleton", () => {
     expect(runtime.isFallenBack()).toBe(false);
     runtime.dispose();
   });
+
+  /** A copy that is behind a server which has answered, with a clock and a connection the test moves. */
+  function behindTheServer() {
+    let time = 0;
+    let online = true;
+    const timers = new Map<() => void, number>();
+    const sbs = createSideBySide({ store: null, now: () => time, after: (ms, run) => { timers.set(run, time + ms); return () => { timers.delete(run); }; }, flushAfterMs: 0, views: "page" });
+    sbs.setServer({ views: "page", version: 1 });
+    const fake = makeFakeLink();
+    const level = { loaded: true, filled: true, caughtUp: true };
+    fake.emitStatus({ ...level, caughtUp: false });
+    const runtime = createCopyRuntime(fake.link, sbs, () => online);
+    /** A conversation the server hasn't answered yet, opened now. */
+    const open = (conversationId: string) => {
+      const question: Question = { ask: "messages", conversationId, count: 50 };
+      const key = JSON.stringify(question);
+      runtime.subscribeFollow(key, () => undefined);
+      const says = (text: string) => fake.emitAnswer(question, { value: [text], complete: true });
+      says("old");
+      return { says, shown: () => (runtime.getFollow(key)?.value as string[] | undefined)?.[0] ?? null };
+    };
+    return {
+      runtime, fake, level, open,
+      serverAnswers: () => runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] }),
+      connect: (next: boolean) => { online = next; },
+      /** `asleep`: the timers stand still, and all that are due go off at the end. */
+      pass: (seconds: number, asleep = false) => {
+        for (let i = 0; i < (asleep ? 1 : seconds); i++) {
+          time += asleep ? seconds * 1_000 : 1_000;
+          for (const [run, at] of [...timers]) if (at <= time && timers.delete(run)) run();
+        }
+      },
+      record: () => Object.values(sbs.readRecord().days).reduce((sum, day) => ({ longDiffs: sum.longDiffs + day.longDiffs, gaveWay: sum.gaveWay + (day.gaveWay ?? 0) }), { longDiffs: 0, gaveWay: 0 }),
+      forGood: () => sbs.readRecord().fallenBackAt !== undefined,
+    };
+  }
+
+  test("a copy still behind ten seconds after the server answered shows nothing more, until it has caught up", () => {
+    const { runtime, fake, level, open, serverAnswers, connect, pass, record, forGood } = behindTheServer();
+    const before = open("before the server answered");
+    expect(serverAnswers()).toBe(false);
+    pass(9);
+    expect(open("after nine seconds").shown()).toBe("old");
+    pass(1);
+    const late = open("after ten seconds");
+    expect({ late: late.shown(), before: before.shown() }, "what is on screen stays until the server has answered it").toEqual({ late: null, before: "old" });
+    // Nor is it asked again when the connection goes: the screens have shown newer since.
+    connect(false);
+    fake.emitStatus({ ...level, caughtUp: false });
+    expect(open("without a connection").shown()).toBeNull();
+    connect(true);
+    pass(60);
+    fake.emitStatus(level);
+    late.says("new");
+    expect(late.shown()).toBe("new");
+    expect(open("after it caught up").shown()).toBe("old");
+    // A copy that needs long after a week asleep has done nothing wrong.
+    expect({ ...record(), forGood: forGood(), fallenBack: runtime.isFallenBack() }).toEqual({ longDiffs: 0, gaveWay: 1, forGood: false, fallenBack: false });
+    runtime.dispose();
+  });
+
+  test("a copy that is behind is still asked while the server hasn't answered, without a connection, and after sleep", () => {
+    const { runtime, open, serverAnswers, connect, pass, record } = behindTheServer();
+    pass(60);
+    expect(open("a").shown(), "the server hasn't answered").toBe("old");
+    serverAnswers();
+    pass(5);
+    connect(false);
+    pass(60);
+    expect(open("b").shown(), "the connection was lost before the ten seconds were over").toBe("old");
+    connect(true);
+    serverAnswers();
+    pass(3_600, true);
+    expect(open("c").shown(), "asleep, the copy couldn't catch up either").toBe("old");
+    pass(10);
+    expect(open("d").shown()).toBeNull();
+    expect(record().gaveWay).toBe(1);
+    runtime.dispose();
+  });
+
+  test("a connection that is lost again doesn't bring back the copy's older rows where the server has answered", () => {
+    const { runtime, fake, level, serverAnswers, connect } = behindTheServer();
+    connect(false);
+    expect(serverAnswers(), "nothing has come from the server since the copy was level with it").toBe(true);
+    connect(true);
+    expect(serverAnswers()).toBe(false);
+    connect(false);
+    expect(serverAnswers()).toBe(false);
+    connect(true);
+    fake.emitStatus(level);
+    connect(false);
+    fake.emitStatus({ ...level, caughtUp: false });
+    expect(serverAnswers()).toBe(true);
+    runtime.dispose();
+  });
+
+  test("a copy that says it lacks something is counted, so that it doesn't go unnoticed", () => {
+    const { runtime, fake, level, record } = behindTheServer();
+    fake.emitStatus({ loaded: true, filled: false, caughtUp: false });
+    fake.emitStatus(level);
+    expect(record()).toEqual({ longDiffs: 0, gaveWay: 1 });
+    runtime.dispose();
+  });
 });
