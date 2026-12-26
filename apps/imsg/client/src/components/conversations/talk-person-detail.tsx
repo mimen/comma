@@ -7,7 +7,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { PersonAvatar } from "@/components/avatar";
 import { ContactsButton } from "@/components/contacts-ui";
-import { deferred } from "@/components/lazy-surfaces";
+import { deferred } from "@/components/deferred";
 import { Radius, Space } from "@/constants/tokens";
 import { TriageGeometry } from "@/constants/triage-theme";
 import { useLayoutMode } from "@/hooks/use-layout-mode";

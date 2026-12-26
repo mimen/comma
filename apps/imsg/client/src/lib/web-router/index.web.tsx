@@ -18,7 +18,19 @@ import TabsLayout from "../../app/(tabs)/_layout";
 import ContactsTabScreen from "../../app/(tabs)/contacts";
 import IndexTabScreen from "../../app/(tabs)/index";
 import MailTabScreen from "../../app/(tabs)/mail";
-import { deferred } from "../../components/lazy-surfaces";
+import { COMING, page } from "../../components/deferred";
+import {
+  AgentPane,
+  ChatInfoContent,
+  ForwardContent,
+  NewChatContent,
+  PersonContent,
+  ScheduledContent,
+  SearchContent,
+  SettingsContent,
+  ThreadView,
+  UiGallery,
+} from "../../components/lazy-surfaces";
 import { FocusContext, HeaderHeightContext, useNavTheme } from "./react-navigation.web";
 import {
   LocalParamsContext,
@@ -31,8 +43,9 @@ import {
   type StackEntry,
 } from "./store.web";
 
-const lazyScreen = (load: () => Promise<{ default: ComponentType }>): ComponentType =>
-  deferred(() => load().then((mod) => mod.default));
+/** A pushed page: its file and the surface it shows are asked for together, so it opens once and whole. */
+const lazyScreen = (load: () => Promise<{ default: ComponentType }>, surface?: () => Promise<unknown>) =>
+  page(() => Promise.all([load(), surface?.()]).then(([mod]) => mod.default));
 
 export { router, useGlobalSearchParams, useLocalSearchParams, usePathname };
 export type { Href };
@@ -92,19 +105,22 @@ function createHeaderStore(): HeaderStore {
 
 const ScreenHeaderContext = createContext<HeaderStore | null>(null);
 
-const STACK_ROUTES: Record<string, ComponentType> = {
-  "(tabs)": TabsLayout,
-  "c/[conversationId]": lazyScreen(() => import("../../app/c/[conversationId]")),
+/** The tabs come with the start page. */
+const TABS = { Component: TabsLayout };
+
+const STACK_ROUTES: Record<string, ComponentType & Pick<ReturnType<typeof lazyScreen>, "get" | "listen">> = {
+  "(tabs)": Object.assign(TabsLayout, { get: () => TABS, listen: () => () => undefined }),
+  "c/[conversationId]": lazyScreen(() => import("../../app/c/[conversationId]"), () => ThreadView.preload()),
   "chat/[guid]": lazyScreen(() => import("../../app/chat/[guid]")),
-  search: lazyScreen(() => import("../../app/search")),
-  "new-chat": lazyScreen(() => import("../../app/new-chat")),
-  "chat-info": lazyScreen(() => import("../../app/chat-info")),
-  scheduled: lazyScreen(() => import("../../app/scheduled")),
-  agent: lazyScreen(() => import("../../app/agent")),
-  forward: lazyScreen(() => import("../../app/forward")),
-  person: lazyScreen(() => import("../../app/person")),
-  settings: lazyScreen(() => import("../../app/settings")),
-  "ui-gallery": lazyScreen(() => import("../../app/ui-gallery")),
+  search: lazyScreen(() => import("../../app/search"), () => SearchContent.preload()),
+  "new-chat": lazyScreen(() => import("../../app/new-chat"), () => NewChatContent.preload()),
+  "chat-info": lazyScreen(() => import("../../app/chat-info"), () => ChatInfoContent.preload()),
+  scheduled: lazyScreen(() => import("../../app/scheduled"), () => ScheduledContent.preload()),
+  agent: lazyScreen(() => import("../../app/agent"), () => AgentPane.preload()),
+  forward: lazyScreen(() => import("../../app/forward"), () => ForwardContent.preload()),
+  person: lazyScreen(() => import("../../app/person"), () => PersonContent.preload()),
+  settings: lazyScreen(() => import("../../app/settings"), () => SettingsContent.preload()),
+  "ui-gallery": lazyScreen(() => import("../../app/ui-gallery"), () => UiGallery.preload()),
 };
 
 function matchStackRoute(pathname: string): string {
@@ -187,12 +203,14 @@ function StackEntryScene({
   routeName,
   baseOptions,
   isTop,
+  shown,
   canGoBack,
 }: {
   readonly entry: StackEntry;
   readonly routeName: string;
   readonly baseOptions: StackScreenOptions;
   readonly isTop: boolean;
+  readonly shown: boolean;
   readonly canGoBack: boolean;
 }): JSX.Element | null {
   const Screen = STACK_ROUTES[routeName];
@@ -205,7 +223,7 @@ function StackEntryScene({
       <ScreenHeaderContext.Provider value={store}>
         <FocusContext.Provider value={isTop}>
           <HeaderHeightContext.Provider value={merged.headerShown === false ? 0 : HEADER_HEIGHT}>
-            <View style={[styles.fill, !isTop && styles.hidden]}>
+            <View style={[styles.fill, !shown && styles.hidden, shown && !isTop && styles.held]}>
               <StackHeader merged={merged} canGoBack={canGoBack} />
               <View style={styles.fill}>
                 <Screen />
@@ -238,6 +256,15 @@ function StackRoot({
   // so phone list scroll offsets, thread history, and Convex subscriptions survive back navigation.
   const isTabs = activeRoute === "(tabs)";
   const topIndex = stack.length - 1;
+  const top = isTabs ? "(tabs)" : stack[topIndex]?.key ?? "(tabs)";
+  // For the moment its code is on its way the page it was opened from stays: an empty page in its place would leave a
+  // phone's whole window white. That page may be gone, though, when this one replaced it.
+  const [last, setLast] = useState(top);
+  const { get, listen } = STACK_ROUTES[activeRoute]!;
+  const coming = useSyncExternalStore(listen, get, get) === COMING;
+  const holds = coming && (last === "(tabs)" || stack.some((entry) => entry.key === last));
+  const shown = holds ? last : top;
+  if (last !== shown) setLast(shown);
   // matchStackRoute sends an unknown path to the tabs, but the wide shell cannot project it
   // and draws nothing, so give it the URL of the screen it falls back to.
   const unknownPath = isTabs && !Object.values(TAB_ROUTES).some((tab) => tab.path === current.pathname);
@@ -246,7 +273,7 @@ function StackRoot({
     <View style={styles.fill}>
       {unknownPath ? <Redirect href="/" /> : null}
       <FocusContext.Provider value={isTabs}>
-        <View style={[styles.fill, !isTabs && styles.hidden]}>
+        <View style={[styles.fill, shown !== "(tabs)" && styles.hidden, shown !== top && styles.held]}>
           <TabsLayout />
         </View>
       </FocusContext.Provider>
@@ -265,6 +292,7 @@ function StackRoot({
             routeName={routeName}
             baseOptions={baseOptions}
             isTop={idx === topIndex}
+            shown={entry.key === shown}
             canGoBack={entry.index > 0}
           />
         );
@@ -390,6 +418,7 @@ export const Tabs = Object.assign(TabsRoot, { Screen: TabsScreen });
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   hidden: { display: "none" },
+  held: { pointerEvents: "none" },
   inactiveTab: { visibility: "hidden", pointerEvents: "none" } as unknown as ViewStyle,
   header: {
     height: HEADER_HEIGHT,
