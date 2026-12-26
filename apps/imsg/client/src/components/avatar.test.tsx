@@ -47,7 +47,8 @@ if (process.env.COMMA_AVATAR_TEST_CHILD !== "1") {
   mock.module("@/hooks/use-chat-directory", () => ({
     useConversation: (conversationId: string) => { conversations.push(conversationId); return { groupPhotoUrl }; },
   }));
-  const { ChatAvatar, PersonAvatar, GroupPhotoAvatar, avatarSlot } = await import("./avatar");
+  const { ChatAvatar, PersonAvatar, avatarSlot } = await import("./avatar");
+  const { GroupPhotoAvatar } = await import("./group-photo-avatar");
 
   test("a contact keeps one ramp slot, and the slot stays inside the ramp", () => {
     expect(avatarSlot("+16195550101", 6)).toBe(avatarSlot("+16195550101", 6));

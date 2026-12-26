@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { fromBridgeMessage } from "@shared/imessage";
 import type { BridgeMessage, Message } from "@shared/types";
-import { hideSelfEchoes, mergeWindow, reconcileWindow, settleTemp, upsertMessage } from "./message-window";
+import { hideSelfEchoes, mergeWindow, reconcileWindow } from "./message-window";
+import { settleTemp, upsertMessage } from "./thread-order";
 
 const CHAT = "iMessage;-;+16195550101";
 

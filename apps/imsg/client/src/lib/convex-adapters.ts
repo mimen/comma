@@ -5,7 +5,7 @@ import { isPendingGuid } from "@shared/pending-send";
 import type { AttachmentSummary, ChatSummary, Message } from "@shared/types";
 import type { AgentChatSummary } from "./agent-api";
 import type { commaApi, talkItemsApi } from "./convex-api";
-import { sortThread } from "./message-window";
+import { sortThread } from "./thread-order";
 
 export type ConvexConversation = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
 export type ConvexMessage = FunctionReturnType<typeof commaApi.listMessages>["page"][number];
