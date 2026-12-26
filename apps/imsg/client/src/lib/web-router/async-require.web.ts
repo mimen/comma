@@ -2,45 +2,72 @@
  * Installs Metro's web async chunk loader before any lazy surface evaluates `.preload()`.
  * `post-export.ts` names the `__common` chunk, which only async chunks need, in `<meta name="comma-common-chunk">`.
  */
-const cache = new Map<string, Request>();
+const chunks = new Map<string, Chunk>();
 
-/** The last request for a file. Whoever asks before `until` shares its answer, whoever asks later makes another. */
-interface Request {
-  readonly answer: Promise<void>;
-  readonly nth: number;
+/** A file that was asked for. Whoever asks before `until` shares the last request, whoever asks later makes another. */
+interface Chunk {
+  /** Settles once the file has run, whichever request brought it. */
+  readonly hasRun: Promise<void>;
+  readonly ran: () => void;
+  /** The requests that may still answer. */
+  readonly scripts: Set<HTMLScriptElement>;
+  /** What comes of the last request: the file has run, or that request failed. */
+  answer: Promise<void>;
+  nth: number;
   until: number;
 }
 
 /** A request without an answer for this long may never get one. */
 const SILENT_MS = 10_000;
 
-const urlOf = (bundlePath: string): string => /^https?:\/\//.test(bundlePath)
-  ? bundlePath
-  : new URL(bundlePath.startsWith("/") ? bundlePath : `/${bundlePath}`, window.location.origin).toString();
+function chunkAt(url: string): Chunk {
+  const known = chunks.get(url);
+  if (known) return known;
+  let ran = (): void => undefined;
+  const hasRun = new Promise<void>((resolve) => { ran = resolve; });
+  const chunk: Chunk = { hasRun, ran, scripts: new Set(), answer: hasRun, nth: 0, until: 0 };
+  chunks.set(url, chunk);
+  return chunk;
+}
 
-function loadScript(url: string): Promise<void> {
-  const last = cache.get(url);
-  if (last && Date.now() < last.until) return last.answer;
-  const nth = (last?.nth ?? 0) + 1;
-  const answer = new Promise<void>((resolve, reject) => {
-    const script = document.createElement("script");
-    // A browser joins a second request for the same address to the one still out, so another one gets its own.
-    script.src = last ? `${url}?again=${nth}` : url;
-    script.onload = () => {
-      script.remove();
-      request.until = Infinity;
-      resolve();
-    };
+function loadScript(bundlePath: string): Promise<void> {
+  const url = /^https?:\/\//.test(bundlePath)
+    ? bundlePath
+    : new URL(bundlePath.startsWith("/") ? bundlePath : `/${bundlePath}`, window.location.origin).toString();
+  const chunk = chunkAt(url);
+  if (Date.now() < chunk.until) return chunk.answer;
+  const nth = ++chunk.nth;
+  chunk.until = Date.now() + SILENT_MS;
+  const script = document.createElement("script");
+  // A browser joins a second request for the same address to the one still out, so another one gets its own.
+  script.src = nth > 1 ? `${url}?again=${nth}` : url;
+  script.onload = () => {
+    // A script outside the page never runs, so the answers still to come don't run the file again.
+    for (const each of chunk.scripts) {
+      each.onerror = null;
+      new Document().adoptNode(each);
+    }
+    chunk.until = Infinity;
+    chunk.answer = chunk.hasRun;
+    chunk.ran();
+  };
+  const failed = new Promise<never>((_, reject) => {
     script.onerror = () => {
       script.remove();
-      request.until = 0;
+      chunk.scripts.delete(script);
+      if (nth === chunk.nth) chunk.until = 0;
       reject(new Error(`Failed to load chunk ${url}`));
     };
-    document.head.appendChild(script);
   });
-  const request: Request = { answer, nth, until: Date.now() + SILENT_MS };
-  cache.set(url, request);
-  return answer;
+  chunk.answer = Promise.race([chunk.hasRun, failed]);
+  chunk.scripts.add(script);
+  document.head.appendChild(script);
+  return chunk.answer;
+}
+
+/** From now on whoever asks for a file that hasn't come makes a new request for it. */
+export function askAnew(): void {
+  for (const chunk of chunks.values()) if (chunk.until !== Infinity) chunk.until = 0;
 }
 
 function commonChunkHref(): string | null {
@@ -50,26 +77,16 @@ function commonChunkHref(): string | null {
 
 /**
  * The shared chunk runs before any other. Metro tries a chunk's modules as soon as they are there, before it asks for
- * files, and a module that misses a shared one then fails for good, also after the shared one came. While the shared
- * chunk is on its way the browser already fetches the other one.
+ * files, and a module that misses a shared one then fails for good, also after the shared one came.
  */
 export function loadBundleAsync(bundlePath: string): Promise<void> {
-  const url = urlOf(bundlePath);
   const common = commonChunkHref();
-  if (!common || common === bundlePath) return loadScript(url);
-  const shared = loadScript(urlOf(common));
-  if (cache.get(urlOf(common))?.until !== Infinity) {
-    const ahead = document.createElement("link");
-    ahead.rel = "preload";
-    ahead.as = "script";
-    ahead.href = url;
-    document.head.appendChild(ahead);
-  }
-  return shared.then(() => loadScript(url));
+  if (!common || common === bundlePath) return loadScript(bundlePath);
+  return loadScript(common).then(() => loadScript(bundlePath));
 }
 
 export function resetAsyncRequireCacheForTest(): void {
-  cache.clear();
+  chunks.clear();
 }
 
 export function installAsyncRequire(): boolean {

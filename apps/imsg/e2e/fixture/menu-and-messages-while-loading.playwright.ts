@@ -2,19 +2,40 @@ import type { Page, Route } from "@playwright/test";
 import { expect, test } from "../fixtures/desk";
 import { fixtureConversationId } from "../../shared/fixture-ids";
 
-/** Answers for the files whose name matches, from now on. */
-const answerFor = (page: Page, file: string, answer: (route: Route) => Promise<void> | void) =>
-  page.route((url) => decodeURIComponent(url.pathname).includes(`/${file}-`) && url.pathname.endsWith(".js"), answer);
+/** Answers for the files whose name matches one of `files`, from now on. */
+const answerFor = (page: Page, files: string[], answer: (route: Route) => Promise<void> | void) =>
+  page.route((url) => files.some((file) => decodeURIComponent(url.pathname).includes(`/${file}-`)) && url.pathname.endsWith(".js"), answer);
 const unreachable = (route: Route) => route.abort("internetdisconnected");
 
-/** Holds the files back until the returned release runs. */
-async function holdBack(page: Page, file: string): Promise<() => void> {
+/** Holds back every request for the files until `release` runs, or only those made before `answerNew`. */
+async function holdBack(page: Page, ...files: string[]): Promise<{ answerNew: () => void; release: () => void }> {
   const gate = Promise.withResolvers<void>();
-  await answerFor(page, file, async (route) => {
-    await gate.promise;
+  let holds = true;
+  await answerFor(page, files, async (route) => {
+    if (holds) await gate.promise;
     await route.continue();
   });
-  return gate.resolve;
+  return { answerNew: () => { holds = false; }, release: gate.resolve };
+}
+
+/** Counts how often each file's modules are handed to Metro; returns those that were handed over more than once. */
+async function noteRuns(page: Page): Promise<() => Promise<string[]>> {
+  await page.addInitScript(() => {
+    type Define = (factory: unknown, id: number, ...rest: unknown[]) => void;
+    const runs = new Map<number, number>();
+    let define: Define | undefined;
+    const counted: Define = (factory, id, ...rest) => {
+      runs.set(id, (runs.get(id) ?? 0) + 1);
+      define!(factory, id, ...rest);
+    };
+    Object.defineProperty(window, "__d", { configurable: true, get: () => define && counted, set: (next: Define) => { define = next; } });
+    Object.assign(window, { moduleRuns: runs });
+  });
+  return () => page.evaluate(() => {
+    const { moduleRuns } = window as unknown as { moduleRuns: Map<number, number> };
+    if (!moduleRuns.size) throw new Error("No module was counted");
+    return [...moduleRuns].filter(([, count]) => count > 1).map(([id, count]) => `module ${id}: ${count} times`);
+  });
 }
 
 // The View menu stands for every menu: they all open through the same code.
@@ -51,28 +72,47 @@ async function menuWorks(page: Page): Promise<void> {
   expect(Math.abs(list.y - (button.y + button.height))).toBeLessThan(12);
 }
 
-for (const file of [MENU, SHARED]) test(`a menu whose code can't be reached says so, and the next press opens it once the connection is back (${file})`, async ({ desk: { page } }) => {
-  await answerFor(page, file, unreachable);
-  await openInbox(page);
-  const at = page.url();
-  await view(page).click();
-  await expect(page.getByText(NO_MENU)).toBeVisible();
-  await expect(menu(page)).toHaveCount(0);
-  // The arrows stay with the button that was pressed; they don't move on to the next conversation.
-  await page.keyboard.press("ArrowDown");
-  await expect(view(page)).toBeFocused();
-  expect(page.url()).toBe(at);
+for (const files of [[MENU], [SHARED], [SHARED, MENU]]) {
+  const which = files.join(" and ");
 
-  await page.unrouteAll();
-  await page.keyboard.press("Enter");
-  await menuWorks(page);
-  await page.keyboard.press("Enter");
-  await expect(menu(page)).toHaveCount(0);
-  await expect(view(page)).toBeFocused();
-});
+  test(`a menu whose code can't be reached says so, and the next press opens it once the connection is back (${which})`, async ({ desk: { page } }) => {
+    await answerFor(page, files, unreachable);
+    await openInbox(page);
+    const at = page.url();
+    await view(page).click();
+    await expect(page.getByText(NO_MENU)).toBeVisible();
+    await expect(menu(page)).toHaveCount(0);
+    // The arrows stay with the button that was pressed; they don't move on to the next conversation.
+    await page.keyboard.press("ArrowDown");
+    await expect(view(page)).toBeFocused();
+    expect(page.url()).toBe(at);
+
+    await page.unrouteAll();
+    await page.keyboard.press("Enter");
+    await menuWorks(page);
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toHaveCount(0);
+    await expect(view(page)).toBeFocused();
+  });
+
+  test(`a menu whose code never comes says so after ten seconds, and the next press asks anew; the old answer changes nothing (${which})`, async ({ desk: { page } }) => {
+    const twice = await noteRuns(page);
+    const { answerNew, release } = await holdBack(page, ...files);
+    await openInbox(page);
+    await view(page).click();
+    await expect(page.getByText(NO_MENU)).toBeVisible({ timeout: 11_000 });
+    answerNew();
+    await view(page).click();
+    await menuWorks(page);
+    release();
+    await page.waitForTimeout(1000);
+    await expect(menu(page)).toBeVisible();
+    expect(await twice()).toEqual([]);
+  });
+}
 
 test("a menu whose code is late opens in its place once it is there, and the first arrow moves by one row", async ({ desk: { page } }) => {
-  const release = await holdBack(page, MENU);
+  const { release } = await holdBack(page, MENU);
   await openInbox(page);
   const at = page.url();
   await view(page).click();
@@ -87,8 +127,8 @@ test("a menu whose code is late opens in its place once it is there, and the fir
   await expect(menu(page)).toHaveCount(0);
 });
 
-test("a menu whose code never comes says so after ten seconds, and doesn't open by itself when it comes after all", async ({ desk: { page } }) => {
-  const release = await holdBack(page, MENU);
+test("a menu whose code comes after the message doesn't open by itself, and the next press opens it", async ({ desk: { page } }) => {
+  const { release } = await holdBack(page, MENU);
   await openInbox(page);
   await view(page).click();
   await expect(page.getByText(NO_MENU)).toBeVisible({ timeout: 12_000 });
@@ -105,6 +145,7 @@ const HELD = ["The venue walkthrough is confirmed.", "Can you send the final arr
 
 const alex = (page: Page) => page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" });
 const failed = (page: Page) => page.getByText("Couldn't load this page").filter({ visible: true }).first();
+const tryAgain = (page: Page) => page.getByRole("button", { name: "Try again" }).filter({ visible: true }).first().click();
 
 /** The messages on screen, from top to bottom. */
 const messages = (page: Page) => page.getByTestId("message-bubble").evaluateAll((all) => all
@@ -125,7 +166,11 @@ async function noteOrders(page: Page): Promise<() => Promise<string[][]>> {
     };
     requestAnimationFrame(look);
   });
-  return () => page.evaluate(() => [...(window as unknown as { ordersSeen: Set<string> }).ordersSeen].map((order) => JSON.parse(order) as string[]));
+  return () => page.evaluate(async () => {
+    // What is on screen now is noted with the next frame.
+    await new Promise((drawn) => { requestAnimationFrame(() => requestAnimationFrame(drawn)); });
+    return [...(window as unknown as { ordersSeen: Set<string> }).ordersSeen].map((order) => JSON.parse(order) as string[]);
+  });
 }
 
 /** Every order seen is `expected`, or part of it while the rest was still being read. */
@@ -134,12 +179,16 @@ function expectInOrder(seen: string[][], expected: string[]): void {
   for (const order of seen) expect(order).toEqual(expected.filter((text) => order.includes(text)));
 }
 
-for (const file of ["thread-view", SHARED]) {
-  test(`a conversation whose code can't be reached shows none of its messages, and all of them in order after Try again (${file})`, async ({ desk }) => {
+const THREAD = "thread-view";
+
+for (const files of [[THREAD], [SHARED], [SHARED, THREAD]]) {
+  const which = files.join(" and ");
+
+  test(`a conversation whose code can't be reached shows none of its messages, and all of them in order after Try again (${which})`, async ({ desk }) => {
     const { page } = desk;
     const orders = await noteOrders(page);
     await desk.receive(desk.chats.needs, "Before the line went", HERS);
-    await answerFor(page, file, unreachable);
+    await answerFor(page, files, unreachable);
     await openInbox(page);
     await alex(page).click();
     await expect(failed(page)).toBeVisible();
@@ -148,25 +197,54 @@ for (const file of ["thread-view", SHARED]) {
     await expect(page.getByTestId("message-bubble")).toHaveCount(0);
 
     await page.unrouteAll();
-    await page.getByRole("button", { name: "Try again" }).filter({ visible: true }).first().click();
+    await tryAgain(page);
     const expected = [...HELD, "Before the line went", "While the line was gone"];
     await expect.poll(() => messages(page)).toEqual(expected);
     expectInOrder(await orders(), expected);
   });
+
+  test(`a conversation whose code never comes says so after ten seconds, and Try again asks anew; the old answer changes nothing (${which})`, async ({ desk: { page } }) => {
+    const twice = await noteRuns(page);
+    const { answerNew, release } = await holdBack(page, ...files);
+    await openInbox(page);
+    await alex(page).click();
+    await expect(failed(page)).toBeVisible({ timeout: 11_000 });
+    await expect(page.getByTestId("message-bubble")).toHaveCount(0);
+    answerNew();
+    await tryAgain(page);
+    await expect.poll(() => messages(page)).toEqual(HELD);
+    release();
+    await page.waitForTimeout(1000);
+    expect(await messages(page)).toEqual(HELD);
+    expect(await twice()).toEqual([]);
+  });
+
+  test(`a conversation whose code comes after the message doesn't open by itself, and Try again shows it (${which})`, async ({ desk: { page } }) => {
+    const twice = await noteRuns(page);
+    const { release } = await holdBack(page, ...files);
+    await openInbox(page);
+    await alex(page).click();
+    await expect(failed(page)).toBeVisible({ timeout: 11_000 });
+    release();
+    await page.waitForTimeout(1500);
+    await expect(failed(page)).toBeVisible();
+    await expect(page.getByTestId("message-bubble")).toHaveCount(0);
+    await tryAgain(page);
+    await expect.poll(() => messages(page)).toEqual(HELD);
+    expect(await twice()).toEqual([]);
+  });
 }
 
-test("a conversation of which only the shared file never comes says so after ten seconds, and Try again shows its messages", async ({ desk: { page } }) => {
-  let answers = false;
-  await answerFor(page, SHARED, async (route) => {
-    if (answers) await route.continue();
-  });
+test("a conversation says so ten seconds after the press, also when the shared code came late and its own never does", async ({ desk: { page } }) => {
+  const shared = await holdBack(page, SHARED);
+  await holdBack(page, THREAD);
   await openInbox(page);
   await alex(page).click();
+  const pressed = Date.now();
+  await page.waitForTimeout(6000);
+  shared.release();
   await expect(failed(page)).toBeVisible({ timeout: 12_000 });
-  await expect(page.getByTestId("message-bubble")).toHaveCount(0);
-  answers = true;
-  await page.getByRole("button", { name: "Try again" }).filter({ visible: true }).first().click();
-  await expect.poll(() => messages(page)).toEqual(HELD);
+  expect(Date.now() - pressed).toBeLessThan(11_000);
 });
 
 /** The made-up backend's client takes this flag for its connection. It outlives a reload, which needs the real network. */
@@ -211,8 +289,8 @@ for (const how of ["is late", "can't be reached"] as const) for (const sent of [
     await expect.poll(() => kept(page)).toBe(1);
 
     let release = (): void => undefined;
-    if (how === "is late") release = await holdBack(page, "thread-view");
-    else await answerFor(page, "thread-view", unreachable);
+    if (how === "is late") ({ release } = await holdBack(page, THREAD));
+    else await answerFor(page, [THREAD], unreachable);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(alex(page)).toBeVisible();
     if (!page.url().includes("/c/")) await alex(page).click();
@@ -238,7 +316,7 @@ for (const how of ["is late", "can't be reached"] as const) for (const sent of [
     if (how === "is late") release();
     else {
       await page.unrouteAll();
-      await page.getByRole("button", { name: "Try again" }).filter({ visible: true }).first().click();
+      await tryAgain(page);
     }
     await expect.poll(() => messages(page)).toEqual(expected);
     if (sent === "still waiting") {

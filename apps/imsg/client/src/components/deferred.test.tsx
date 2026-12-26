@@ -30,6 +30,9 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
   mock.module("@/hooks/use-triage-theme", () => ({ useTriageTheme: () => ({}) }));
   mock.module("@/hooks/use-type", () => ({ useType: () => ({}) }));
   mock.module("@/constants/theme", () => ({ Spacing: { two: 8 } }));
+  /** How often every file that hasn't come was given up, so that the next to ask makes new requests. */
+  let anew = 0;
+  mock.module("@/lib/web-router/async-require", () => ({ askAnew: () => { anew++; } }));
   const { COMING, deferred, page } = await import("./deferred");
 
   const Contacts = () => createElement("p", null, "Everyone you know");
@@ -40,8 +43,8 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
   type Answer = Error | ComponentType | Promise<ComponentType>;
   type Load = () => Promise<ComponentType>;
 
-  /** A page whose code comes or fails as `answers` says, one answer each time it is asked for. */
-  async function open<T extends ComponentType>(answers: Answer[], surface: (load: Load) => T) {
+  /** A page whose code comes or fails as `answers` says, one answer each time it is asked for. `before` runs before it is opened. */
+  async function open<T extends ComponentType>(answers: Answer[], surface: (load: Load) => T, before?: (surface: T) => Promise<void>) {
     let asked = 0;
     const Surface = surface(async () => {
       const answer = answers[asked++];
@@ -54,6 +57,7 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
       await act(async () => { root.render(createElement(Surface)); });
       return () => act(async () => { root.unmount(); });
     };
+    await before?.(Surface);
     const close = await mount();
     return {
       Surface, says: () => place.textContent ?? "", asked: () => asked, close, reopen: mount,
@@ -71,12 +75,13 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
   });
 
   test("with the connection gone it says so, and Try again loads it once the connection is back", async () => {
+    anew = 0;
     const opened = await open([OFFLINE, OFFLINE, Contacts], (load) => page(load));
-    expect(opened.says()).toContain("Couldn't load this page");
+    expect({ says: opened.says(), anew }).toEqual({ says: expect.stringContaining("Couldn't load this page"), anew: 0 });
     await opened.press("Try again");
-    expect(opened.says()).toContain("Couldn't load this page");
+    expect({ says: opened.says(), anew }).toEqual({ says: expect.stringContaining("Couldn't load this page"), anew: 1 });
     await opened.press("Try again");
-    expect(opened.says()).toBe("Everyone you know");
+    expect({ says: opened.says(), anew }).toEqual({ says: "Everyone you know", anew: 2 });
     expect({ asked: opened.asked(), reloads }).toEqual({ asked: 3, reloads: 0 });
   });
 
@@ -119,6 +124,75 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
       expect(opened.says()).toBe("Everyone you know");
       await wait(20_000);
       expect(opened.says()).toBe("Everyone you know");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("code that comes after the message leaves it there, and the next press shows the page without asking again", async () => {
+    jest.useFakeTimers();
+    try {
+      const code = Promise.withResolvers<ComponentType>();
+      const opened = await open([code.promise], (load) => page(load));
+      await wait(10_100);
+      await act(async () => { code.resolve(Contacts); });
+      expect(opened.says()).toContain("Couldn't load this page");
+      await opened.press("Try again");
+      expect({ says: opened.says(), asked: opened.asked() }).toEqual({ says: "Everyone you know", asked: 1 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("the ten seconds count from the press, not from when the code was asked for ahead", async () => {
+    jest.useFakeTimers();
+    try {
+      const silent = () => new Promise<ComponentType>(() => undefined);
+      const opened = await open([silent(), silent()], (load) => page(load), async (surface) => {
+        void surface.preload();
+        await wait(8_000);
+      });
+      await wait(9_900);
+      expect(opened.says()).toBe("");
+      await wait(200);
+      expect(opened.says()).toContain("Couldn't load this page");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a page left before its code failed doesn't greet the next to open it with the message", async () => {
+    jest.useFakeTimers();
+    try {
+      const opened = await open([new Promise(() => undefined), Contacts], (load) => page(load));
+      await wait(5_000);
+      await opened.close();
+      await wait(6_000);
+      expect(opened.Surface.get()).toBe(COMING);
+      await opened.reopen();
+      expect({ says: opened.says(), asked: opened.asked() }).toEqual({ says: "Everyone you know", asked: 2 });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("presses on the same menu fail together, ten seconds after the first, and none of them opens it later", async () => {
+    jest.useFakeTimers();
+    try {
+      const code = Promise.withResolvers<ComponentType>();
+      const Menu = deferred(() => code.promise, () => createElement("p", null, "closed"), undefined, true);
+      const said: string[] = [];
+      const press = (name: string) => { Menu.ask().then(() => said.push(`${name} opened`), () => said.push(`${name} failed`)); };
+      press("first");
+      await wait(6_000);
+      press("second");
+      await wait(4_100);
+      expect(said).toEqual(["first failed", "second failed"]);
+      await act(async () => { code.resolve(Contacts); });
+      expect(said).toHaveLength(2);
+      press("third");
+      await wait(0);
+      expect(said.at(-1)).toBe("third opened");
     } finally {
       jest.useRealTimers();
     }
