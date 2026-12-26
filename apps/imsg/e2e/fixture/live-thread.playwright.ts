@@ -97,6 +97,8 @@ interface RowsSeen {
   draws: number;
   /** How often the browser put off a size change to the next frame. */
   loops: number;
+  /** Every width the messages were shown at. */
+  widths: number[];
 }
 
 /**
@@ -106,7 +108,7 @@ interface RowsSeen {
  */
 async function watchMessages(page: Page): Promise<{ seen(): Promise<RowsSeen>; reset(): Promise<void> }> {
   await page.addInitScript(() => {
-    const seen = { looks: 0, worst: 0, draws: 0, loops: 0 };
+    const seen = { looks: 0, worst: 0, draws: 0, loops: 0, widths: [] as number[] };
     (window as unknown as { __rows: typeof seen }).__rows = seen;
     const LIST = '[data-testid="thread-message-list"]';
     const Real = window.ResizeObserver;
@@ -129,6 +131,7 @@ async function watchMessages(page: Page): Promise<{ seen(): Promise<RowsSeen>; r
     const look = (): void => {
       const rows = [...document.querySelectorAll(`${LIST} [data-mac-row-key]`)].map((row) => row.getBoundingClientRect()).sort((x, y) => x.top - y.top);
       seen.looks++;
+      for (const { width } of rows) if (width > 0 && !seen.widths.includes(Math.round(width))) seen.widths.push(Math.round(width));
       for (let i = 1; i < rows.length; i++) seen.worst = Math.max(seen.worst, Math.abs(Math.round(rows[i]!.top - rows[i - 1]!.bottom)));
     };
     // One for each list, made with its first message, which is after the list made its own.
@@ -146,7 +149,7 @@ async function watchMessages(page: Page): Promise<{ seen(): Promise<RowsSeen>; r
   });
   return {
     seen: () => page.evaluate(() => ({ ...(window as unknown as { __rows: RowsSeen }).__rows })),
-    reset: () => page.evaluate(() => { Object.assign((window as unknown as { __rows: RowsSeen }).__rows, { looks: 0, worst: 0, draws: 0, loops: 0 }); }),
+    reset: () => page.evaluate(() => { Object.assign((window as unknown as { __rows: RowsSeen }).__rows, { looks: 0, worst: 0, draws: 0, loops: 0, widths: [] }); }),
   };
 }
 
@@ -164,6 +167,7 @@ test("the next conversation opens without a second draw for a message's height, 
   await page.waitForTimeout(500);
   const first = await rows.seen();
   expect(first.worst, "pixels between two messages as the first conversation opened").toBe(0);
+  expect(first.widths, "widths its messages were shown at").toHaveLength(1);
 
   await rows.reset();
   await page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).click();
@@ -174,6 +178,7 @@ test("the next conversation opens without a second draw for a message's height, 
   const opened = await rows.seen();
   expect(opened.looks).toBeGreaterThan(0);
   expect(opened.worst, "pixels between two messages while it opened").toBe(0);
+  expect(opened.widths, "widths its messages were shown at").toHaveLength(1);
   expect(opened.draws, "draws made to put a height right while it opened").toBe(0);
 
   await rows.reset();

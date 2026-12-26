@@ -72,6 +72,8 @@ import { isShown, registerEscapeCloser, requestFocus } from "@/lib/keyboard/cont
 const GROUP_GAP_MS = 10 * 60 * 1000;
 const COLUMN_PAD = 32;
 const PHONE_PAD = 12;
+/** How wide the last thread was. Every conversation gets a pane of its own, nearly always as wide as the one before. */
+let lastPaneW = 0;
 
 function formatWindowRemaining(windowMs: number, ageMs: number): string | undefined {
   if (!Number.isFinite(windowMs)) return undefined;
@@ -290,15 +292,23 @@ const ThreadBody = memo(function ThreadBody({
   // Web: RNW's inverted-list wheel handling is broken (reversed / inert), so
   // drive the scroll ourselves. Inverted container ⇒ wheel-up must increase
   // scrollTop (toward older messages).
-  const [paneW, setPaneW] = useState(0);
+  const [paneW, setPaneW] = useState(lastPaneW);
   // The reading column the bubbles size against: 760 max on desk, the pane less its gutters on phone.
   const columnW = headerChat
     ? Math.max(0, Math.min(TriageGeometry.threadMaxWidth, paneW - 2 * COLUMN_PAD))
     : Math.max(0, paneW - 2 * PHONE_PAD);
   const onPaneLayout = useCallback((width: number): void => {
     const next = Math.round(width);
+    if (next > 0) lastPaneW = next;
     setPaneW((current) => (current === next ? current : next));
   }, []);
+  // On the web the pane is measured before it is painted. onLayout tells its width a frame or more later, and until then
+  // the messages stood at a width that was not theirs, so the long ones wrapped anew in front of the reader.
+  const assignPaneRef = useCallback((node: View | null): void => {
+    paneRef.current = node;
+    const width = Platform.OS === "web" ? (node as unknown as HTMLElement | null)?.offsetWidth : undefined;
+    if (width) onPaneLayout(width);
+  }, [onPaneLayout]);
   // Stable ref cleanup callback: binds web inverted-list wheel handling directly when FlatList mounts.
   const assignListRef = useCallback((node: FlatList<Row> | null) => {
     (listRef as React.MutableRefObject<FlatList<Row> | null>).current = node;
@@ -631,7 +641,7 @@ const ThreadBody = memo(function ThreadBody({
 
   return (
     <View
-      ref={paneRef}
+      ref={assignPaneRef}
       testID="thread-view"
       onLayout={(e) => onPaneLayout(e.nativeEvent.layout.width)}
       style={{ flex: 1, backgroundColor: headerChat ? theme.thread : theme.background, paddingBottom: bottomInset }}
