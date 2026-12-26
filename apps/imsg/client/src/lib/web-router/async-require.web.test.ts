@@ -15,12 +15,15 @@ const at = (path: string) => `http://127.0.0.1:8399${path}`;
 describe("async-require.web", () => {
   const before = new Map<string, PropertyDescriptor | undefined>();
   let scripts: MockScript[] = [];
+  /** What the browser was told to fetch ahead of running it. */
+  let ahead: string[] = [];
   /** What the server does with each script that is asked for. */
   let answer: (script: MockScript) => void;
 
   beforeEach(() => {
     resetAsyncRequireCacheForTest();
     scripts = [];
+    ahead = [];
     answer = (script) => queueMicrotask(() => script.onload?.());
     const stand = (name: string, value: unknown) => {
       before.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -32,9 +35,10 @@ describe("async-require.web", () => {
         selector === 'meta[name="comma-common-chunk"]' ? { getAttribute: (name: string) => (name === "content" ? COMMON : null) } : null,
       createElement: (): MockScript => ({ src: "", remove: () => undefined }),
       head: {
-        appendChild: (script: MockScript) => {
-          scripts.push(script);
-          answer(script);
+        appendChild: (element: MockScript | { readonly href: string }) => {
+          if ("href" in element) return void ahead.push(element.href);
+          scripts.push(element);
+          answer(element);
         },
       },
     });
@@ -49,10 +53,29 @@ describe("async-require.web", () => {
   });
   const asked = () => scripts.map((script) => script.src);
 
-  test("loads deferred __common chunk in parallel once when meta[name=comma-common-chunk] is present", async () => {
-    await loadBundleAsync("/_expo/static/js/web/thread-view-1.js");
+  const THREAD = "/_expo/static/js/web/thread-view-1.js";
+
+  test("the shared chunk is loaded once, before any other, and the first one is fetched meanwhile", async () => {
+    await loadBundleAsync(THREAD);
     await loadBundleAsync("/_expo/static/js/web/settings-content-2.js");
-    expect(asked()).toEqual([COMMON, "/_expo/static/js/web/thread-view-1.js", "/_expo/static/js/web/settings-content-2.js"].map(at));
+    expect(asked()).toEqual([COMMON, THREAD, "/_expo/static/js/web/settings-content-2.js"].map(at));
+    expect(ahead).toEqual([at(THREAD)]);
+  });
+
+  test("a chunk doesn't run while the shared one is late, nor after it failed, only once it is there", async () => {
+    answer = () => undefined;
+    const first = loadBundleAsync(THREAD);
+    const second = loadBundleAsync(THREAD);
+    await Promise.resolve();
+    expect(asked()).toEqual([at(COMMON)]);
+    scripts[0]!.onerror?.();
+    await expect(first).rejects.toThrow("Failed to load chunk");
+    await expect(second).rejects.toThrow("Failed to load chunk");
+    expect(asked()).toEqual([at(COMMON)]);
+
+    answer = (script) => queueMicrotask(() => script.onload?.());
+    await loadBundleAsync(THREAD);
+    expect(asked()).toEqual([COMMON, `${COMMON}?again=2`, THREAD].map(at));
   });
 
   test("a request that stays silent is shared for ten seconds, and whoever asks later makes one of their own", async () => {

@@ -1,8 +1,6 @@
 /**
  * Installs Metro's web async chunk loader before any lazy surface evaluates `.preload()`.
- * When `post-export.ts` has deferred an async-only `__common` chunk via `<meta name="comma-common-chunk">`,
- * loads it in parallel with the first requested async chunk so all shared module definitions are registered
- * before any async chunk's factory executes.
+ * `post-export.ts` names the `__common` chunk, which only async chunks need, in `<meta name="comma-common-chunk">`.
  */
 const cache = new Map<string, Request>();
 
@@ -16,10 +14,11 @@ interface Request {
 /** A request without an answer for this long may never get one. */
 const SILENT_MS = 10_000;
 
-function loadScript(bundlePath: string): Promise<void> {
-  const url = /^https?:\/\//.test(bundlePath)
-    ? bundlePath
-    : new URL(bundlePath.startsWith("/") ? bundlePath : `/${bundlePath}`, window.location.origin).toString();
+const urlOf = (bundlePath: string): string => /^https?:\/\//.test(bundlePath)
+  ? bundlePath
+  : new URL(bundlePath.startsWith("/") ? bundlePath : `/${bundlePath}`, window.location.origin).toString();
+
+function loadScript(url: string): Promise<void> {
   const last = cache.get(url);
   if (last && Date.now() < last.until) return last.answer;
   const nth = (last?.nth ?? 0) + 1;
@@ -49,10 +48,24 @@ function commonChunkHref(): string | null {
   return document.querySelector('meta[name="comma-common-chunk"]')?.getAttribute("content") ?? null;
 }
 
+/**
+ * The shared chunk runs before any other. Metro tries a chunk's modules as soon as they are there, before it asks for
+ * files, and a module that misses a shared one then fails for good, also after the shared one came. While the shared
+ * chunk is on its way the browser already fetches the other one.
+ */
 export function loadBundleAsync(bundlePath: string): Promise<void> {
+  const url = urlOf(bundlePath);
   const common = commonChunkHref();
-  if (!common || common === bundlePath) return loadScript(bundlePath);
-  return Promise.all([loadScript(common), loadScript(bundlePath)]).then(() => undefined);
+  if (!common || common === bundlePath) return loadScript(url);
+  const shared = loadScript(urlOf(common));
+  if (cache.get(urlOf(common))?.until !== Infinity) {
+    const ahead = document.createElement("link");
+    ahead.rel = "preload";
+    ahead.as = "script";
+    ahead.href = url;
+    document.head.appendChild(ahead);
+  }
+  return shared.then(() => loadScript(url));
 }
 
 export function resetAsyncRequireCacheForTest(): void {
