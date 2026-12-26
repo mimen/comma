@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 
 /** ⌘K's search over the device copy. Module mocks leak across files, so it runs in a process of its own. */
 if (process.env.COMMA_PALETTE_CHILD !== "1") {
@@ -56,6 +56,7 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
   };
   const key = (query: string) => act(async () => { type(query); for (let i = 0; i < 8; i++) await Promise.resolve(); });
+  const pass = (ms: number) => act(async () => { jest.advanceTimersByTime(ms); });
   const catchUp = (next: string) => act(async () => {
     held = next;
     status = { ...status, caughtUp: true };
@@ -64,6 +65,8 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
   });
 
   test("answers again once the copy has caught up, and asks for contacts when the typing stops", async () => {
+    // Time passes only where this test lets it. On a busy machine two keys lay so far apart that the typing seemed over.
+    jest.useFakeTimers();
     status = { loaded: true, filled: true, caughtUp: false };
     held = "lantern, unsent overnight";
     setCopyRuntimeForTests(createCopyRuntime(link, null));
@@ -72,13 +75,16 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     await act(async () => {
       root.render(createElement(CommandPalette, { chats: [], onClose: nothing, onOpenChat: nothing, onApplyState: nothing, onApplyType: nothing, onShowHelp: nothing }));
     });
-    for (const query of ["la", "lan", "lant", "lantern"]) await key(query);
+    for (const query of ["la", "lan", "lant", "lantern"]) {
+      await pass(100);
+      await key(query);
+    }
     expect(node.textContent).toContain("unsent overnight");
     await catchUp("lantern, arrived overnight");
     expect(node.textContent).toContain("arrived overnight");
     expect(node.textContent).not.toContain("unsent overnight");
     expect(contactsAsked).toEqual([]);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 320)); });
+    await pass(320);
     expect(contactsAsked).toEqual(["lantern"]);
     await act(async () => { root.unmount(); });
     expect(listeners.size, "a closed palette listens to nothing but its runtime").toBe(1);
