@@ -77,7 +77,7 @@ export interface SideBySide {
   behind(still: () => boolean): void;
   caughtUp(): void;
   isLeftBehind(): boolean;
-  /** Counts that the copy said itself that it can't answer. */
+  /** Counts that the copy said itself that it can't answer. Until `caughtUp` that and being left behind count once. */
   gaveWay(): void;
   isFallenBack(): boolean;
   subscribe(listener: () => void): () => void;
@@ -247,6 +247,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
   let dirty = false;
   let cancelFlush: (() => void) | null = null;
   let leftBehind = false;
+  let hasGivenWay = false;
   let cancelBehind: (() => void) | null = null;
 
   const listeners = new Set<() => void>();
@@ -356,6 +357,8 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
   };
 
   const gaveWay = () => {
+    if (hasGivenWay) return;
+    hasGivenWay = true;
     const day = todayBucket();
     day.gaveWay = (day.gaveWay ?? 0) + 1;
     schedulePersist();
@@ -464,6 +467,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     caughtUp(): void {
       cancelBehind?.();
       cancelBehind = null;
+      hasGivenWay = false;
       if (!leftBehind) return;
       leftBehind = false;
       notify();

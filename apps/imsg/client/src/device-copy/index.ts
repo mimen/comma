@@ -32,8 +32,8 @@ const OPEN_CONVERSATIONS = 40;
 /** How long another window's fill may stand still before this one takes it over. */
 const FILL_STALL_MS = 10_000;
 const RETRY_MS = 1_000;
-/** A disk that stays full is tried less and less often, down to this. */
-const SAVE_AGAIN_MS = 60_000;
+/** Whatever keeps failing is tried less and less often, down to this. */
+const RETRY_AT_MOST_MS = 60_000;
 /**
  * Lines made in one go, a millisecond or two of work. A list that lacks more, as after a start, lets others go first in
  * between. Opening a conversation takes several turns, and waits for one such go at each of them.
@@ -177,9 +177,14 @@ class Copy implements DeviceCopy {
   private generation = 0;
 
   private queue: Promise<void> = Promise.resolve();
-  /** Steps waiting to try again after a failure. One the server refuses isn't counted: it may never succeed. */
-  private retrying = 0;
+  /** Steps that failed and wait to run again. One the server refused may never succeed. */
+  private readonly waiting = new Set<{ refused: boolean; run: () => void; cancel: () => void }>();
+  /** How many commits have gone through. */
+  private commits = 0;
   private stopWatch: (() => void) | null = null;
+  private watches = 0;
+  /** The newest answer of the live read that hasn't been taken in, and which live read it came from. */
+  private told: { value: Followed; after: Place; watch: number } | null = null;
   private readonly cleanups: (() => void)[] = [];
   private readonly overlays = new Set<{ conversationId: string; apply: (row: unknown) => unknown }>();
   private readonly followers = new Set<{ question: Question; onAnswer: (answer: Answer) => void; last: string | null }>();
@@ -192,8 +197,9 @@ class Copy implements DeviceCopy {
 
   async start(): Promise<void> {
     this.cleanups.push(this.deps.server.onConnection(() => {
-      if (!this.deps.server.connected()) this.setCaughtUp(false);
-      else if (this.diskBehind) {
+      if (!this.deps.server.connected()) return this.setCaughtUp(false);
+      this.runNow(false);
+      if (this.diskBehind) {
         this.saveAgainMs = RETRY_MS;
         this.saveAgainLater();
       }
@@ -330,6 +336,7 @@ class Copy implements DeviceCopy {
     this.saveViewsSoon?.();
     this.saveAgainSoon?.();
     for (const cleanup of this.cleanups) cleanup();
+    for (const { cancel } of this.waiting) cancel();
     this.followers.clear();
     this.statusListeners.clear();
   }
@@ -338,11 +345,13 @@ class Copy implements DeviceCopy {
 
   /**
    * Runs one step at a time, and resolves once this one has run. A step that fails leaves the copy as it was, and runs
-   * again once that is put right. One that needs the server steps aside meanwhile, so nothing local waits for it.
+   * again once that is put right. One that needs the server steps aside meanwhile, so nothing local waits for it. It is
+   * tried less and less often: a first fill, or a change with many rows, reads its pages from the server each time.
    * Only here is it known that the disk is not merely a step ahead, with a write of this window's own on its way.
    */
   private enqueue(step: () => Promise<void>): Promise<void> {
     return new Promise((resolve) => {
+      let [wait, { commits }] = [RETRY_MS, this];
       const attempt = () => {
         this.queue = this.queue.then(async () => {
           while (!this.stopped) {
@@ -355,12 +364,10 @@ class Copy implements DeviceCopy {
               if (error instanceof Replaced) this.need(READ);
               else if (error instanceof Damaged) this.need(ERASE);
               else {
-                const refused = isRefusal(error);
-                if (!refused) this.retrying++;
-                this.cleanups.push(this.deps.after(refused ? DENIED_EVERY_MS : RETRY_MS, () => {
-                  if (!refused) this.retrying--;
-                  attempt();
-                }));
+                // A first fill stores as it goes, and what it has stored it doesn't read again.
+                if (commits !== this.commits) [wait, commits] = [RETRY_MS, this.commits];
+                this.runAgain(attempt, isRefusal(error), wait);
+                wait = Math.min(wait * 2, RETRY_AT_MOST_MS);
                 return;
               }
             }
@@ -370,6 +377,21 @@ class Copy implements DeviceCopy {
       };
       attempt();
     });
+  }
+
+  /** After a while, or as soon as what it failed for may be over: a connection is there again, or the server answers one it had refused. */
+  private runAgain(attempt: () => void, refused: boolean, wait: number): void {
+    const step = { refused, cancel: () => {}, run: () => {
+      step.cancel();
+      this.waiting.delete(step);
+      attempt();
+    } };
+    this.waiting.add(step);
+    step.cancel = this.deps.after(refused ? DENIED_EVERY_MS : wait, step.run);
+  }
+
+  private runNow(refused: boolean): void {
+    for (const step of [...this.waiting]) if (step.refused === refused) step.run();
   }
 
   /** Whoever is already waiting to fill does it for everyone. */
@@ -391,13 +413,14 @@ class Copy implements DeviceCopy {
     this.stopWatching();
     if (this.stopped || !this.meta) return;
     const after = this.meta.place;
+    const watch = ++this.watches;
     let failed = false;
     let stop: (() => void) | null = null;
     const cancel = () => { stop?.(); stop = null; };
     stop = this.deps.server.watch(FOLLOW, { after }, (value) => {
       if (failed) return;
       this.refusals = 0;
-      void this.enqueue(() => this.receive(value as Followed, after));
+      this.receiveSoon({ value: value as Followed, after, watch });
     }, (error) => {
       // The server refused the read, for example while it deploys. A failed read repeats itself, so it is let go.
       if (failed) return;
@@ -443,6 +466,31 @@ class Copy implements DeviceCopy {
     this.stopWatch = null;
   }
 
+  /**
+   * One answer at most waits to be taken in, however long that keeps failing. A newer one takes its place, because it holds
+   * all that the older one did. A newer live read was asked from where the copy is, so its answers go before any other.
+   */
+  private receiveSoon(next: { value: Followed; after: Place; watch: number }): void {
+    const { told } = this;
+    if (told && next.watch < told.watch) return;
+    // Late, after a newer one.
+    if (told && next.watch === told.watch && (next.value.version < told.value.version
+      || (next.value.version === told.value.version && !reaches(next.value.place, told.value.place)))) return;
+    this.told = next;
+    if (!told) this.receiveTold();
+    // It answers again, so it may no longer refuse the further pages either.
+    else this.runNow(true);
+  }
+
+  private receiveTold(): void {
+    void this.enqueue(async () => {
+      const told = this.told!;
+      await this.receive(told.value, told.after);
+      if (this.told === told) this.told = null;
+      else this.receiveTold();
+    });
+  }
+
   /** `after` is the place it was asked from: it holds only what changed since then. */
   private async receive(first: Followed, after: Place): Promise<void> {
     const meta = this.meta;
@@ -452,31 +500,34 @@ class Copy implements DeviceCopy {
     if (first.version === meta.version && !reaches(meta.place, after)) return;
     // Late, repeated or out of order: the copy already has all of it.
     if (first.version < meta.version || (first.version === meta.version && !first.refill && !reaches(first.place, meta.place))) return;
-    const all = await this.gather(first, meta.version);
-    if (!all) {
-      // Ask again before throwing anything away: the answer may have been an old one.
-      const now = await this.read<Followed>(FOLLOW, { after: meta.place });
-      if (now.version === meta.version && !now.refill) return await this.receive(now, meta.place);
-      this.need(ERASE);
-      await this.putRight();
-      return await this.fillAndWatch();
-    }
-    const moved = !reaches(meta.place, all.place);
-    if (all.changes.length > 0 || moved) {
-      try {
-        await this.apply(all.changes, all.urls, { ...meta, place: all.place });
-      } catch (error) {
-        if (!(error instanceof Replaced) && !(error instanceof Damaged)) this.lack({ version: meta.version, place: all.place });
-        throw error;
+    let { place } = first;
+    try {
+      // The rest takes other reads, and while they last the server already answers with what the copy lacks.
+      if (first.more) this.setCaughtUp(false);
+      const all = await this.gather(first, meta.version);
+      if (!all) {
+        // Ask again before throwing anything away: the answer may have been an old one.
+        const now = await this.read<Followed>(FOLLOW, { after: meta.place });
+        if (now.version === meta.version && !now.refill) return await this.receive(now, meta.place);
+        this.need(ERASE);
+        await this.putRight();
+        return await this.fillAndWatch();
       }
+      place = all.place;
+      const moved = !reaches(meta.place, place);
+      if (all.changes.length > 0 || moved) await this.apply(all.changes, all.urls, { ...meta, place });
+      if (moved) this.watch();
+      this.setCaughtUp(this.deps.server.connected());
+    } catch (error) {
+      if (!(error instanceof Replaced) && !(error instanceof Damaged)) this.lack({ version: first.version, place });
+      throw error;
     }
-    if (moved) this.watch();
-    this.setCaughtUp(this.deps.server.connected());
   }
 
   /**
-   * The disk failed while a change was being taken in, for example because one conversation in it can't be read. No later
-   * change gets past it, so until it is in, every answer says that it lacks something and the screens show the server's.
+   * A change could not be taken in: one of its pages could not be read from the server, or the disk failed, for example
+   * because one conversation in it can't be read. No later change gets past it, so until it is in, every answer says that it
+   * lacks something and the screens show the server's.
    */
   private lack(told: Pick<Meta, "version" | "place">): void {
     const wasCurrent = this.isCurrent();
@@ -725,6 +776,7 @@ class Copy implements DeviceCopy {
       return;
     }
     if (done) {
+      this.commits++;
       this.metaBytes = bytes;
       this.unsaved.clear();
       this.diskIsLevel();
@@ -757,7 +809,7 @@ class Copy implements DeviceCopy {
       this.saveAgainSoon = null;
       void this.enqueue(() => this.saveAgain());
     });
-    this.saveAgainMs = Math.min(this.saveAgainMs * 2, SAVE_AGAIN_MS);
+    this.saveAgainMs = Math.min(this.saveAgainMs * 2, RETRY_AT_MOST_MS);
   }
 
   /** Brings the disk up to memory after a commit that failed, also when the server has nothing new to say. */
@@ -1107,7 +1159,8 @@ class Copy implements DeviceCopy {
       const queue = this.queue;
       await queue;
       if (queue !== this.queue) continue;
-      if ((this.retrying === 0 || !this.deps.server.connected()) && !this.saveAgainSoon) return;
+      const retrying = [...this.waiting].some(({ refused }) => !refused);
+      if ((!retrying || !this.deps.server.connected()) && !this.saveAgainSoon) return;
       await this.wait(RETRY_MS);
     }
   }

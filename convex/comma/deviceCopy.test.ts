@@ -213,6 +213,12 @@ function heldPauses() {
 
 type World = ReturnType<typeof world>;
 
+/** So many new messages in one conversation, in one change. */
+async function bulk(w: World, chat: ReturnType<typeof life>["chats"][number], count: number, at: number): Promise<void> {
+  await w.t.mutation(internal.comma.internal.upsertMessages, { messages: Array.from({ length: count }, (_, i) => ({ guid: `bulk ${at + i}`, conversationId: chat.id, dateCreated: NOW + at + i, isFromMe: true, text: `row ${at + i}`, edited: false, retracted: false,
+    isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 1, imessage: { chatGuid: chat.guids[0]!, service: "iMessage" as const, error: 0, isAssociatedMessage: false } })) as never });
+}
+
 const everything = { numItems: 100_000, cursor: null };
 /** What the server says to each question, in the shape the copy answers. */
 async function serverSays({ me }: Pick<World, "me">, question: Question): Promise<unknown> {
@@ -422,8 +428,54 @@ function watchScreen(w: World, copy: DeviceCopy) {
   return { wrong, stop: () => { for (const stop of stops) stop(); } };
 }
 
-const start = async (w: World, storage: DeviceStorage, server: DeviceServer) => {
-  const copy = createDeviceCopy({ server, storage, cipher: plain, now: () => Date.now(), after });
+/** A clock that only the test moves, and every wait of a second or more that was asked of it, in order. */
+function movedClock() {
+  let time = 0;
+  const timers = new Map<() => void, number>();
+  const waits: number[] = [];
+  return {
+    waits,
+    after: (ms: number, run: () => void) => {
+      if (ms < 1_000) return after(ms, run);
+      waits.push(ms);
+      const timer = () => { timers.delete(timer); run(); };
+      timers.set(timer, time + ms);
+      return () => { timers.delete(timer); };
+    },
+    waiting: () => timers.size,
+    /** `settled` after every timer that goes off: what it set going has ended. */
+    pass: async (ms: number, settled: () => Promise<void>) => {
+      const end = time + ms;
+      for (;;) {
+        const [next] = [...timers].filter(([, at]) => at <= end).sort(([, a], [, b]) => a - b);
+        if (!next) break;
+        time = Math.max(time, next[1]);
+        next[0]();
+        await settled();
+      }
+      time = end;
+    },
+  };
+}
+
+/** What goes through it is counted, and `settled` waits until nothing has been asked for a while. */
+function counted(server: DeviceServer, storage: DeviceStorage) {
+  let [reads, busy, asked] = [0, 0, 0];
+  const during = async <T>(run: Promise<T>) => {
+    busy++;
+    asked++;
+    try { return await run; } finally { busy--; }
+  };
+  return {
+    reads: () => reads,
+    server: { ...server, query: (name: string, args: Record<string, unknown>) => { reads++; return during(server.query(name, args)); } } satisfies DeviceServer,
+    storage: { ...storage, get: (store, key) => during(storage.get(store, key)), entries: (store) => during(storage.entries(store)), commit: (...args) => during(storage.commit(...args)) } satisfies DeviceStorage,
+    settled: async () => { for (let still = 0; still < 5;) { const before = asked; await tick(1); still = busy === 0 && asked === before ? still + 1 : 0; } },
+  };
+}
+
+const start = async (w: World, storage: DeviceStorage, server: DeviceServer, later = after) => {
+  const copy = createDeviceCopy({ server, storage, cipher: plain, now: () => Date.now(), after: later });
   await copy.start();
   return copy;
 };
@@ -1189,6 +1241,105 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
+  test("a change that can't be taken in is tried less and less often, however many come after it, and at once with a new connection", async () => {
+    const w = world(rng(42));
+    const { does, chats } = life(w, rng(42));
+    for (let i = 0; i < 3; i++) await does.chat();
+    const [open, broken] = chats as [(typeof chats)[number], (typeof chats)[number]];
+    const net = w.connect();
+    const stored = disk().open().storage;
+    let readable = true;
+    let refuses: string | null = null;
+    const clock = movedClock();
+    const { server, storage, reads, settled } = counted({ ...net.server, query: async (name, args) => {
+      if (refuses) throw new Error(refuses);
+      return await net.server.query(name, args);
+    } }, { ...stored, get: async (store, key) => {
+      if (!readable && store === "messages" && key === broken.id) throw new Error("The record could not be read");
+      return await stored.get(store, key);
+    } });
+    const copy = await start(w, storage, server, clock.after);
+    await settled();
+    await quiet(copy);
+    readable = false;
+    for (let i = 0; i < 5; i++) await bulk(w, broken, 100, i * 100);
+    await net.push();
+    await settled();
+    for (let i = 0; i < 20; i++) {
+      await bulk(w, open, 1, 1_000 + i);
+      await net.push();
+      await settled();
+    }
+    const [before, waits] = [reads(), clock.waits.length];
+    const minutes = Number(process.env.COPY_MINUTES ?? 10);
+    await clock.pass(minutes * 60_000, settled);
+    if (process.env.COPY_SAY) console.log(JSON.stringify({ minutes, reads: reads() - before, waiting: clock.waiting(), waits: clock.waits.length - waits }));
+    expect(clock.waits).toEqual([1, 2, 4, 8, 16, 32, ...Array.from({ length: 9 }, () => 60)].map((seconds) => seconds * 1_000));
+    expect(clock.waiting()).toBe(1);
+    // One page more than the live answer brought, once per try.
+    expect(reads() - before).toBe(clock.waits.length - 1);
+
+    readable = true;
+    await net.set(false);
+    await net.set(true);
+    await settled();
+    // Without waiting for the clock.
+    await quiet(copy);
+    await expectSame(w, copy);
+    // What fails next is tried again after a second, as always.
+    const { length: tried } = clock.waits;
+    refuses = "no answer";
+    for (let i = 0; i < 5; i++) await bulk(w, broken, 100, 2_000 + i * 100);
+    await net.push();
+    await settled();
+    expect(clock.waits.slice(tried)).toEqual([1_000]);
+    // Refused for a moment, as while a sign-in is renewed, it doesn't wait out its minute once the server answers again.
+    refuses = "Unauthorized";
+    const first = reads();
+    await clock.pass(1_000, settled);
+    expect(reads() - first).toBe(1);
+    refuses = null;
+    await clock.pass(30_000, settled);
+    expect(reads() - first).toBe(1);
+    await bulk(w, open, 1, 3_000);
+    await net.push();
+    await settled();
+    expect(reads() - first).toBe(2);
+    await quiet(copy);
+    await expectSame(w, copy);
+    copy.stop();
+    expect(clock.waiting()).toBe(0);
+  }, 60_000);
+
+  test("a first fill that the disk refuses reads its pages less and less often, and goes on from what is stored", async () => {
+    const w = world(rng(43));
+    const { does } = life(w, rng(43));
+    for (let i = 0; i < 40; i++) await does.chat();
+    for (let i = 0; i < 100; i++) await does.message();
+    const net = w.connect();
+    const stored = disk().open().storage;
+    let [commits, room] = [0, 1];
+    const clock = movedClock();
+    const { server, storage, reads, settled } = counted(net.server, { ...stored, commit: async (...args) => {
+      if (commits === room) throw new Error("no space left");
+      commits++;
+      return await stored.commit(...args);
+    } });
+    const copy = await start(w, storage, server, clock.after);
+    await settled();
+    const before = reads();
+    await clock.pass(100_000, settled);
+    if (process.env.COPY_SAY) console.log(JSON.stringify({ reads: reads() - before, waits: clock.waits }));
+    expect(clock.waits).toEqual([1, 2, 4, 8, 16, 32, 60].map((seconds) => seconds * 1_000));
+    // Once per try.
+    expect((reads() - before) % 6).toBe(0);
+    room = Infinity;
+    await clock.pass(60_000, settled);
+    await quiet(copy);
+    await expectSame(w, copy);
+    copy.stop();
+  }, 60_000);
+
   test("something done while Comma starts changes nothing before the disk has been read", async () => {
     const w = world(rng(42));
     const { does, chats, step } = life(w, rng(42));
@@ -1369,7 +1520,8 @@ describe("the device copy ends where the server is", () => {
     const { w, does, chats, question, unsend, shows } = await unsendable(54);
     const { idb, window } = closable();
     const net = w.connect();
-    const copy = await start(w, await window(), net.server);
+    const { after: later, waits } = movedClock();
+    const copy = await start(w, await window(), net.server, later);
     await net.push();
     await quiet(copy);
     // Opened before, so its messages are in memory. The others were never opened, and are read for the next change.
@@ -1383,6 +1535,8 @@ describe("the device copy ends where the server is", () => {
     await quiet(copy);
     expect(shows((await copy.ask(question)).value)).toBe(false);
     await expectSame(w, copy);
+    // Nothing had to be tried again.
+    expect(waits).toEqual([]);
     copy.stop();
 
     const offline = w.connect();
@@ -1650,10 +1804,12 @@ describe("the device copy ends where the server is", () => {
     let failures = 0;
     /** The disk is full just when the damaged copy should go. */
     const fail = () => { if (failures++ === 0) throw new Error("QuotaExceededError"); };
-    const slow = await start(w, { ...storage,
+    const clock = movedClock();
+    const slowly = counted(slowNet.server, { ...storage,
       clear: async () => { fail(); await storage.clear(); },
       commit: async (writes, only) => { if (writes.length > 1 && writes.every(({ value }) => value === null)) fail(); return await storage.commit(writes, only); },
-    }, slowNet.server);
+    });
+    const slow = await start(w, slowly.storage, slowly.server, clock.after);
     await quiet(slow);
     // The other window stores something, so this one has to read the disk again, and one record of several rows is gone.
     await does.message();
@@ -1665,9 +1821,12 @@ describe("the device copy ends where the server is", () => {
     stored.data.delete(key);
     await w.me.mutation(api.comma.triage.setPinned, { conversationId: rows[0]!.conversationId, pinned: false });
     await slowNet.push();
-    await tick(500);
-    expect(failures).toBeGreaterThan(0);
-    const { filled } = slow.status();
+    await until(() => failures > 0);
+    await slowly.settled();
+    // A second later it puts that right by itself.
+    expect(clock.waits).toEqual([1_000]);
+    await clock.pass(1_000, slowly.settled);
+    await quiet(slow);
     slow.stop();
 
     // Whatever the window did meanwhile, the next start is right or says that it is not.
@@ -1678,8 +1837,6 @@ describe("the device copy ends where the server is", () => {
     const answer = await cold.ask(question);
     if (answer.complete) expect(seen(answer.value)).toEqual(seen(await serverSays(w, question)));
     cold.stop();
-    // And the window put it right by itself.
-    expect(filled).toBe(true);
     expect(answer.complete).toBe(true);
   }, 30_000);
 
