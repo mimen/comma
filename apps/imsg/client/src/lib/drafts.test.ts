@@ -4,15 +4,28 @@ import type { ConversationId } from "@shared/types";
 const stored = new Map<string, string>();
 let hydrate: (value: string) => void = () => {};
 const initial = new Promise<string>((resolve) => { hydrate = resolve; });
+let readable = false;
 mock.module("@react-native-async-storage/async-storage", () => ({
   default: {
-    getItem: async (key: string) => key === "imsg.drafts.v2" ? initial : stored.get(key) ?? null,
+    getItem: async (key: string) => {
+      if (!readable) throw new Error("The database could not be opened");
+      return key === "imsg.drafts.v2" ? initial : stored.get(key) ?? null;
+    },
     setItem: async (key: string, value: string) => { stored.set(key, value); },
   },
 }));
 const { confirmDraft, getConfirmedDraft, getDraft, hydrateDrafts, setDraft, subscribeDrafts } = await import("./drafts");
 
 const id = (value: string) => value as ConversationId;
+
+test("drafts that can't be read are not taken for none, and nothing is written over them", async () => {
+  await hydrateDrafts();
+  setDraft(id("typed meanwhile"), "half a sentence");
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  expect(stored.has("imsg.drafts.v2")).toBe(false);
+  expect(getDraft(id("typed meanwhile"))).toBe("half a sentence");
+  readable = true;
+});
 
 test("local edits win over hydration, invalid entries are dropped, and remote writes stay silent", async () => {
   const loading = hydrateDrafts();
@@ -37,6 +50,9 @@ test("local edits win over hydration, invalid entries are dropped, and remote wr
   expect(getConfirmedDraft(id("typed"))).toBeUndefined();
   expect(changes).toEqual(["typed:new edit", "cleared:"]);
   unsubscribe();
+  // The first save after that has everything.
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  expect(Object.keys(JSON.parse(stored.get("imsg.drafts.v2")!) as object).sort()).toEqual(["disk", "remote", "typed", "typed meanwhile"]);
   setDraft(id("blank"), "   ");
   expect(getDraft(id("blank"))).toBe("");
   expect(changes).toHaveLength(2);

@@ -510,7 +510,8 @@ export function useSendWaiting(queued: boolean, route: { platform: Platform }): 
   return queued && (!isWebSocketConnected || executorGone || slow);
 }
 
-export function resetPendingSendsForTests(device: SendStore): void {
+/** As after a restart. Without `device`, the sends are kept where the app keeps them. */
+export function resetPendingSendsForTests(device?: SendStore): void {
   sends = new Map();
   holding.clear();
   neverQueued.clear();
@@ -518,6 +519,6 @@ export function resetPendingSendsForTests(device: SendStore): void {
   failureListeners.clear();
   for (const { release } of kept.values()) release?.();
   kept.clear();
-  store = Promise.resolve(device);
+  store = device ? Promise.resolve(device) : null;
   writes = Promise.resolve();
 }

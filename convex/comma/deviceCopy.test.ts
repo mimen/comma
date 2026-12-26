@@ -8,9 +8,11 @@ import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createDeviceCopy } from "../../apps/imsg/client/src/device-copy";
+import { fakeIndexedDb } from "../../apps/imsg/client/src/device-copy/indexed-db.fixture";
 import { Lines } from "../../apps/imsg/client/src/device-copy/lines";
 import { Table } from "../../apps/imsg/client/src/device-copy/local-db";
 import type { DeviceCopy, DeviceServer, DeviceStorage, Question, StoredWrite } from "../../apps/imsg/client/src/device-copy/port";
+import { openDatabase, webStorage } from "../../apps/imsg/client/src/device-copy/web-storage";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { ALLOWED_EMAIL } from "../_lib/authed";
@@ -1294,6 +1296,118 @@ describe("the device copy ends where the server is", () => {
     expect(shows((await cold.ask(question)).value)).toBe(false);
     await expectSame(w, cold);
     cold.stop();
+  }, 30_000);
+
+  /** The Mac app's own storage, over a database whose connections can be closed under it. */
+  const closable = () => {
+    const idb = fakeIndexedDb();
+    vi.stubGlobal("indexedDB", idb.api);
+    return { idb, window: async () => webStorage(await openDatabase()), records: () => [...idb.disk.get("comma-copy")?.values() ?? []].reduce((sum, rows) => sum + rows.size, 0) };
+  };
+
+  test("a copy whose database was closed under it takes the next changes and stores them", async () => {
+    const { w, does, chats, question, unsend, shows } = await unsendable(54);
+    const { idb, window } = closable();
+    const net = w.connect();
+    const copy = await start(w, await window(), net.server);
+    await net.push();
+    await quiet(copy);
+    // Opened before, so its messages are in memory. The others were never opened, and are read for the next change.
+    expect(shows((await copy.ask(question)).value)).toBe(true);
+    idb.closeAll();
+    for (const chat of chats) expect((await copy.ask({ ask: "messages", conversationId: chat.id, count: 5 })).complete).toBe(true);
+    idb.closeAll();
+    for (let i = 0; i < 8; i++) await does.message();
+    await unsend();
+    await net.push();
+    await quiet(copy);
+    expect(shows((await copy.ask(question)).value)).toBe(false);
+    await expectSame(w, copy);
+    copy.stop();
+
+    const offline = w.connect();
+    offline.up = false;
+    const cold = await start(w, await window(), offline.server);
+    expect(shows((await cold.ask(question)).value)).toBe(false);
+    await expectSame(w, cold);
+    cold.stop();
+  }, 30_000);
+
+  test(`${HISTORIES} random histories in one window or two, with the database closing under them`, async () => {
+    const did = { closed: 0, midWrite: 0, landed: 0, filling: 0 };
+    for (let seed = FIRST_SEED; seed < FIRST_SEED + HISTORIES; seed++) {
+      const random = rng(1_000 + seed);
+      const w = world(random);
+      const { step, does, chats } = life(w, random);
+      for (let i = 0; i < 8; i++) await step();
+      while (chats.length < 3) await does.chat();
+      for (const chat of chats.slice(0, 2)) w.tracked.push({ ask: "messages", conversationId: chat.id, count: 100_000 });
+      const { idb, window } = closable();
+      /** At once, or once the next write has only its answer left to come, whether that write lands or not. */
+      const close = (filling = false) => {
+        did.closed++;
+        if (filling) did.filling++;
+        const told = (["at once", "late", "never"] as const)[Math.floor(random() * 3)]!;
+        if (random() < 0.3) return idb.closeAll(false, told);
+        const landed = random() < 0.5;
+        idb.onLanding(() => {
+          idb.onLanding(null);
+          did.midWrite++;
+          if (landed) did.landed++;
+          idb.closeAll(landed, told);
+        });
+      };
+      const nets = [0, 1].slice(0, random() < 0.5 ? 2 : 1).map(() => w.connect(true));
+      if (random() < 0.5) close(true);
+      const copies = await Promise.all(nets.map(async (net) => await start(w, await window(), net.server)));
+      const screens = copies.map((copy) => watchScreen(w, copy));
+      try {
+        for (let i = 0; i < 20; i++) {
+          await step();
+          if (random() < 0.3) close();
+          if (random() < 0.7) await Promise.all(nets.map((net) => net.push()));
+          if (random() < 0.3) await tick(2);
+        }
+        for (const [i, net] of nets.entries()) {
+          net.late = false;
+          for (const deliver of net.held.splice(0)) deliver();
+          await net.push();
+          await quiet(copies[i]!);
+        }
+        for (const copy of copies) await expectSame(w, copy);
+        expect(screens.flatMap(({ wrong }) => wrong)).toEqual([]);
+        for (const copy of copies) copy.stop();
+        const cold = w.connect();
+        cold.up = false;
+        const reopened = await start(w, await window(), cold.server);
+        await expectSame(w, reopened);
+        reopened.stop();
+      } catch (error) {
+        (error as Error).message = `seed ${seed}: ${(error as Error).message}`;
+        throw error;
+      }
+    }
+    if (process.env.COPY_SAY) console.log(JSON.stringify(did));
+    if (HISTORIES >= 25) for (const [what, count] of Object.entries(did)) expect(count, what).toBeGreaterThan(5);
+  }, 600_000);
+
+  for (const when of ["before the erase", "during it, before it landed", "during it, after it landed"]) test(`access taken away leaves nothing on the disk, without a restart, though the database closed ${when}`, async () => {
+    const { w } = await unsendable(55);
+    const { idb, window, records } = closable();
+    const net = w.connect();
+    const copy = await start(w, await window(), net.server);
+    await net.push();
+    await quiet(copy);
+    await tick(20);
+    expect(records()).toBeGreaterThan(0);
+    if (when === "before the erase") idb.closeAll();
+    else idb.onLanding(() => { idb.onLanding(null); idb.closeAll(when.endsWith("after it landed")); });
+    await net.set(false);
+    net.denied = true;
+    await net.set(true);
+    await until(() => records() === 0);
+    expect(await copy.ask({ ask: "conversations" })).toEqual({ value: [], complete: false });
+    copy.stop();
   }, 30_000);
 
   test("a place that moved without a row while the disk was full is stored too", async () => {

@@ -13,8 +13,7 @@ const { server, setConnected, value, error } = pageServer((message) => page.post
 const follows = new Map<number, () => void>();
 
 async function run(key: Uint8Array): Promise<void> {
-  const db = await openDatabase();
-  const storage = webStorage(db);
+  const storage = webStorage(await openDatabase());
   const copy = createDeviceCopy({
     server,
     storage: {

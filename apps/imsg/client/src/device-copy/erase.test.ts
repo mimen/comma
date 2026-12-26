@@ -5,6 +5,7 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import type { ChatSummary } from "@shared/types";
 import { SHARDS } from "../../../../../convex/comma/followed";
 import { saveChatSnapshot } from "@/lib/chat-snapshot";
+import { fakeIndexedDb } from "./indexed-db.fixture";
 import { startCopy } from "./link";
 import { openDatabase, webCipher, webSecrets, webStorage } from "./web-storage";
 import type { FromWorker, ToWorker } from "./wire";
@@ -13,76 +14,6 @@ import type { FromWorker, ToWorker } from "./wire";
 mock.module("@react-native-async-storage/async-storage", () => ({ default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined, getAllKeys: async () => [] } }));
 
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
-
-/** Enough of IndexedDB for the copy. Like the real one, it won't delete a database someone has open. */
-function fakeIndexedDb() {
-  const disk = new Map<string, Map<string, Map<string, unknown>>>();
-  const connections = new Map<string, number>();
-  type Request = { result?: unknown; error: null; onsuccess?: () => void; onerror?: () => void; onupgradeneeded?: () => void; onblocked?: () => void };
-  const connect = (name: string) => ({
-    objectStoreNames: { contains: (store: string) => disk.get(name)!.has(store) },
-    createObjectStore: (store: string) => { disk.get(name)!.set(store, new Map()); },
-    transaction: () => {
-      const transaction = { oncomplete: undefined as (() => void) | undefined, onabort: undefined as (() => void) | undefined, error: null, abort: () => { over = true; queueMicrotask(() => transaction.onabort?.()); }, objectStore: (store: string) => {
-        const rows = disk.get(name)!.get(store);
-        if (!rows) throw new Error(`no object store ${store}`);
-        const run = (step: () => unknown) => {
-          const request: Request = { error: null };
-          waiting++;
-          queueMicrotask(() => {
-            request.result = step();
-            request.onsuccess?.();
-            waiting--;
-            settle();
-          });
-          return request;
-        };
-        return {
-          get: (key: string) => run(() => rows.get(key)),
-          getAll: () => run(() => [...rows.values()]),
-          getAllKeys: () => run(() => [...rows.keys()]),
-          put: (value: unknown, key: string) => run(() => rows.set(key, value)),
-          delete: (key: string) => run(() => rows.delete(key)),
-          clear: () => run(() => rows.clear()),
-        };
-      } };
-      let waiting = 0;
-      let over = false;
-      const settle = () => queueMicrotask(() => {
-        if (over || waiting > 0) return;
-        over = true;
-        transaction.oncomplete?.();
-      });
-      return transaction;
-    },
-  });
-  return {
-    disk,
-    api: {
-      open: (name: string) => {
-        const request: Request = { error: null };
-        queueMicrotask(() => {
-          const isNew = !disk.has(name);
-          if (isNew) disk.set(name, new Map());
-          connections.set(name, (connections.get(name) ?? 0) + 1);
-          request.result = connect(name);
-          if (isNew) request.onupgradeneeded?.();
-          request.onsuccess?.();
-        });
-        return request;
-      },
-      deleteDatabase: (name: string) => {
-        const request: Request = { error: null };
-        queueMicrotask(() => {
-          if (connections.get(name)) return request.onblocked?.();
-          disk.delete(name);
-          request.onsuccess?.();
-        });
-        return request;
-      },
-    },
-  };
-}
 
 function fakeServer() {
   let version = 1;

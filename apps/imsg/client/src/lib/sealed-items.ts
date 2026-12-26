@@ -56,7 +56,12 @@ function movedFrom(plain: Items, sealed: Items): SealedStore {
 export function sealedItems(plain: Items, keyOf: () => ReturnType<typeof messageCopyKey> = messageCopyKey,
   open: (key: Uint8Array) => Promise<Items> = async (key) => webSecrets(await openDatabase(), await webCipher(key))): SealedStore {
   let opened: Promise<SealedStore> | null = null;
-  const items = () => opened ??= keyOf().then(async (key) => typeof key === "string" ? memoryItems() : movedFrom(plain, await open(key)));
+  const items = () => opened ??= keyOf().then(async (key) => typeof key === "string" ? memoryItems() : movedFrom(plain, await open(key)))
+    .catch((error: unknown) => {
+      // The next to ask tries again: one failure at the start must not last as long as the page.
+      opened = null;
+      throw error;
+    });
   return {
     getItem: async (name) => await (await items()).getItem(name),
     setItem: async (name, value) => await (await items()).setItem(name, value),
