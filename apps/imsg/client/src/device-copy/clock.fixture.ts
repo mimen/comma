@@ -5,6 +5,7 @@ export function fakeClock(start = Date.UTC(2026, 11, 23, 18, 0, 0)) {
   let nextId = 1;
   return {
     now: () => time,
+    waiting: () => timers.size,
     after: (ms: number, run: () => void) => {
       const id = nextId++;
       timers.set(id, { at: time + ms, run });

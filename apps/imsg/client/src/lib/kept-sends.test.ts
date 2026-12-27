@@ -1,8 +1,8 @@
 /** Waiting sends on the device when its database fails: WebKit closes it, and can end it again while it is opened anew. */
-import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
-import { stat } from "node:fs/promises";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import type { ConversationId } from "@shared/types";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import { fakeIndexedDb } from "@/device-copy/indexed-db.fixture";
 import { openDatabase, webCipher, webSecrets } from "@/device-copy/web-storage";
 import type { SendClient } from "./pending-sends";
@@ -18,13 +18,20 @@ mock.module("@react-native-async-storage/async-storage", () => ({ default: {
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 const ALEX = "conv-alex" as ConversationId;
 const alex = { conversationId: ALEX, isGroup: false, route: { platform: "imessage" as const, accountId: null, imessage: { chatGuid: "iMessage;-;+16195550101" } } };
-const before = new Map(["indexedDB", "window", "document", "navigator"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+const before = new Map(["indexedDB", "window", "document", "navigator", "setTimeout", "clearTimeout"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
 const setGlobal = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
+const { setTimeout: realTimeout } = globalThis;
+const { now: realNow } = Date;
+/** Not Bun's: 1.3 fakes a `setTimeout` kept from before too, and one moved on by more than the machine has been running, as on GitHub, never rests again. */
+let clock = fakeClock();
 let idb = fakeIndexedDb();
 let sent: string[] = [];
 beforeEach(() => {
-  jest.useFakeTimers();
+  clock = fakeClock();
+  Date.now = () => clock.now();
+  setGlobal("setTimeout", (run: () => void, ms = 0) => clock.after(ms, run));
+  setGlobal("clearTimeout", (clear?: () => void) => clear?.());
   idb = fakeIndexedDb();
   sent = [];
   plain.clear();
@@ -34,14 +41,14 @@ beforeEach(() => {
   setGlobal("document", { querySelector: () => null });
 });
 afterEach(() => {
-  jest.useRealTimers();
+  Date.now = realNow;
   for (const [name, was] of before) if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name);
 });
 
 let starts = 0;
 /** Comma as it starts. Whatever an earlier one still had to do is gone with it. */
 async function start() {
-  jest.clearAllTimers();
+  clock = fakeClock(clock.now());
   return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
 }
 const client = (isWebSocketConnected: boolean) => ({
@@ -51,17 +58,13 @@ const client = (isWebSocketConnected: boolean) => ({
 }) as unknown as SendClient;
 /** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
 const settled = async () => {
-  const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), jest.getTimerCount()]);
-  // While the clock is faked, Bun 1.3 fakes a `setTimeout` kept from before too, and on Linux it can sleep through a
-  // `setImmediate`. A file that has been looked up always wakes it.
-  for (let before = seen(), still = 0, looks = 0; still < 20; still++, looks++) {
-    if (looks === 5_000) throw new Error(`never settles: ${before}, then ${seen()}`);
-    Bun.sleepSync(2);
-    await stat(import.meta.path);
+  const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), clock.waiting()]);
+  for (let before = seen(), still = 0; still < 20; still++) {
+    await new Promise((resolve) => realTimeout(resolve, 2));
     if (before !== seen()) [before, still] = [seen(), 0];
   }
 };
-const pass = async (ms: number) => { jest.advanceTimersByTime(ms); await settled(); };
+const pass = async (ms: number) => { clock.advance(ms); await settled(); };
 /** Whether anything is tried again, however seldom. Counting timers would count those that other tests left in this process. */
 const triesAgain = async () => {
   const before = idb.asked();
@@ -144,8 +147,8 @@ test("the mark holds the send's key and a time and nothing else, and is gone aft
   expect([...plain]).toEqual([[`imsg.endedSend.v1:${clientKey}`, String(Date.now())]]);
   await pass(60_000);
   expect(marks()).toHaveLength(1);
-  // Not by setting the clock: Bun 1.3 forgets that at the next step.
-  await pass(24 * 60 * 60_000);
+  clock.sleep(24 * 60 * 60_000);
+  await pass(60_000);
   await pass(60_000);
   expect({ marks: marks(), triesAgain: await triesAgain() }).toEqual({ marks: [], triesAgain: false });
 });
