@@ -1182,7 +1182,7 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
-  for (const raised of [false, true]) test(`a conversation the disk can't read holds back later changes, and every answer says so until it can${raised ? ", also in a copy made anew over a log with another number of shards" : ""}`, async () => {
+  test("a conversation the disk can't read holds back later changes: the copy says that it is behind, and shows what it has without a connection", async () => {
     const w = world(rng(42));
     const { does, chats, sent } = life(w, rng(42));
     for (let i = 0; i < 3; i++) await does.chat();
@@ -1192,25 +1192,12 @@ describe("the device copy ends where the server is", () => {
     const { storage } = disk().open();
     const net = w.connect();
     let readable = true;
-    const { length: shards } = (await w.me.query(api.comma.copy.follow, {})).place;
-    let more: number[] = [];
-    const ask = (args: Record<string, unknown>) => Array.isArray(args.after) ? { ...args, after: args.after.slice(0, shards) } : args;
-    const said = (value: unknown) => value && typeof value === "object" && "place" in value ? { ...value, place: [...value.place as number[], ...more] } : value;
-    const server: DeviceServer = { ...net.server, query: async (name, args) => said(await net.server.query(name, ask(args))),
-      watch: (name, args, onValue, onError) => net.server.watch(name, ask(args), (value) => { onValue(said(value)); }, onError) };
     const copy = await start(w, { ...storage, get: async (store, key) => {
       if (!readable && store === "messages" && key === broken.id) throw new Error("The record could not be read");
       return await storage.get(store, key);
-    } }, server);
+    } }, net.server);
     await net.push();
     await quiet(copy);
-    if (raised) {
-      more = [0];
-      await w.t.mutation(internal.comma.copy.raiseVersion, {});
-      await net.push();
-      await until(() => !copy.status().filled);
-      await quiet(copy);
-    }
     await copy.ask(question);
     const screen = watchScreen(w, copy);
     const last: Record<string, boolean> = {};
@@ -1226,14 +1213,19 @@ describe("the device copy ends where the server is", () => {
       await net.push();
     };
     await change(broken, { text: "changed", edited: true });
-    await until(() => last.messages === false && last.conversations === false);
+    await until(() => !copy.status().caughtUp);
     await change(open, { retracted: true });
     await tick(50);
-    expect({ last, status: copy.status() }).toEqual({ last: { messages: false, conversations: false }, status: { loaded: true, filled: false, caughtUp: false } });
-    // One it has no answer for says so too, or the screen would keep what it was told before.
-    expect((await copy.ask({ ask: "messages", conversationId: broken.id, count: 50 })).complete).toBe(false);
+    const whole = { messages: true, conversations: true };
+    expect({ last, status: copy.status() }).toEqual({ last: whole, status: { loaded: true, filled: true, caughtUp: false } });
+    await net.set(false);
+    await tick(50);
+    expect({ last, opened: (await copy.ask(question)).complete }).toEqual({ last: whole, opened: true });
+    // The one it can't read is told as an error, and never as empty.
+    await expect(copy.ask({ ask: "messages", conversationId: broken.id, count: 50 })).rejects.toThrow("could not be read");
 
     readable = true;
+    await net.set(true);
     await quiet(copy);
     await until(() => last.messages === true && last.conversations === true);
     await expectSame(w, copy);

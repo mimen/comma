@@ -70,9 +70,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
   /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
   let answeredSince = false;
   const stopStatus = link.onStatus(() => {
-    const { filled } = status;
     status = link.status();
-    if (filled && !status.filled) sideBySide?.gaveWay();
     if (status.caughtUp) {
       answeredSince = false;
       sideBySide?.caughtUp();

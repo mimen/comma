@@ -163,7 +163,7 @@ class Copy implements DeviceCopy {
   private needs = NOTHING;
   /** A step that fills or follows is in the queue, or waiting to try again. */
   private fillWaits = false;
-  /** The newest place already shown, if the disk has been read again since, or told of by the server and not taken in. */
+  /** The newest place already shown, if the disk has been read again since. */
   private known: Pick<Meta, "version" | "place"> | null = null;
   private caughtUp = false;
   /** How many times in a row the server said this device may not read. */
@@ -500,7 +500,6 @@ class Copy implements DeviceCopy {
     if (first.version === meta.version && !reaches(meta.place, after)) return;
     // Late, repeated or out of order: the copy already has all of it.
     if (first.version < meta.version || (first.version === meta.version && !first.refill && !reaches(first.place, meta.place))) return;
-    let { place } = first;
     try {
       // The rest takes other reads, and while they last the server already answers with what the copy lacks.
       if (first.more) this.setCaughtUp(false);
@@ -513,27 +512,16 @@ class Copy implements DeviceCopy {
         await this.putRight();
         return await this.fillAndWatch();
       }
-      place = all.place;
-      const moved = !reaches(meta.place, place);
-      if (all.changes.length > 0 || moved) await this.apply(all.changes, all.urls, { ...meta, place });
+      const moved = !reaches(meta.place, all.place);
+      if (all.changes.length > 0 || moved) await this.apply(all.changes, all.urls, { ...meta, place: all.place });
       if (moved) this.watch();
       this.setCaughtUp(this.deps.server.connected());
     } catch (error) {
-      if (!(error instanceof Replaced) && !(error instanceof Damaged)) this.lack({ version: first.version, place });
+      // No later change gets past one that can't be taken in, so the copy is behind until it is. What it holds is still
+      // whole, as of an earlier moment: connected, the server's answers win, and without a connection it is all there is.
+      this.setCaughtUp(false);
       throw error;
     }
-  }
-
-  /**
-   * A change could not be taken in: one of its pages could not be read from the server, or the disk failed, for example
-   * because one conversation in it can't be read. No later change gets past it, so until it is in, every answer says that it
-   * lacks something and the screens show the server's.
-   */
-  private lack(told: Pick<Meta, "version" | "place">): void {
-    const wasCurrent = this.isCurrent();
-    this.know(told);
-    this.setCaughtUp(false);
-    if (wasCurrent) this.changed();
   }
 
   /** All of an answer that came in parts. Applying one part would show a moment the server was never in. Null: fill again. */
@@ -658,7 +646,7 @@ class Copy implements DeviceCopy {
     return version < this.known.version || (version === this.known.version && !reaches(place, this.known.place));
   }
 
-  /** False while the copy is behind something it has already shown, or knows that it lacks. */
+  /** False while the copy is behind something it has already shown. */
   private isCurrent(): boolean {
     if (!this.meta?.filled || this.damaged || this.needs !== NOTHING) return false;
     return !this.isBehind(this.meta);

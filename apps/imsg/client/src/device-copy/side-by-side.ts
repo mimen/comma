@@ -23,7 +23,7 @@ export interface SideBySideDay {
   shortDiffs: number;
   longDiffs: number;
   fallenBackAt?: number;
-  /** How often the copy gave way without a difference: it was left behind, or said itself that it lacks something. */
+  /** How often the copy was left behind: it gave way without a difference. */
   gaveWay?: number;
 }
 
@@ -77,8 +77,6 @@ export interface SideBySide {
   behind(still: () => boolean): void;
   caughtUp(): void;
   isLeftBehind(): boolean;
-  /** Counts that the copy said itself that it can't answer. Until `caughtUp` that and being left behind count once. */
-  gaveWay(): void;
   isFallenBack(): boolean;
   subscribe(listener: () => void): () => void;
   plantDifference(key: string | null): void;
@@ -247,7 +245,6 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
   let dirty = false;
   let cancelFlush: (() => void) | null = null;
   let leftBehind = false;
-  let hasGivenWay = false;
   let cancelBehind: (() => void) | null = null;
 
   const listeners = new Set<() => void>();
@@ -356,14 +353,6 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     return deps.plantedDiff?.(key) ?? false;
   };
 
-  const gaveWay = () => {
-    if (hasGivenWay) return;
-    hasGivenWay = true;
-    const day = todayBucket();
-    day.gaveWay = (day.gaveWay ?? 0) + 1;
-    schedulePersist();
-  };
-
   const behind = (still: () => boolean) => {
     if (leftBehind || cancelBehind) return;
     const since = now();
@@ -373,7 +362,9 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
       // Timers stand still while the machine sleeps, and the copy with them.
       if (now() - since > 2 * LONG_DIFF_MS) return behind(still);
       leftBehind = true;
-      gaveWay();
+      const day = todayBucket();
+      day.gaveWay = (day.gaveWay ?? 0) + 1;
+      schedulePersist();
       notify();
     });
   };
@@ -467,15 +458,12 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     caughtUp(): void {
       cancelBehind?.();
       cancelBehind = null;
-      hasGivenWay = false;
       if (!leftBehind) return;
       leftBehind = false;
       notify();
     },
 
     isLeftBehind: () => leftBehind,
-
-    gaveWay,
 
     isFallenBack(): boolean {
       return fallenBack;

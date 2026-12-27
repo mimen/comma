@@ -16,6 +16,10 @@ function madeUpServer() {
   const rows = new Map<string, Row>();
   const log: string[] = [];
   const watches = new Set<() => void>();
+  const listeners = new Set<() => void>();
+  let up = true;
+  /** The connection goes when a further page is asked for. */
+  let dropsAtPage = false;
   const chat = { chatGuid: "iMessage;-;+15550100001", service: "iMessage", error: 0, isAssociatedMessage: false };
   rows.set("c1", { _id: "c1", _creationTime: 1, platform: "imessage", conversationKey: "dm:+15550100001", primaryChatGuid: chat.chatGuid, chatGuids: [chat.chatGuid], displayName: "Alex", kind: "dm", isGroup: false,
     participants: [{ address: "+15550100001", name: "Alex" }], lastMessageAt: 1, isSpam: false, updatedAt: 1 });
@@ -26,7 +30,15 @@ function madeUpServer() {
     const page = log.slice(from, from! + PAGE);
     return { version: 1, place: [from! + page.length], rows: page.map((id) => ({ table: tableOf(id), id, row: rows.get(id) })), urls: {}, more: from! + page.length < log.length, refill: false };
   };
+  const connect = (next: boolean) => {
+    up = next;
+    for (const run of listeners) run();
+    if (up) for (const tell of watches) tell();
+  };
   return {
+    connect,
+    dropAtPage: () => { dropsAtPage = true; },
+    isUp: () => up,
     write: (count: number) => {
       for (let i = 0; i < count; i++) {
         const at = rows.size;
@@ -34,22 +46,30 @@ function madeUpServer() {
           isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 1, imessage: chat });
         log.push(`m${at}`);
       }
-      for (const tell of watches) tell();
+      if (up) for (const tell of watches) tell();
     },
     device: (fails: () => boolean = () => false): DeviceServer => ({
       query: async (name, args) => {
         if (fails()) throw new Error("Server Error");
+        if (dropsAtPage && up) {
+          dropsAtPage = false;
+          connect(false);
+        }
+        if (!up) throw new Error("The connection dropped");
         return read(name, args);
       },
       watch: (name, args, onValue) => {
-        const tell = () => queueMicrotask(() => { if (watches.has(tell)) onValue(read(name, args)); });
+        const tell = () => queueMicrotask(() => { if (up && watches.has(tell)) onValue(read(name, args)); });
         watches.add(tell);
         tell();
         return () => { watches.delete(tell); };
       },
       mutate: async () => null,
-      connected: () => true,
-      onConnection: () => () => {},
+      connected: () => up,
+      onConnection: (run) => {
+        listeners.add(run);
+        return () => { listeners.delete(run); };
+      },
     }),
   };
 }
@@ -71,29 +91,66 @@ function memory(): DeviceStorage {
   };
 }
 
-test("a change whose further page the server can't give for half a minute is no difference, and the copy is used again once it is in", async () => {
+const cipher = { seal: async (bytes: Uint8Array) => bytes, open: async (bytes: Uint8Array) => bytes };
+
+function movedClock() {
   let time = 0;
   const timers = new Map<() => void, number>();
-  const after = (ms: number, run: () => void) => {
-    const timer = () => { timers.delete(timer); run(); };
-    timers.set(timer, time + ms);
-    return () => { timers.delete(timer); };
+  return {
+    now: () => time,
+    after: (ms: number, run: () => void) => {
+      const timer = () => { timers.delete(timer); run(); };
+      timers.set(timer, time + ms);
+      return () => { timers.delete(timer); };
+    },
+    pass: async (seconds: number) => {
+      for (let i = 0; i < seconds; i++) {
+        time += 1_000;
+        for (const [timer, at] of [...timers]) if (at <= time) timer();
+        await settled();
+      }
+    },
   };
-  const second = async () => {
-    time += 1_000;
-    for (const [timer, at] of [...timers]) if (at <= time) timer();
-    await settled();
-  };
-  const cipher = { seal: async (bytes: Uint8Array) => bytes, open: async (bytes: Uint8Array) => bytes };
+}
+
+test("a connection lost while the further pages are read leaves on screen, and lets be opened, all that the device has", async () => {
+  const { now, after, pass } = movedClock();
+  const server = madeUpServer();
+  server.write(5);
+  const copy = createDeviceCopy({ server: server.device(), storage: memory(), cipher, now, after });
+  await copy.start();
+  await settled();
+  const question: Question = { ask: "messages", conversationId: "c1", count: 50 };
+  const told: boolean[] = [];
+  copy.follow(question, ({ complete }) => { told.push(complete); });
+  await settled();
+  // A night asleep, and awake again the connection lasts for one answer.
+  server.connect(false);
+  server.write(PAGE + 20);
+  server.dropAtPage();
+  server.connect(true);
+  await settled();
+  expect(server.isUp()).toBe(false);
+  await pass(30);
+  expect({ told, opened: (await copy.ask(question)).complete, status: copy.status() }).toEqual({ told: [true], opened: true, status: { loaded: true, filled: true, caughtUp: false } });
+  server.connect(true);
+  await settled();
+  expect(copy.status().caughtUp).toBe(true);
+  expect(((await copy.ask(question)).value as { rows: unknown[] }).rows).toHaveLength(50);
+  copy.stop();
+}, 30_000);
+
+test("a change whose further page the server can't give for half a minute is no difference, and the copy is used again once it is in", async () => {
+  const { now, after, pass } = movedClock();
   const server = madeUpServer();
   server.write(5);
   let failing = false;
-  const copy = createDeviceCopy({ server: server.device(() => failing), storage: memory(), cipher, now: () => time, after });
+  const copy = createDeviceCopy({ server: server.device(() => failing), storage: memory(), cipher, now, after });
   // A second copy that nothing fails for says what the server would.
-  const truth = createDeviceCopy({ server: server.device(), storage: memory(), cipher, now: () => time, after });
+  const truth = createDeviceCopy({ server: server.device(), storage: memory(), cipher, now, after });
   await Promise.all([copy.start(), truth.start()]);
   await settled();
-  const beside = createSideBySide({ store: null, now: () => time, after, flushAfterMs: 0 });
+  const beside = createSideBySide({ store: null, now, after, flushAfterMs: 0 });
   const runtime = createCopyRuntime(copy, beside, () => true);
   const question: Question = { ask: "messages", conversationId: "c1", count: 50 };
   const key = JSON.stringify(question);
@@ -114,11 +171,11 @@ test("a change whose further page the server can't give for half a minute is no 
   const used: boolean[] = [];
   for (let i = 0; i < 30; i++) {
     used.push(await usesCopy());
-    await second();
+    await pass(1);
   }
   expect({ used: used.filter(Boolean).length, caughtUp: copy.status().caughtUp }).toEqual({ used: 0, caughtUp: false });
   failing = false;
-  for (let i = 0; i < 32; i++) await second();
+  await pass(32);
   expect(await usesCopy()).toBe(true);
   expect((await copy.ask(question)).value).toEqual((await truth.ask(question)).value);
   const days = Object.values(beside.readRecord().days);
@@ -127,4 +184,4 @@ test("a change whose further page the server can't give for half a minute is no 
   runtime.dispose();
   copy.stop();
   truth.stop();
-});
+}, 30_000);

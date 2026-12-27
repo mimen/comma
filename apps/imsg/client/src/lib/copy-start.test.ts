@@ -267,12 +267,4 @@ describe("copy-start reactive singleton", () => {
     expect(serverAnswers()).toBe(true);
     runtime.dispose();
   });
-
-  test("a copy that says it lacks something is counted, so that it doesn't go unnoticed", () => {
-    const { runtime, fake, level, record } = behindTheServer();
-    fake.emitStatus({ loaded: true, filled: false, caughtUp: false });
-    fake.emitStatus(level);
-    expect(record()).toEqual({ longDiffs: 0, gaveWay: 1 });
-    runtime.dispose();
-  });
 });
