@@ -142,10 +142,15 @@ test("the page knows what the server has told it and the copy has not taken in, 
     pass(200);
     expect([link.isArriving!(), calls]).toEqual([false, ended + 1]);
     online(true);
+    pass(5_000);
+    expect(link.levelFor!()).toBe(0);
     says({ type: "status", status: { ...status }, place: [7] });
+    pass(400);
+    expect(link.levelFor!(), "since it has taken in what the server told").toBe(400);
     more = true;
     change(8);
     expect([isLevel(), link.isArriving!()], "its further pages need the connection").toEqual([false, false]);
+    expect(link.levelFor!()).toBe(0);
     ended = calls;
     online(false);
     expect([clock.timers.length, calls]).toEqual([0, ended + 1]);
@@ -157,8 +162,12 @@ test("the page knows what the server has told it and the copy has not taken in, 
     expect([isLevel(), link.isArriving!()]).toEqual([false, false]);
     says({ type: "status", status: { ...status, caughtUp: false }, place: [8] });
     expect(isLevel(), "the copy says that it is behind, from where it was").toBe(false);
+    pass(300);
+    expect(link.levelFor!(), "one part of a change is not all of it").toBe(0);
     says({ type: "status", status: { ...status }, place: [9] });
     expect(isLevel()).toBe(true);
+    pass(300);
+    expect(link.levelFor!()).toBe(300);
     [more, within] = [false, undefined];
   } finally {
     Date.now = real.now;

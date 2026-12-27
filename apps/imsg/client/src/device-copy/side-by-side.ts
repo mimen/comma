@@ -10,7 +10,7 @@ import { VIEWS_VERSION } from "@shared/views-version";
 
 export const SIDE_BY_SIDE_KEY = "comma.sideBySide.v1";
 export const LONG_DIFF_MS = 10_000;
-/** How often a copy that is behind is looked at. */
+/** How often a copy that is behind, or set aside, is looked at. */
 const LOOK_MS = 1_000;
 const KEEP_DAYS = 45;
 const MAX_CONVERSATIONS_PER_DAY = 5_000;
@@ -25,7 +25,7 @@ export interface SideBySideDay {
   shortDiffs: number;
   longDiffs: number;
   fallenBackAt?: number;
-  /** How often the copy was left behind: it gave way without a difference. */
+  /** How often the copy was set aside for a while: it was behind, or it differed while it still lacked something. */
   gaveWay?: number;
 }
 
@@ -72,12 +72,19 @@ export interface SideBySide {
   clearKey(key: string): void;
   setReady(ready: boolean): void;
   /**
+   * `isSettled` says whether the copy has had everything the server told for a while. Ten seconds of difference end its use
+   * for good at such a moment. At any other it may only be slow, and is set aside until it is settled: if it agrees by
+   * then, it is used again, and if not, it is given up right away.
+   */
+  countWhile(isSettled: () => boolean): void;
+  /**
    * The server has answered and the copy is behind it. If `still` holds for ten seconds, whatever the reason, the copy is
    * left behind until `caughtUp`. That is no difference and ends nothing for good: after a week asleep a copy can need
    * longer than that. Once `still` no longer holds, as when the connection is lost, the ten seconds are over.
    */
   behind(still: () => boolean): void;
   caughtUp(): void;
+  /** Whether the copy is set aside for now, for either reason: nothing new is asked of it, and the screens stay with the server. */
   isLeftBehind(): boolean;
   isFallenBack(): boolean;
   subscribe(listener: () => void): () => void;
@@ -248,9 +255,14 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
   let cancelFlush: (() => void) | null = null;
   let leftBehind = false;
   let cancelBehind: (() => void) | null = null;
+  /** It differed for ten seconds while it still lacked something, so it is slow or wrong. */
+  let doubted = false;
+  let isSettled = () => true;
 
   const listeners = new Set<() => void>();
-  const activeDiffs = new Map<string, { startedAt: number; cancel: () => void }>();
+  /** What differs, and since when that has been watched without a gap. */
+  const differing = new Map<string, number>();
+  let cancelWatch: (() => void) | null = null;
   const lastSignature = new Map<string, string>();
   const dayConvSets = new Map<string, Set<string>>();
   /** The IDs of each day before they were hashed, so a list of thousands is hashed once a day and not at every change. In memory only. */
@@ -329,13 +341,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     schedulePersist();
   };
 
-  const tripLongDiff = (key: string, deferNotify = false) => {
-    const active = activeDiffs.get(key);
-    if (active) {
-      active.cancel();
-      activeDiffs.delete(key);
-    }
-    if (fallenBack) return;
+  const fallBack = () => {
     const at = now();
     const day = todayBucket();
     day.longDiffs++;
@@ -343,28 +349,63 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     record.fallenBackAt = at;
     if (server) record.fallenBackVersion = server.version;
     fallenBack = true;
-    for (const entry of activeDiffs.values()) entry.cancel();
-    activeDiffs.clear();
+    doubted = false;
+    differing.clear();
     persistNow();
-    if (deferNotify) queueMicrotask(notify);
-    else notify();
+    notify();
+  };
+
+  const isLeftBehind = () => leftBehind || doubted;
+  /** Once, also when it is set aside for one reason after the other. */
+  const noteGaveWay = () => {
+    if (isLeftBehind()) return;
+    const day = todayBucket();
+    day.gaveWay = (day.gaveWay ?? 0) + 1;
+    schedulePersist();
   };
 
   /**
-   * Timers stand still while the machine sleeps, and the copy with them. Much later than something was due, the time in
-   * between says nothing about the copy.
+   * Timers stand still while the machine sleeps, and the copy with them. When a look comes much later than it was set for,
+   * the time since the last one says nothing about the copy.
    */
-  const isUnwatched = (since: number, due: number) => now() - since > 2 * due + LOOK_MS;
+  const isUnwatched = (last: number, ms = LOOK_MS) => now() - last > ms + 2 * LOOK_MS;
 
-  /** Starts anew when the machine has slept meanwhile, so that only a difference that really lasts ends the use of the copy. */
-  const startDiff = (key: string) => {
-    activeDiffs.get(key)?.cancel();
-    const startedAt = now();
-    const cancel = after(LONG_DIFF_MS + 1, () => {
-      if (isUnwatched(startedAt, LONG_DIFF_MS)) startDiff(key);
-      else tripLongDiff(key);
+  const judge = () => {
+    const lasts = [...differing.values()].some((since) => now() - since >= LONG_DIFF_MS);
+    if (lasts && isSettled()) return fallBack();
+    if (lasts && !doubted) {
+      noteGaveWay();
+      doubted = true;
+      notify();
+    } else if (doubted && differing.size === 0 && isSettled()) {
+      doubted = false;
+      notify();
+    }
+  };
+
+  const watch = () => {
+    if (cancelWatch) return;
+    const last = now();
+    // Nothing can be said of it before the oldest difference has lasted long enough.
+    const ms = doubted ? LOOK_MS : Math.min(...differing.values()) + LONG_DIFF_MS - last;
+    cancelWatch = after(ms, () => {
+      cancelWatch = null;
+      if (isUnwatched(last, ms)) for (const key of differing.keys()) differing.set(key, now());
+      else judge();
+      if (!fallenBack && (doubted || differing.size > 0)) watch();
     });
-    activeDiffs.set(key, { startedAt, cancel });
+  };
+  const stopWatch = () => {
+    cancelWatch?.();
+    cancelWatch = null;
+  };
+
+  /** The two agree again, or the screen that compared them is gone. */
+  const endDifference = (key: string) => {
+    if (!differing.delete(key)) return;
+    todayBucket().shortDiffs++;
+    schedulePersist();
+    if (differing.size === 0 && !doubted) stopWatch();
   };
 
   const isPlanted = (key: string): boolean => {
@@ -380,26 +421,25 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
       cancelBehind = after(LOOK_MS, () => {
         cancelBehind = null;
         if (!still()) return;
-        seconds = isUnwatched(before, LOOK_MS) ? 0 : seconds + 1;
+        seconds = isUnwatched(before) ? 0 : seconds + 1;
         if (seconds * LOOK_MS < LONG_DIFF_MS) return look();
+        noteGaveWay();
         leftBehind = true;
-        const day = todayBucket();
-        day.gaveWay = (day.gaveWay ?? 0) + 1;
-        schedulePersist();
         notify();
       });
     };
     look();
   };
 
-  const cancelAllActive = () => {
-    for (const entry of activeDiffs.values()) entry.cancel();
-    activeDiffs.clear();
+  const forgetDifferences = () => {
+    differing.clear();
+    stopWatch();
   };
 
   const clearFallback = () => {
-    cancelAllActive();
+    forgetDifferences();
     fallenBack = false;
+    doubted = false;
     delete record.fallenBackAt;
     delete record.fallenBackVersion;
     persistNow();
@@ -410,20 +450,19 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     compare({ key, conversationIds, platforms, copyValue, liveValue, ready }: CompareInput): CompareResult {
       if (fallenBack) return { useCopy: false, differed: false, fallenBack: true };
       if (!ready) {
-        const active = activeDiffs.get(key);
-        if (active) {
-          active.cancel();
-          activeDiffs.delete(key);
-        }
-        return { useCopy: true, differed: false, fallenBack: false };
+        differing.delete(key);
+        return { useCopy: !doubted, differed: false, fallenBack: false };
       }
+      // Goes on after a lost connection.
+      if (doubted) watch();
 
       const planted = isPlanted(key);
       const read = lastRead.get(key);
       const [copyJson, liveJson] = read && read.copyValue === copyValue && read.liveValue === liveValue ? read.keys : compareKeys(copyValue, liveValue);
       lastRead.set(key, { copyValue, liveValue, keys: [copyJson, liveJson] });
       const equal = !planted && copyJson === liveJson;
-      if (!sameViews) return { useCopy: equal, differed: !equal, fallenBack: false };
+      const result = { useCopy: equal && !doubted, differed: !equal, fallenBack: false };
+      if (!sameViews) return result;
       const sig = `${planted ? "P" : "E"}:${copyJson}\0${liveJson}`;
       const isNewSample = lastSignature.get(key) !== sig;
       if (isNewSample) {
@@ -431,46 +470,26 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
         recordComparison(conversationIds, platforms, copyValue);
       }
 
-      if (equal) {
-        const active = activeDiffs.get(key);
-        if (active) {
-          active.cancel();
-          activeDiffs.delete(key);
-          if (now() - active.startedAt > LONG_DIFF_MS && !isUnwatched(active.startedAt, LONG_DIFF_MS)) {
-            tripLongDiff(key, true);
-            return { useCopy: false, differed: true, fallenBack: true };
-          }
-          todayBucket().shortDiffs++;
-          schedulePersist();
-        }
-        return { useCopy: true, differed: false, fallenBack: false };
+      if (equal) endDifference(key);
+      else if (!differing.has(key)) {
+        differing.set(key, now());
+        watch();
       }
-
-      const active = activeDiffs.get(key);
-      if (!active || isUnwatched(active.startedAt, LONG_DIFF_MS)) startDiff(key);
-      else if (now() - active.startedAt > LONG_DIFF_MS) {
-        tripLongDiff(key, true);
-        return { useCopy: false, differed: true, fallenBack: true };
-      }
-      return { useCopy: false, differed: true, fallenBack };
+      return result;
     },
 
     clearKey(key: string): void {
-      const active = activeDiffs.get(key);
-      if (active) {
-        active.cancel();
-        activeDiffs.delete(key);
-        if (!fallenBack) {
-          todayBucket().shortDiffs++;
-          schedulePersist();
-        }
-      }
+      endDifference(key);
       lastSignature.delete(key);
       lastRead.delete(key);
     },
 
     setReady(ready: boolean): void {
-      if (!ready) cancelAllActive();
+      if (!ready) forgetDifferences();
+    },
+
+    countWhile(next: () => boolean): void {
+      isSettled = next;
     },
 
     behind,
@@ -478,12 +497,13 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     caughtUp(): void {
       cancelBehind?.();
       cancelBehind = null;
+      if (doubted) watch();
       if (!leftBehind) return;
       leftBehind = false;
       notify();
     },
 
-    isLeftBehind: () => leftBehind,
+    isLeftBehind,
 
     isFallenBack(): boolean {
       return fallenBack;
@@ -506,7 +526,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
       server = terms;
       sameViews = terms?.views === views;
       if (!sameViews) {
-        cancelAllActive();
+        differing.clear();
         lastSignature.clear();
       }
       if (!terms || !fallenBack) return;

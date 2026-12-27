@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { fakeClock } from "./clock.fixture";
 import {
   canonicalCompareJson,
   compareKeys,
@@ -17,31 +18,6 @@ function memoryStore(): SideBySideStore & { raw(): string | null } {
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => { data.set(key, value); },
     raw: () => data.get(SIDE_BY_SIDE_KEY) ?? null,
-  };
-}
-
-function fakeClock(start = Date.UTC(2026, 11, 23, 18, 0, 0)) {
-  let time = start;
-  const timers = new Map<number, { at: number; run: () => void }>();
-  let nextId = 1;
-  return {
-    now: () => time,
-    after: (ms: number, run: () => void) => {
-      const id = nextId++;
-      timers.set(id, { at: time + ms, run });
-      return () => { timers.delete(id); };
-    },
-    /** Time goes by and the timers stand still. The ones that are due go off with the next `advance`. */
-    sleep(ms: number) { time += ms; },
-    advance(ms: number) {
-      time += ms;
-      for (const [id, entry] of [...timers]) {
-        if (entry.at <= time) {
-          timers.delete(id);
-          entry.run();
-        }
-      }
-    },
   };
 }
 
@@ -287,6 +263,178 @@ describe("side-by-side comparator", () => {
         expect(sbs.isFallenBack()).toBe(true);
       }
     }
+  });
+
+  test("a timer that goes off half a second late is no sleep", () => {
+    const clock = fakeClock();
+    const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
+    sbs.compare(differ);
+    clock.sleep(10_500);
+    clock.advance(0);
+    expect(sbs.isFallenBack()).toBe(true);
+  });
+
+  /** A copy that has not had everything for a moment until the test says so, and what a screen makes of it. */
+  function unsettled() {
+    const clock = fakeClock();
+    let looks = 0;
+    const after: typeof clock.after = (ms, run) => clock.after(ms, () => { looks++; run(); });
+    const sbs = createSideBySide({ store: memoryStore(), now: clock.now, after, flushAfterMs: 0 });
+    let settled = false;
+    sbs.countWhile(() => settled);
+    return {
+      clock, sbs,
+      looks: () => looks,
+      settle: (next: boolean) => { settled = next; },
+      draw: (copyValue: string, liveValue: string, key = "conversations") => sbs.compare({ key, copyValue: [copyValue], liveValue: [liveValue], ready: true }).useCopy,
+      state: () => {
+        const { gaveWay = 0, longDiffs = 0 } = Object.values(sbs.readRecord().days)[0] ?? {};
+        return { aside: sbs.isLeftBehind(), forGood: sbs.isFallenBack(), gaveWay, longDiffs };
+      },
+    };
+  }
+
+  test("a copy that differs for ten seconds and still lacks something is set aside, and used again once it is level and agrees", () => {
+    const { clock, settle, draw, state } = unsettled();
+    draw("old", "new");
+    clock.advance(4_000);
+    draw("another", "one", "conversation:c1");
+    clock.advance(5_999);
+    expect(state()).toEqual({ aside: false, forGood: false, gaveWay: 0, longDiffs: 0 });
+    draw("one", "one", "conversation:c1");
+    clock.advance(1);
+    expect(state()).toEqual({ aside: true, forGood: false, gaveWay: 1, longDiffs: 0 });
+    expect(draw("same", "same", "conversation:c2"), "the server's answer is shown wherever there is one").toBe(false);
+    clock.advance(50_000);
+    expect(draw("new", "new")).toBe(false);
+    clock.advance(5_000);
+    expect(state().aside, "it agrees and still lacks something").toBe(true);
+    settle(true);
+    clock.advance(1_000);
+    expect(draw("new", "new")).toBe(true);
+    clock.advance(60_000);
+    expect(state()).toEqual({ aside: false, forGood: false, gaveWay: 1, longDiffs: 0 });
+  });
+
+  test("the screens are told once that a copy is set aside and once that it is used again, though they compare again at every word", () => {
+    const { clock, sbs, looks, settle, draw } = unsettled();
+    const heard: boolean[] = [];
+    let copy = "old";
+    sbs.subscribe(() => {
+      heard.push(sbs.isLeftBehind());
+      for (let i = 0; i < 3; i++) draw(copy, "new");
+    });
+    draw(copy, "new");
+    clock.advance(70_000);
+    expect({ heard, looks: looks() }, "and it is looked at once a second").toEqual({ heard: [true], looks: 61 });
+    copy = "new";
+    draw(copy, "new");
+    settle(true);
+    clock.advance(70_000);
+    expect({ heard, looks: looks() }, "and no longer once there is nothing to look at").toEqual({ heard: [true, false], looks: 62 });
+  });
+
+  test("a copy that is level and still differs is given up for good right away, and a new difference gets ten seconds of its own", () => {
+    const wrong = unsettled();
+    wrong.draw("wrong", "right");
+    wrong.clock.advance(15_000);
+    wrong.settle(true);
+    wrong.clock.advance(1_000);
+    expect(wrong.state()).toEqual({ aside: false, forGood: true, gaveWay: 1, longDiffs: 1 });
+
+    const { clock, settle, draw, state } = unsettled();
+    draw("old", "new");
+    clock.advance(15_000);
+    draw("new", "new");
+    // Settled here at once, and on the server a moment later.
+    draw("new, settled", "new");
+    settle(true);
+    clock.advance(9_000);
+    expect(state()).toMatchObject({ aside: true, forGood: false });
+    draw("new, settled", "new, settled");
+    clock.advance(1_000);
+    expect(state()).toEqual({ aside: false, forGood: false, gaveWay: 1, longDiffs: 0 });
+  });
+
+  test("of several differences the oldest one still there decides", () => {
+    const { clock, settle, draw, state } = unsettled();
+    settle(true);
+    for (const key of ["first", "second", "third"]) {
+      draw("wrong", "right", key);
+      clock.advance(3_000);
+    }
+    draw("right", "right", "first");
+    clock.advance(3_999);
+    expect(state().forGood, "12.999 s after the first, 9.999 s after the second").toBe(false);
+    clock.advance(1);
+    expect(state().forGood).toBe(true);
+  });
+
+  test("a copy set aside stays so while the machine sleeps or the connection is gone, and neither says that it is wrong", () => {
+    for (const gap of ["sleep", "connection"]) for (const right of [true, false]) {
+      const { clock, sbs, settle, draw, state } = unsettled();
+      draw("old", "new");
+      clock.advance(11_000);
+      // Level just before, and its rows have not come yet.
+      settle(true);
+      if (gap === "sleep") clock.sleep(3_600_000);
+      else {
+        sbs.setReady(false);
+        clock.advance(3_600_000);
+        sbs.caughtUp();
+      }
+      clock.advance(0);
+      expect(state()).toEqual({ aside: true, forGood: false, gaveWay: 1, longDiffs: 0 });
+      draw(right ? "new" : "old", "new");
+      clock.advance(9_000);
+      expect(state()).toEqual({ aside: !right, forGood: false, gaveWay: 1, longDiffs: 0 });
+      clock.advance(2_000);
+      expect(state()).toEqual({ aside: false, forGood: !right, gaveWay: 1, longDiffs: right ? 0 : 1 });
+    }
+  });
+
+  test("after a lost connection a copy set aside is looked at again, whether a screen or the copy itself says that it is back", () => {
+    for (const back of ["screen", "copy"]) {
+      const { clock, sbs, settle, draw, state } = unsettled();
+      draw("old", "new");
+      clock.advance(11_000);
+      sbs.setReady(false);
+      settle(true);
+      clock.advance(60_000);
+      expect(state().aside).toBe(true);
+      if (back === "screen") draw("new", "new"); else sbs.caughtUp();
+      clock.advance(1_000);
+      expect(state()).toEqual({ aside: false, forGood: false, gaveWay: 1, longDiffs: 0 });
+    }
+  });
+
+  test("a copy set aside is used again when the conversation that differed is closed, since nothing can compare it any more, and compared anew when it is opened again", () => {
+    const { clock, sbs, settle, draw, state } = unsettled();
+    draw("wrong", "right", "messages:c1:50");
+    clock.advance(11_000);
+    sbs.clearKey("messages:c1:50");
+    clock.advance(5_000);
+    expect(state().aside).toBe(true);
+    settle(true);
+    clock.advance(1_000);
+    expect(state()).toEqual({ aside: false, forGood: false, gaveWay: 1, longDiffs: 0 });
+    clock.advance(60_000);
+    // The very same two answers as before it was closed.
+    expect(draw("wrong", "right", "messages:c1:50"), "the server's answer is shown at once").toBe(false);
+    clock.advance(9_999);
+    expect(state().forGood, "it gets ten seconds of its own").toBe(false);
+    clock.advance(1);
+    expect(state()).toEqual({ aside: false, forGood: true, gaveWay: 1, longDiffs: 1 });
+  });
+
+  test("a copy that first differs and then falls behind has given way once", () => {
+    const { clock, sbs, draw, state } = unsettled();
+    draw("old", "new");
+    clock.advance(11_000);
+    sbs.setReady(false);
+    sbs.behind(() => true);
+    clock.advance(20_000);
+    expect(state()).toEqual({ aside: true, forGood: false, gaveWay: 1, longDiffs: 0 });
   });
 
   test("a copy is left behind after ten seconds with a connection, and not after two with a gap between them", () => {

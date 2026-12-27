@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationId } from "@shared/types";
 import { createCopyRuntime } from "@/device-copy/boot";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 import { createSideBySide, LONG_DIFF_MS } from "@/device-copy/side-by-side";
@@ -56,29 +57,6 @@ function makeConv(id: string, displayName: string) {
     lastMessage: { guid: "m-1", text: "hi", dateCreated: 1000, isFromMe: false },
     unreadCount: 0,
     flags: { unresponded: false, waiting: false, unread: false, mutedUnresponded: false, pinned: false },
-  };
-}
-
-function fakeClock(start = Date.UTC(2026, 11, 23, 18, 0, 0)) {
-  let time = start;
-  const timers = new Map<number, { at: number; run: () => void }>();
-  let nextId = 1;
-  return {
-    now: () => time,
-    after: (ms: number, run: () => void) => {
-      const id = nextId++;
-      timers.set(id, { at: time + ms, run });
-      return () => { timers.delete(id); };
-    },
-    advance(ms: number) {
-      time += ms;
-      for (const [id, entry] of [...timers]) {
-        if (entry.at <= time) {
-          timers.delete(id);
-          entry.run();
-        }
-      }
-    },
   };
 }
 
