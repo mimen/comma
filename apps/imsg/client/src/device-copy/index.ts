@@ -195,6 +195,10 @@ class Copy implements DeviceCopy {
   private watches = 0;
   /** The newest answer of the live read that hasn't been taken in, and which live read it came from. */
   private told: { value: Followed; after: Place; watch: number } | null = null;
+  /** The furthest that any answer of the live read has told of the log, also one that was let go. */
+  private heard: Pick<Meta, "version" | "place"> | null = null;
+  /** The live read is open. Reading the disk again closes it, until the copy can ask from where it then is. */
+  private listens = false;
   private readonly cleanups: (() => void)[] = [];
   private readonly overlays = new Set<{ conversationId: string; apply: (row: unknown) => unknown }>();
   private readonly followers = new Set<{ question: Question; onAnswer: (answer: Answer) => void; last: string | null }>();
@@ -427,6 +431,7 @@ class Copy implements DeviceCopy {
     let failed = false;
     let stop: (() => void) | null = null;
     const cancel = () => { stop?.(); stop = null; };
+    this.listens = true;
     stop = this.deps.server.watch(FOLLOW, { after }, (value) => {
       if (failed) return;
       this.refusals = 0;
@@ -474,6 +479,7 @@ class Copy implements DeviceCopy {
   private stopWatching(): void {
     this.stopWatch?.();
     this.stopWatch = null;
+    this.listens = false;
   }
 
   /**
@@ -482,6 +488,7 @@ class Copy implements DeviceCopy {
    */
   private receiveSoon(next: { value: Followed; after: Place; watch: number }): void {
     const { told } = this;
+    this.hear(next.value);
     if (told && (next.watch < told.watch || (next.watch === told.watch && !goesBefore(next.value, told.value)))) return;
     this.told = next;
     if (!told) this.receiveTold();
@@ -492,21 +499,46 @@ class Copy implements DeviceCopy {
   private receiveTold(): void {
     void this.enqueue(async () => {
       const told = this.told!;
-      await this.receive(told.value, told.after);
-      if (this.told === told) this.told = null;
+      // After the disk was read again, an answer from before that says nothing of the time since.
+      const { listens } = this;
+      const isIn = await this.receive(told.value, told.after);
+      const isLast = this.told === told;
+      const isLevel = listens && this.isLevel();
+      // One that waits may bring what is still missing.
+      if (isIn && (isLevel || isLast)) this.setCaughtUp(isLevel);
+      if (isLast) this.told = null;
       else this.receiveTold();
     });
   }
 
-  /** `after` is the place it was asked from: it holds only what changed since then. */
-  private async receive(first: Followed, after: Place): Promise<void> {
+  private hear(value: Followed): void {
+    const { version } = value;
+    const [place, before] = [toldTo(value), this.heard];
+    // After a `refill` the copy asks anew, and its place says nothing.
+    if (value.refill) this.heard = null;
+    else if (!before || version > before.version) this.heard = { version, place };
+    else if (version === before.version) this.heard = { version, place: place.map((seq, shard) => Math.max(seq, before.place[shard] ?? 0)) };
+  }
+
+  /** Whether the copy has all that the server has told it, and hears of more. If not, a live read has yet to answer. */
+  private isLevel(): boolean {
+    const { meta, heard } = this;
+    if (!meta || !this.listens || !this.deps.server.connected()) return false;
+    return !heard || heard.version < meta.version || (heard.version === meta.version && reaches(meta.place, heard.place));
+  }
+
+  /** `after` is the place it was asked from: it holds only what changed since then. False if nothing of it was used. */
+  private async receive(first: Followed, after: Place): Promise<boolean> {
     const meta = this.meta;
-    if (!meta?.filled) return await this.fillAndWatch();
+    if (!meta?.filled) {
+      await this.fillAndWatch();
+      return false;
+    }
     // Reading the disk again can land on an older place than this was asked from. Applied there, it would skip every
     // change in between and never be noticed. The copy has asked again from where it is.
-    if (first.version === meta.version && !reaches(meta.place, after)) return;
+    if (first.version === meta.version && !reaches(meta.place, after)) return false;
     // Late, repeated or out of order: the copy already has all of it.
-    if (first.version < meta.version || (first.version === meta.version && !first.refill && !reaches(first.place, meta.place))) return;
+    if (first.version < meta.version || (first.version === meta.version && !first.refill && !reaches(first.place, meta.place))) return false;
     try {
       // The rest takes other reads, and while they last the server already answers with what the copy lacks.
       if (first.more) this.setCaughtUp(false);
@@ -517,12 +549,13 @@ class Copy implements DeviceCopy {
         if (now.version === meta.version && !now.refill) return await this.receive(now, meta.place);
         this.need(ERASE);
         await this.putRight();
-        return await this.fillAndWatch();
+        await this.fillAndWatch();
+        return false;
       }
       const moved = !reaches(meta.place, all.place);
       if (all.changes.length > 0 || moved) await this.apply(all.changes, all.urls, { ...meta, place: all.place });
       if (moved) this.watch();
-      this.setCaughtUp(this.deps.server.connected());
+      return true;
     } catch (error) {
       // No later change gets past one that can't be taken in, so the copy is behind until it is. What it holds is still
       // whole, as of an earlier moment: connected, the server's answers win, and without a connection it is all there is.

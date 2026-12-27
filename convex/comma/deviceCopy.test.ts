@@ -1491,9 +1491,10 @@ describe("the device copy ends where the server is", () => {
       const { does, chats } = life(w, rng(seed));
       for (let i = 0; i < 3; i++) await does.chat();
       const net = w.connect();
+      const stored = disk();
       let [holds, meanwhile] = [false, null as (() => void) | null];
       let last: { value: Told; give: () => void } | null = null;
-      const copy = await start(w, disk().open().storage, { ...net.server,
+      const copy = await start(w, stored.open().storage, { ...net.server,
         query: async (name, args) => {
           const failed = args.within ? meanwhile : null;
           if (!failed) return await net.server.query(name, args);
@@ -1509,7 +1510,10 @@ describe("the device copy ends where the server is", () => {
       await quiet(copy);
       const before = last!;
       return {
-        w, does, chats, net, copy, before,
+        w, does, chats, net, stored, copy, before,
+        /** From now on the test has every answer first, and this is the last one. */
+        hold: (does = true) => { holds = does; },
+        held: () => last!,
         /** What the live read says after this change, which goes into one part of the server's log. */
         after: async (part: number, change: () => Promise<unknown>) => {
           const random = vi.spyOn(Math, "random").mockReturnValue((part + 0.5) / SHARDS);
@@ -1564,6 +1568,33 @@ describe("the device copy ends where the server is", () => {
       expect(cut.value.place[3]).toBeGreaterThan(further.value.place[3]!);
       for (const { give } of isNewerFirst ? [cut, further] : [further, cut]) give();
       await level();
+    }, 30_000);
+
+    test.each(["with", "without"])("a copy that heard more than it has isn't level before its next live read has answered, %s reading the disk again", async (how) => {
+      const { w, does, chats, copy, stored, after: says, hold, held, level } = await heard(66);
+      const theirs = w.connect();
+      const second = await start(w, stored.open().storage, theirs.server);
+      await quiet(second);
+      const further = await says(20, does.message);
+      if (how === "with") {
+        // The other window stores that one first, so this one finds the disk where the answer in its hand would bring it.
+        await theirs.push();
+        await quiet(second);
+      }
+      const cut = await says(3, async () => { await bulk(w, chats[0]!, 410, 0); });
+      hold();
+      const said: boolean[] = [];
+      copy.onStatus(() => { said.push(copy.status().caughtUp); });
+      further.give();
+      cut.give();
+      await until(() => held() !== cut);
+      await copy.idle();
+      const behind = said.indexOf(false);
+      expect({ now: copy.status().caughtUp, before: said.slice(behind).includes(true) }).toEqual({ now: false, before: false });
+      hold(false);
+      held().give();
+      await level();
+      second.stop();
     }, 30_000);
 
     test.each(orders)("one that says the log was trimmed, heard %s, does no harm and is never taken for a late one", async (_, isNewerFirst) => {
