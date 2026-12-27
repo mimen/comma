@@ -82,8 +82,11 @@ for (const files of [[MENU], [SHARED], [SHARED, MENU]]) {
     await view(page).click();
     await expect(page.getByText(NO_MENU)).toBeVisible();
     await expect(menu(page)).toHaveCount(0);
-    // The arrows stay with the button that was pressed; they don't move on to the next conversation.
+    // The arrows stay with the button that was pressed; they don't move on to the next conversation. This one asks for the
+    // menu again, and a press before that has failed would only join it.
+    const failsAgain = page.waitForEvent("requestfailed");
     await page.keyboard.press("ArrowDown");
+    await failsAgain;
     await expect(view(page)).toBeFocused();
     expect(page.url()).toBe(at);
 
