@@ -13,10 +13,50 @@ const result = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) =
   request.onerror = () => reject(request.error ?? new Error("IndexedDB failed"));
 });
 
-async function connect(): Promise<IDBDatabase> {
-  const request = indexedDB.open(DATABASE, 1);
+async function openNamed(name: string): Promise<IDBDatabase> {
+  const request = indexedDB.open(name, 1);
   request.onupgradeneeded = () => { for (const store of [...STORES, SECRETS]) request.result.createObjectStore(store); };
   return await result(request);
+}
+
+/**
+ * WebKit's words for a database whose own entries it can't find or read. Either its process ended while the file was being
+ * made, before anything could be stored in it, or that part of a full one is damaged. It never opens again, after a
+ * restart either, and nothing tells which of the two it is.
+ */
+const NEVER_OPENS = /^(Database metadata version on disk \(\) |Stored database version \(\) |Stored database name does not match )/;
+export const neverOpens = (error: unknown): boolean => error instanceof Error && NEVER_OPENS.test(error.message);
+
+/**
+ * Opens the newest database that was made in place of one that never opens, or the first one if there is none. The list
+ * leaves out a broken one. Asked together with the first opening, it takes no time of its own.
+ */
+async function connect(): Promise<IDBDatabase> {
+  const [first, list] = await Promise.allSettled([openNamed(DATABASE), indexedDB.databases()]);
+  const newest = list.status === "fulfilled" && list.value.map(({ name }) => name ?? "").filter((name) => name.startsWith(`${DATABASE}-`)).sort().pop();
+  if (newest) {
+    if (first.status === "fulfilled") first.value.close();
+    return await openNamed(newest);
+  }
+  if (first.status === "fulfilled") return first.value;
+  throw list.status === "rejected" ? list.reason : first.reason;
+}
+
+/**
+ * Makes a new database beside one that never opens again, and deletes nothing: what is in the old file stays there. One
+ * window at a time, and each looks once more first, so that they all go on with the same one.
+ */
+export async function replaceDatabase(): Promise<boolean> {
+  return await navigator.locks.request("comma-copy-replace", async () => {
+    try {
+      (await connect()).close();
+      return false;
+    } catch (error) {
+      if (!neverOpens(error)) throw error;
+    }
+    (await openNamed(`${DATABASE}-${Date.now()}`)).close();
+    return true;
+  });
 }
 
 /** Asked only after a failure. A connection that was closed refuses every transaction from then on. */

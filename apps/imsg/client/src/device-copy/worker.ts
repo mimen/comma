@@ -4,7 +4,7 @@
  */
 import { createDeviceCopy } from "./index";
 import { pageServer } from "./page-server";
-import { openDatabase, webCipher, webStorage, type Database } from "./web-storage";
+import { neverOpens, openDatabase, replaceDatabase, webCipher, webStorage, type Database } from "./web-storage";
 import { rowsOf, type FromWorker, type ToWorker } from "./wire";
 
 const page = self as unknown as { postMessage(message: FromWorker): void; onmessage: ((event: MessageEvent<ToWorker>) => void) | null };
@@ -14,17 +14,26 @@ const follows = new Map<number, () => void>();
 
 const AGAIN_MS = 1_000;
 const AGAIN_AT_MOST_MS = 60_000;
+/** So often in a row the database has to say that it never opens again before it is believed. */
+const BELIEVED_AFTER = 3;
 
 /**
  * Tries until the database is open, less and less often: WebKit can end it while it opens, which says nothing about the
  * next time. What the page asks waits meanwhile, and the screens show the server's answers.
  */
 async function opened(): Promise<Database> {
+  let never = 0;
   for (let wait = AGAIN_MS; ; wait = Math.min(wait * 2, AGAIN_AT_MOST_MS)) {
     try {
       return await openDatabase();
     } catch (error) {
       if (wait === AGAIN_MS) unavailable(error);
+      never = neverOpens(error) ? never + 1 : 0;
+      if (never === BELIEVED_AFTER) {
+        never = 0;
+        if (await replaceDatabase().catch(() => false)) unavailable("A new database was made beside one that never opens again");
+        continue;
+      }
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }

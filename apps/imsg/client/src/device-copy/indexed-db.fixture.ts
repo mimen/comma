@@ -19,6 +19,7 @@ export function fakeIndexedDb() {
   let life = 0;
   let opened = 0;
   let refuseOpens = 0;
+  const broken = new Map<string, string>();
   let onLanding: (() => void) | null = null;
 
   const tell = (told: Told, run: () => void, steps = told === "late" ? 20 : 0): void =>
@@ -101,6 +102,7 @@ export function fakeIndexedDb() {
 
   const connect = (name: string, born: number) => {
     const connection: { onclose?: () => void; [name: string]: unknown } = {
+      close: () => { if (born === life) connections.set(name, connections.get(name)! - 1); },
       objectStoreNames: { contains: (store: string) => disk.get(name)!.has(store) },
       createObjectStore: (store: string) => { disk.get(name)!.set(store, new Map()); },
       transaction: () => {
@@ -116,8 +118,12 @@ export function fakeIndexedDb() {
     disk,
     /** How many connections have ever been opened. */
     opened: () => opened,
+    /** How many connections to this database are open now. */
+    inUse: (name: string) => connections.get(name) ?? 0,
     /** The next so many tries to open a connection fail. */
     refuseOpens: (count: number) => { refuseOpens = count; },
+    /** Every try to open this database fails with these words, whatever is in it, and it is not listed. Null mends it. */
+    breakForGood: (words: string | null, name = "comma-copy") => { if (words === null) broken.delete(name); else broken.set(name, words); },
     /** Runs whenever a write has only its answer left to come. */
     onLanding: (run: (() => void) | null) => { onLanding = run; },
     /**
@@ -137,6 +143,10 @@ export function fakeIndexedDb() {
         const request: Request = { error: null };
         const born = life;
         queueMicrotask(() => {
+          if (broken.has(name)) {
+            request.error = new DOMException(broken.get(name), "UnknownError");
+            return request.onerror?.();
+          }
           if (refuseOpens > 0 || born !== life) {
             refuseOpens = Math.max(0, refuseOpens - 1);
             request.error = new DOMException("The database could not be opened", "UnknownError");
@@ -152,6 +162,7 @@ export function fakeIndexedDb() {
         });
         return request;
       },
+      databases: async () => [...disk.keys()].filter((name) => !broken.has(name)).map((name) => ({ name, version: 1 })),
       deleteDatabase: (name: string) => {
         const request: Request = { error: null };
         queueMicrotask(() => {
