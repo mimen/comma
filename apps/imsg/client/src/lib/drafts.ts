@@ -10,6 +10,7 @@ const memory = new Map<ConversationId, string>();
 const confirmed = new Map<ConversationId, string>();
 let hydration: Promise<void> | undefined;
 let open = false;
+let read = false;
 const touched = new Set<ConversationId>();
 const listeners = new Set<(conversationId: ConversationId, text: string) => void>();
 // v1 was keyed by chat GUID; v2 entries are plain strings (legacy) or `{ text, confirmed? }`.
@@ -29,6 +30,7 @@ export function hydrateDrafts(): Promise<void> {
     try {
       const store = await draftStore();
       const raw = await store.getItem(KEY);
+      read = true;
       const stored: unknown = raw ? JSON.parse(raw) : null;
       if (stored && typeof stored === "object") {
         for (const [id, entry] of Object.entries(stored)) {
@@ -43,7 +45,9 @@ export function hydrateDrafts(): Promise<void> {
         }
       }
     } catch {
-      // Storage unavailable, drafts remain in memory this session.
+      // Drafts remain in memory. What is stored could not be read, which is not the same as none: the next save tries
+      // again, and writes nothing over it before that.
+      if (!read) hydration = undefined;
     }
     open = true;
   })();
@@ -73,7 +77,7 @@ function scheduleFlush(): void {
   if (flushTimer) clearTimeout(flushTimer);
   const seq = ++flushSeq;
   flushTimer = setTimeout(() => void hydrateDrafts().then(() => {
-    if (seq !== flushSeq) return;
+    if (seq !== flushSeq || !read) return;
     const payload: Record<string, { text: string; confirmed?: string }> = {};
     for (const [id, text] of memory) {
       const synced = confirmed.get(id);

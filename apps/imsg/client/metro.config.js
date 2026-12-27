@@ -35,6 +35,7 @@ const webShims = {
   "expo-location": path.resolve(__dirname, "src/lib/web-shims/location.web.ts"),
   "expo-image-picker": path.resolve(__dirname, "src/lib/web-shims/image-picker.web.ts"),
   "expo-document-picker": path.resolve(__dirname, "src/lib/web-shims/document-picker.web.ts"),
+  scheduler: path.resolve(__dirname, "src/lib/web-shims/scheduler.web.ts"),
 };
 
 const fixtures = process.env.IMSG_VISUAL_FIXTURE === "1"
