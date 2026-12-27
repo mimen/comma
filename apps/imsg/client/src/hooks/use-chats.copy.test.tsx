@@ -40,6 +40,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   const { useChats, useConvexChats } = await import("./use-chats");
   const { ChatDirectoryContext } = await import("./use-chat-directory");
   const { useMessages } = await import("./use-messages");
+  const { conversationStateVia } = await import("@/lib/conversation-state");
 
   const LIST: Question = { ask: "conversations" };
   const rows = (text: string) => [{
@@ -239,6 +240,49 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     expect(error).toBe("offline");
     await act(async () => { signIn.set("answered"); });
     expect(error).toBeNull();
+  });
+
+  test("a conversation settled while Comma starts doesn't come back into the list", async () => {
+    setOnline(true);
+    const row = (flags?: object) => [{ ...rows("a question?")[0], ...(flags ? { flags } : {}) }];
+    // After a night: the copy still reads what it missed, and of the server's list only the first page is there.
+    const copy = fakeCopy(behind, { value: row({ unresponded: true }), complete: true });
+    const sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
+    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
+    let server = row({ unresponded: true });
+    let hasRest = false;
+    const convex = fakeConvex(connected, () => ({ page: server, isDone: false, continueCursor: "next" }));
+    const watchQuery = (ref: Parameters<typeof getFunctionName>[0], args: { paginationOpts?: { cursor: string | null } }) =>
+      args.paginationOpts?.cursor === "next" ? { ...convex.client.watchQuery(ref), localQueryResult: () => hasRest ? { page: [], isDone: true, continueCursor: "" } : undefined } : convex.client.watchQuery(ref);
+    const client = { ...convex.client, watchQuery, mutation: async () => { server = row(); return null; } };
+    const waits: (boolean | undefined)[] = [];
+    function Row() {
+      const waiting = useConvexChats().chats?.[0]?.flags.unresponded;
+      if (waits.at(-1) !== waiting) waits.push(waiting);
+      return null;
+    }
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root.render(createElement(ConvexProvider, { client: client as never }, createElement(Row))); });
+    expect(waits.at(-1)).toBe(true);
+    waits.length = 0;
+    await act(async () => { await conversationStateVia(client as never).settle("c1" as ConversationId, "m1"); });
+    await convex.answers();
+    await seconds(20);
+    // Level a moment before its list comes.
+    await copy.tell(caughtUp);
+    await seconds(1);
+    await copy.says({ value: row(), complete: true });
+    await seconds(10);
+    expect(waits).toEqual([false]);
+
+    // Settled is over with that: what another device does next shows, and so does a real difference from the server.
+    await copy.says({ value: row({ unresponded: true }), complete: true });
+    expect(waits.at(-1)).toBe(true);
+    hasRest = true;
+    await convex.answers();
+    expect(waits.at(-1)).toBe(false);
+    await seconds(12);
+    expect(sideBySide.isFallenBack()).toBe(true);
   });
 
   test("raising the copy version brings back a Mac that fell back over its list", async () => {

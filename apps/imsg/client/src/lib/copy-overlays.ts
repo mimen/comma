@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { ConversationId } from "@shared/types";
 import type { ConvexConversation } from "./convex-adapters";
+import { getCopyLink, onCopyState } from "./copy-start";
+import { sameValue } from "./same-rows";
 
 export interface CopyOverlayEntry {
   readonly token: number;
@@ -22,7 +24,7 @@ const notify = () => {
   for (const fn of listeners) fn();
 };
 
-/** Registers an in-flight optimistic row transform for `conversationId`; call the returned release in `finally`. */
+/** Registers an optimistic row transform for `conversationId`, applied until the returned release is called. */
 export function addCopyOverlay(
   conversationId: ConversationId,
   apply: (row: ConvexConversation) => ConvexConversation,
@@ -46,7 +48,35 @@ export function addCopyOverlay(
   };
 }
 
-/** Runs a mutation while its optimistic overlay is active, removing only its own token in `finally`. */
+/** Less than the ten seconds after which a difference from the server ends the use of the copy. */
+const LEVEL_MS = 5_000;
+
+/**
+ * Releases the overlay of a confirmed change once the copy has been level with the server for a while, without a break.
+ * Until the copy has taken the change in, its own row still says what was before. It can call itself level a moment too
+ * early: its list is made after that, and an older answer makes it level too. The row itself can't tell, because a newer
+ * change from another device may arrive together with this one, and then it never says what this one did.
+ */
+function releaseOnceLevel(release: () => void): void {
+  const link = getCopyLink();
+  if (!link) return release();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const look = () => {
+    if (link.status().caughtUp) {
+      timer ??= setTimeout(() => {
+        stop();
+        release();
+      }, LEVEL_MS);
+      return;
+    }
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  const stop = onCopyState(look);
+  look();
+}
+
+/** Runs a mutation with its overlay on the copy's rows. Refused, the overlay goes at once. Confirmed, it stays until the copy has the change. */
 export async function withCopyOverlay<T>(
   conversationId: ConversationId,
   apply: (row: ConvexConversation) => ConvexConversation,
@@ -55,9 +85,12 @@ export async function withCopyOverlay<T>(
 ): Promise<T> {
   const release = addCopyOverlay(conversationId, apply, opts);
   try {
-    return await run();
-  } finally {
+    const result = await run();
+    releaseOnceLevel(release);
+    return result;
+  } catch (error) {
     release();
+    throw error;
   }
 }
 
@@ -99,7 +132,10 @@ export function applyCopyOverlayToRow(
   if (overlays.length === 0) return row;
   let next = row;
   for (const overlay of overlays) {
-    if (overlay.conversationId === row._id) next = overlay.apply(next);
+    if (overlay.conversationId !== row._id) continue;
+    const changed = overlay.apply(next);
+    // A row that says it already stays the same object, so that nothing is made or drawn anew for it.
+    if (!sameValue(next, changed)) next = changed;
   }
   return next;
 }

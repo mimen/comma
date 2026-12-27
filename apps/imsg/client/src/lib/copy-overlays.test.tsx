@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
@@ -189,6 +189,105 @@ describe("copy-overlays + conversationStateVia", () => {
 
     expect(getCopyOverlays()).toEqual([]);
     expect(applyCopyOverlayToRow(base, getCopyOverlays())).toBe(base);
+  });
+
+  /** A copy whose status the test sets, a clock it moves, and a server that confirms or refuses at once. */
+  function besideACopy(caughtUp: boolean) {
+    jest.useFakeTimers();
+    let status: CopyStatus = { loaded: true, filled: true, caughtUp };
+    const listeners = new Set<() => void>();
+    setCopyRuntimeForTests(createCopyRuntime({
+      ask: async () => ({ value: null, complete: true }), act: async () => null, follow: () => () => undefined,
+      status: () => status, onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+    }, null));
+    let refuses = false;
+    const state = conversationStateVia({
+      watchQuery: () => { throw new Error("unused"); },
+      mutation: async () => { if (refuses) throw new Error("refused"); return null; },
+    } as never);
+    return {
+      state,
+      level: (next: boolean) => { status = { ...status, caughtUp: next }; for (const run of listeners) run(); },
+      refuse: () => { refuses = true; },
+      /** The copy's own row, as a screen shows it. */
+      shown: (row: ConvexConversation) => applyCopyOverlayToRow(row, getCopyOverlays())!.flags ?? {},
+      held: () => getCopyOverlays().length,
+    };
+  }
+
+  test("a confirmed change stays on the copy's row until the copy has been level for five seconds, also over a lost connection", async () => {
+    const before = makeRow({ flags: { unresponded: true } });
+    const { state, level, shown, held } = besideACopy(false);
+    try {
+      await state.settle(before._id, "m1");
+      jest.advanceTimersByTime(3_600_000);
+      expect(shown(before), "the copy is behind").toEqual({});
+      level(true);
+      jest.advanceTimersByTime(4_900);
+      expect(shown(before), "level, but its list may still be on its way").toEqual({});
+      level(false);
+      jest.advanceTimersByTime(3_600_000);
+      expect(shown(before), "the connection was lost before that").toEqual({});
+      level(true);
+      jest.advanceTimersByTime(5_000);
+      expect(held()).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a newer change from another device shows once the copy is level, though the copy's row never said what this device did", async () => {
+    const { state, level, shown } = besideACopy(false);
+    try {
+      const unpinnedSince = makeRow({ flags: { unread: true } });
+      await state.pin(unpinnedSince._id, true);
+      level(true);
+      jest.advanceTimersByTime(5_000);
+      expect(shown(unpinnedSince)).toEqual({ unread: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("what the user did last holds, whichever of two confirmed changes ends first", async () => {
+    const { state, shown } = besideACopy(true);
+    try {
+      const row = makeRow({ flags: { unread: true } });
+      await state.pin(row._id, true);
+      jest.advanceTimersByTime(3_000);
+      await state.pin(row._id, false);
+      expect(shown(row)).toEqual({ unread: true });
+      jest.advanceTimersByTime(2_000);
+      expect(shown(row)).toEqual({ unread: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("once the copy's row says it itself, the change leaves the row the object it is", async () => {
+    const { state, held } = besideACopy(true);
+    try {
+      const pinned = makeRow({ flags: { unread: true, pinned: true } });
+      const rows = [makeRow({ _id: "conv-2" as ConversationId }), pinned];
+      await state.pin(pinned._id, true);
+      expect(held()).toBe(1);
+      expect(applyCopyOverlays(rows, getCopyOverlays())).toBe(rows);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a change the server refuses goes at once, though the copy is behind", async () => {
+    const row = makeRow({ flags: { unresponded: true } });
+    const { state, refuse, shown, held } = besideACopy(false);
+    try {
+      refuse();
+      await expect(state.settle(row._id, "m1")).rejects.toThrow("refused");
+      expect({ shown: shown(row), held: held() }).toEqual({ shown: { unresponded: true }, held: 0 });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("applyCopyEmailOverlays restores a known archived Gmail thread on unsettle and rolls back on refusal", async () => {
