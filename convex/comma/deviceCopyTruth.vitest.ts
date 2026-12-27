@@ -534,9 +534,9 @@ async function playInside(plan: Plan, engine: Engine, sim: Sim, say: (at: string
   const latest = server.moments.length - 1;
 
   const expectTruth = async (window: Window, when: string) => {
-    // Damage is found by whoever reads it first, and that one answer says it is incomplete. The copy then fills again by
-    // itself, in this window, and from then on it must be whole.
-    let mayFindDamage = damaged;
+    // An on-demand read may find damage or a copy another window rebuilt after a disk read failed.
+    // It may answer incomplete once, then every answer must be whole.
+    let mayRecover = damaged || disk.readFailed;
     for (let i = 0; i < everything.length; i++) {
       const question = everything[i]!;
       let answer: Answer | null = null;
@@ -544,8 +544,8 @@ async function playInside(plan: Plan, engine: Engine, sim: Sim, say: (at: string
       await sim.runOut(5_000, 60_000);
       if (!answer) throw new Wrong(`${when}, window ${window.name} never answers ${JSON.stringify(question)}`);
       if (!(answer as Answer).complete) {
-        if (!mayFindDamage) throw new Wrong(`${when}, window ${window.name} still calls ${JSON.stringify(question)} incomplete`);
-        mayFindDamage = false;
+        if (!mayRecover) throw new Wrong(`${when}, window ${window.name} still calls ${JSON.stringify(question)} incomplete`);
+        mayRecover = false;
         i = -1;
         continue;
       }
@@ -604,8 +604,9 @@ async function playInside(plan: Plan, engine: Engine, sim: Sim, say: (at: string
   // And again from the disk alone, with no connection at all.
   say("opened again with no connection");
   for (const slot of windows.keys()) shut(slot, false);
-  const cold = openWindow(0, seeded(1));
   damaged = false;
+  disk.readFailed = false;
+  const cold = openWindow(0, seeded(1));
   cold.net.set(false);
   for (const follower of [...cold.followers]) follower.stop();
   cold.acts = [];

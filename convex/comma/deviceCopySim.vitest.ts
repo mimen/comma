@@ -60,6 +60,8 @@ export class Sim {
   }
 
   async runFor(ms: number): Promise<void> {
+    // Let pending work schedule its next event before the clock can jump past it.
+    await this.flush();
     const until = this.now + ms;
     for (let next = this.next(); next && next.at <= until; next = this.next()) await this.run(next);
     this.now = until;
@@ -151,6 +153,7 @@ const same = (a: Uint8Array | null, b: Uint8Array | null) =>
 /** One disk, shared by every window. It holds what survives a crash. */
 export class Disk {
   readonly data = new Map<string, Uint8Array>();
+  readFailed = false;
 
   /** Which records one store holds. One may be damaged and not read since, so they are not opened here. */
   keys(store: string): string[] {
@@ -192,6 +195,7 @@ export class DiskView {
         try {
           if (this.shaky > 0 && !this.dead && sim.random() < this.shaky) {
             if (writes) this.refused++;
+            else this.disk.readFailed = true;
             throw new Error(writes ? "The disk could not be written" : "The disk could not be read");
           }
           const value = perform();
@@ -215,6 +219,7 @@ export class DiskView {
     return this.do(false, () => {
       if (this.failing > 0) {
         this.failing--;
+        this.disk.readFailed = true;
         throw new Error("The disk could not be read");
       }
       return from();
