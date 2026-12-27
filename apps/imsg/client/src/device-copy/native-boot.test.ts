@@ -649,9 +649,9 @@ async function iPhoneWithAHeldDisk() {
 
 test("on the iPhone a conversation can be opened while the copy is taking in a change", async () => {
   const phone = await iPhoneWithAHeldDisk();
-  // @ts-expect-error A copy is no link: what it keeps to itself has the names of what the screens ask a link.
-  const wrong: CopyLink = phone.copy;
-  expect(wrong).toBe(phone.copy as unknown as CopyLink);
+  // A copy is no link: what it keeps to itself has the names of what the screens ask a link. Types only, so `typecheck` fails if this changes.
+  const isNoLink: typeof phone.copy extends CopyLink ? false : true = true;
+  expect(isNoLink).toBe(true);
   phone.hold();
   phone.unsend();
   await new Promise((resolve) => setTimeout(resolve, 20));
