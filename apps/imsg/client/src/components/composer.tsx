@@ -1441,7 +1441,7 @@ ${url}` : url;
           ))}
         </View>
       )}
-      {strip ? <View style={card ? styles.deskStrip : styles.phoneStrip}>{strip(shelf)}</View> : shelf}
+      {strip ? <View style={card ? styles.deskStrip : null}>{strip(shelf)}</View> : shelf}
       {card ? (
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.dividerStrong }]}>
           {field}
@@ -1594,10 +1594,8 @@ const styles = StyleSheet.create({
     alignItems: "flex-end",
     gap: 8,
   },
-  // StateStrip insets itself 32; these pull it onto the field. Desktop: 14 inside the card.
-  // Phone: the composer row's full width, since the line also carries the alternates.
-  deskStrip: { marginHorizontal: 14 - 32 },
-  phoneStrip: { marginHorizontal: -32 },
+  // A phone's strip has the composer row's full width, since the line also carries the alternates.
+  deskStrip: { marginHorizontal: 14 },
   phoneField: { flex: 1 },
   tools: {
     alignItems: "center",
