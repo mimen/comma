@@ -27,6 +27,11 @@ export interface CopyLink {
    */
   hasTaken?(place: Place): boolean;
   /**
+   * Whether what the copy has yet to take in may show in this conversation. Reading, pinning or settling another one never
+   * does, and every conversation that is opened is also read. Of anything else the page can't tell.
+   */
+  concerns?(conversationId: string): boolean;
+  /**
    * Whether the copy is still taking in what the server told last, and needs no connection for it: it has been told all of
    * it, less than two seconds ago. A disk can refuse, and nobody waits longer than that.
    */
@@ -38,6 +43,18 @@ export interface CopyLink {
 const ARRIVES_MS = 2_000;
 
 interface LiveRead { stop: () => void; tell: () => void }
+
+interface Told { place: Place; within?: { shard: number }; more: boolean; refill: boolean; rows: readonly { table: string; row: { conversationId?: string } | null }[] }
+
+/** The conversations an answer is about, if it holds nothing but their triage. Each row of that table is about one, and no other shows it. */
+function triaged({ rows, more, refill }: Told): ReadonlySet<string> | null {
+  const about = new Set<string>();
+  for (const { table, row } of rows) {
+    if (table !== "comma_conversation_state" || !row?.conversationId) return null;
+    about.add(row.conversationId);
+  }
+  return more || refill ? null : about;
+}
 
 /** A page of the first fill is about a megabyte to parse, so typing gets a turn between them. */
 const FILL_PAUSE_MS = 40;
@@ -71,10 +88,17 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     for (const read of leaving) read.stop();
     leaving.clear();
   };
-  let told: { place: Place; isWhole: boolean; at: number } | null = null;
+  /** `after` is the place it was asked from: it tells of every change since then. */
+  let told: { place: Place; after: Place | undefined; isWhole: boolean; triaged: ReadonlySet<string> | null; at: number } | null = null;
   let taken: Place | null = null;
   const hasTaken = (place: Place) => taken === null || taken.length !== place.length || reaches(taken, place);
   const isArriving = () => told !== null && told.isWhole && !hasTaken(told.place) && Date.now() - told.at < ARRIVES_MS;
+  const concerns = (conversationId: string) => {
+    if (!told || hasTaken(told.place)) return false;
+    const { after, triaged: about } = told;
+    // The copy may lack more than this answer tells of, if it is not yet where the answer was asked from.
+    return !about || !taken || !after || !reaches(taken, after) || about.has(conversationId);
+  };
   /** Whoever waits for that hears of its end, also when nothing else happens any more. */
   const tellWhenArrived = () => {
     if (isArriving()) setTimeout(tellWhenArrived, told!.at + ARRIVES_MS - Date.now() + 1);
@@ -97,10 +121,12 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         const read: LiveRead = { stop: () => undefined, tell: () => {
           const isLeaving = leaving.has(read);
           try {
-            const value = watch.localQueryResult() as { place: Place; within?: { shard: number }; more: boolean; refill: boolean } | undefined;
+            const value = watch.localQueryResult() as Told | undefined;
             if (value === undefined) return;
             const place = toldTo(value);
-            if (!told || !reaches(told.place, place)) told = { place, isWhole: !value.more && !value.refill, at: Date.now() };
+            if (!told || !reaches(told.place, place)) {
+              told = { place, after: message.args.after as Place | undefined, isWhole: !value.more && !value.refill, triaged: triaged(value), at: Date.now() };
+            }
             if (isLeaving) return;
             letGo();
             send({ type: "value", id, value });
@@ -199,6 +225,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     status: () => status,
     told: () => told?.place ?? null,
     hasTaken,
+    concerns,
     isArriving,
     onStatus: (run) => {
       listeners.add(run);

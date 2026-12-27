@@ -24,6 +24,7 @@ function makeFakeLink() {
   let told: number | null = null;
   let taken = 0;
   let arriving = false;
+  let triaged: string | null = null;
 
   const link: CopyLink = {
     ask: async () => ({ value: [], complete: true }),
@@ -39,6 +40,7 @@ function makeFakeLink() {
     status: () => status,
     told: () => told === null ? null : [told],
     hasTaken: ([seq]) => taken >= seq!,
+    concerns: (conversationId) => told !== null && taken < told && (triaged === null || triaged === conversationId),
     isArriving: () => arriving && told !== null && taken < told,
     onStatus: (run) => {
       statusListeners.add(run);
@@ -53,8 +55,9 @@ function makeFakeLink() {
       for (const listener of statusListeners) listener();
     },
     /** A change reaches the page, and a moment later the copy has taken it in. */
-    tell(seq: number, whole = false) {
+    tell(seq: number, whole = false, triageOf: string | null = null) {
       told = seq;
+      triaged = triageOf;
       arriving = whole;
     },
     /** Two seconds later it still hasn't. */
@@ -289,6 +292,24 @@ describe("copy-start reactive singleton", () => {
     expect(held.shown(), "the copy has what the server had told by then").toBe("new");
     expect(open("after the second change").shown()).toBeNull();
     expect(record()).toEqual({ longDiffs: 0, gaveWay: 0 });
+    runtime.dispose();
+  });
+
+  test("a conversation opened while the copy has yet to hear that another one was read shows at once, also without a connection", () => {
+    const { runtime, fake, level, open, connect } = behindTheServer();
+    fake.emitStatus(level);
+    fake.tell(1, true, "read");
+    expect([open("another").shown(), open("read").shown()]).toEqual(["old", null]);
+    connect(false);
+    expect([open("a third").shown(), open("read").shown()]).toEqual(["old", null]);
+    connect(true);
+    // The list shows that it was read, so it waits like the conversation itself.
+    const list = JSON.stringify({ ask: "conversations" });
+    runtime.subscribeFollow(list, () => undefined);
+    fake.emitAnswer({ ask: "conversations" }, { value: ["old"], complete: true });
+    expect(runtime.getFollow(list)).toBeNull();
+    fake.tell(2, true);
+    expect(open("after a change of another kind").shown()).toBeNull();
     runtime.dispose();
   });
 

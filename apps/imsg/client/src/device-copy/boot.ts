@@ -22,7 +22,7 @@ export interface CopyRuntime {
 }
 
 interface Slot {
-  /** What the server had told this page when the question was first asked. */
+  /** What the server had told this page when the question was first asked, if that may matter to it. */
   after: Place | null;
   answer: Answer | null;
   listeners: Set<() => void>;
@@ -72,6 +72,11 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     return !connected() && !(link.isArriving?.() ?? false);
   };
   const toldNow = () => link.told?.() ?? null;
+  /** What a question first asked now waits for: nothing, if none of what the copy lacks can show in the conversation it is about. */
+  const waitsFor = (key: string): Place | null => {
+    const question = JSON.parse(key) as Question;
+    return "conversationId" in question && question.conversationId !== undefined && link.concerns?.(question.conversationId) === false ? null : toldNow();
+  };
 
   const attach = (key: string, slot: Slot) => {
     slot.stop = link.follow(JSON.parse(key) as Question, (answer) => {
@@ -144,7 +149,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     subscribeFollow(key, listener) {
       let slot = follows.get(key);
       if (!slot) {
-        slot = { after: toldNow(), answer: null, listeners: new Set(), stop: null };
+        slot = { after: waitsFor(key), answer: null, listeners: new Set(), stop: null };
         follows.set(key, slot);
         if (mayAnswer(slot.after)) attach(key, slot);
       }

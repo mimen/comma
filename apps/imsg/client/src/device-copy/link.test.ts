@@ -70,11 +70,12 @@ test("the page knows what the server has told it and the copy has not taken in, 
   let now = 4;
   let more = false;
   let within: { shard: number; rows: number } | undefined;
+  let rows: { table: string; id: string; row: Record<string, unknown> | null }[] = [];
   const connection = { isWebSocketConnected: true, connectionRetries: 0 };
   let connectionChanged = () => {};
   const client = {
     watchQuery: (_ref: unknown, { after: [from] }: { after: [number] }) => ({
-      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, ...(within ? { within } : {}), more, refill: false } : undefined,
+      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows, urls: {}, ...(within ? { within } : {}), more, refill: false } : undefined,
       onUpdate: (run: () => void) => { reads.set(from, { run, answered: false }); return () => { reads.delete(from); }; },
     }),
     connectionState: () => connection,
@@ -163,6 +164,35 @@ test("the page knows what the server has told it and the copy has not taken in, 
     Date.now = real.now;
     globalThis.setTimeout = real.setTimeout;
   }
+
+  // Which conversations what it lacks may show in. Another one's triage shows in none but its own.
+  now = 9;
+  const lacks = (...changed: typeof rows) => {
+    rows = changed;
+    change(now + 1);
+    const about = ["a", "b"].filter((id) => link.concerns!(id));
+    says({ type: "status", status: { ...status }, place: [now] });
+    expect(["a", "b"].filter((id) => link.concerns!(id)), "nothing, once it is in").toEqual([]);
+    return about;
+  };
+  const triage = { table: "comma_conversation_state", id: "s", row: { conversationId: "a", readAt: 1 } };
+  expect(lacks(triage)).toEqual(["a"]);
+  expect(lacks(triage, { table: "comma_messages", id: "m", row: { conversationId: "a" } }), "a message may have moved").toEqual(["a", "b"]);
+  expect(lacks({ ...triage, row: null }), "a row that is gone doesn't say whose it was").toEqual(["a", "b"]);
+  expect(lacks({ table: "comma_conversations", id: "a", row: { conversationId: "a" } })).toEqual(["a", "b"]);
+  rows = [triage];
+  more = true;
+  change(now + 1);
+  expect(link.concerns!("b"), "the rest may be about anything").toBe(true);
+  more = false;
+  says({ type: "status", status: { ...status }, place: [now] });
+  // A copy that is not yet where the answer was asked from may lack more than the answer tells of.
+  change(now + 1);
+  expect(link.concerns!("b")).toBe(false);
+  says({ type: "status", status: { ...status }, place: [4] });
+  expect(link.concerns!("b")).toBe(true);
+  says({ type: "status", status: { ...status }, place: [now] });
+  rows = [];
 
   // One that nothing follows is let go when the connection or the copy ends, or it would stay open as long as the page.
   const heard = calls;
