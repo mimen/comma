@@ -267,6 +267,24 @@ describe("reading older messages", () => {
     });
   });
 
+  // Drawn at a guess of 56 until measured. In the second case a page comes in the middle of the step.
+  for (const pages of ["the same page", "an older page"] as const) {
+    test(`a wheel step moves what is being read by its whole length, though the rows above, on ${pages}, turn out shorter than guessed`, () => {
+      const all = messages(400, (i) => (i < 390 ? 20 : 50));
+      const first = pages === "the same page" ? all : all.slice(0, 200);
+      mount(thread(first), 600, (stage) => {
+        stage.frames(4);
+        for (const step of [-400, -400, -400]) { stage.wheel(step); stage.frames(4); }
+        const reading = [...stage.el.querySelectorAll<HTMLElement>("[data-row]")].map((el) => el.dataset.row!).find((id) => stage.row(id)!.top > 20)!;
+        const before = stage.row(reading)!.top;
+        stage.wheel(-500);
+        if (first !== all) stage.render(thread(all));
+        const seen = Array.from({ length: 4 }, () => { stage.frames(); return stage.row(reading)!.top; });
+        expect(seen).toEqual(seen.map(() => before + 500));
+      });
+    });
+  }
+
   test("a list that gets shorter than the scroll holds the message that was being read, not the one the end stops at", () => {
     const items = messages(60, (i) => (i > 50 ? 200 : 50));
     mount(thread(items), 600, (stage) => {

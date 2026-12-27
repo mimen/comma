@@ -15,7 +15,6 @@ import {
   anchoredScrollTop,
   computeOffsets,
   createFrameScheduler,
-  findIndexAtOffset,
   samePlaces,
   scrollElementTo,
   scrollOffsetForIndex,
@@ -174,16 +173,14 @@ function MacMessageListInner<T>(
     settledRef.current = { keys: displayKeys, layout };
     endFrame.schedule();
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    // The browser scrolls first and tells of it later. If it has scrolled on since `anchorRef`, the row now at the top is
-    // the one to hold, or the scroll would be pulled back. A scroll stopped by the list's new end is no scroll by hand.
-    const y = el.scrollTop;
-    const held = settled && anchorRef.current && anchoredScrollTop(settled.keys, settled.layout, anchorRef.current, padV);
-    const hasScrolled = !pinnedRef.current && settled !== null && typeof held === "number" && Math.abs(held - y) > 1 && !(y >= maxTop - 1 && held > maxTop);
-    if (hasScrolled) {
-      const at = findIndexAtOffset(settled.layout, y - padV);
-      const key = settled.keys[at];
-      if (key !== undefined && displayKeys.includes(key)) anchorRef.current = { key, offsetInViewport: padV + settled.layout.offsets[at]! - y };
-    }
+    // The browser scrolls first and tells of it later. If it has scrolled on since `anchorRef`, the held row goes along, or
+    // the scroll would be pulled back. Rows that turn out shorter on the way move nothing that was being read. A scroll
+    // stopped by the list's new end is no scroll by hand.
+    const anchor = anchorRef.current;
+    const held = settled && anchor && anchoredScrollTop(settled.keys, settled.layout, anchor, padV);
+    const ahead = held === null || pinnedRef.current ? 0 : el.scrollTop - held;
+    const hasScrolled = anchor !== null && held !== null && Math.abs(ahead) > 1 && !(el.scrollTop >= maxTop - 1 && held > maxTop);
+    if (hasScrolled) anchorRef.current = { key: anchor.key, offsetInViewport: anchor.offsetInViewport - ahead };
     if (pinnedRef.current) {
       if (Math.abs(el.scrollTop - maxTop) > 1) {
         el.scrollTop = maxTop;
@@ -317,11 +314,16 @@ function MacMessageListInner<T>(
     pinnedRef.current = goalRef.current === null && distBottom <= PIN_THRESHOLD_PX;
     if (curKeys.length > 0) {
       const vis = visibleRange(curLayout, Math.max(0, y - padVRef.current), h, 0);
-      const anchorKey = curKeys[vis.firstVisible];
+      // Rows that come into view have a guessed height until they are drawn. Holding one of those would move the ones being
+      // read by what the guess was wrong, so the first that has been measured is held.
+      let at = vis.firstVisible;
+      while (at < vis.lastVisible && !heightsRef.current.has(curKeys[at]!)) at++;
+      if (!heightsRef.current.has(curKeys[at]!)) at = vis.firstVisible;
+      const anchorKey = curKeys[at];
       // While the held row is still where it was put, it stays the one held: this event may be the list's own scroll to it.
       const held = anchorRef.current && anchoredScrollTop(curKeys, curLayout, anchorRef.current, padVRef.current);
       if (anchorKey && (held === null || Math.abs(held - y) > 1)) {
-        anchorRef.current = { key: anchorKey, offsetInViewport: padVRef.current + curLayout.offsets[vis.firstVisible]! - y };
+        anchorRef.current = { key: anchorKey, offsetInViewport: padVRef.current + curLayout.offsets[at]! - y };
       }
       if (onViewableItemsChanged) {
         const topIdx = data.length - 1 - vis.firstVisible;
