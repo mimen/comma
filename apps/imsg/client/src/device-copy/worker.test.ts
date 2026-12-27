@@ -6,6 +6,7 @@ import { SHARDS } from "../../../../../convex/comma/followed";
 import { fakeIndexedDb } from "./indexed-db.fixture";
 import { startCopy } from "./link";
 import type { Answer } from "./port";
+import { sharedSideBySide } from "./side-by-side";
 import type { FromWorker, ToWorker } from "./wire";
 
 const replaced = new Map<string, PropertyDescriptor | undefined>();
@@ -18,9 +19,21 @@ afterEach(() => {
   replaced.clear();
 });
 
-test("a database that can't be opened at first is tried again, and what was asked meanwhile is answered from the copy", async () => {
+/** What the day's record says, which is not kept in the database. */
+const neverOpened = () => Object.values(sharedSideBySide().readRecord().days).reduce((sum, day) => sum + (day.neverOpens ?? 0), 0);
+
+const METADATA = "Database metadata version on disk () cannot be converted to unsigned 64-bit integer", VERSION = "Stored database version () is not valid integer", NAME = "Stored database name does not match requested name";
+const OTHER = "An internal error was encountered in the Indexed Database server", NUMBERS = "Stored database version (3) is not valid integer";
+
+let starts = 0;
+for (const { refused, counted } of [
+  { refused: [OTHER, NUMBERS, NUMBERS, NUMBERS], counted: 0 },
+  { refused: [METADATA, METADATA, OTHER, VERSION, NAME], counted: 0 },
+  { refused: [METADATA, VERSION, NAME, METADATA], counted: 1 },
+]) test(`a database that can't be opened at first is tried again, what was asked meanwhile is answered from the copy, and only three times never in a row is counted: ${counted} of ${refused.length}`, async () => {
   const idb = fakeIndexedDb();
-  idb.refuseOpens(3);
+  idb.refuseOpens([...refused]);
+  const already = neverOpened();
   replaceGlobal("indexedDB", idb.api);
   replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa("k".repeat(32)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
   replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
@@ -45,8 +58,8 @@ test("a database that can't be opened at first is tried again, and what was aske
   }
   const realSelf = globalThis.self;
   replaceGlobal("self", scope);
-  // One of its own: the test of erasing has started another in this process.
-  await import(`./worker?${"opens late"}`);
+  // One of its own: other tests have started more in this process.
+  await import(`./worker?opens late ${++starts}`);
   replaceGlobal("self", realSelf);
 
   const log = { version: 1, place: Array<number>(SHARDS).fill(0), rows: [], urls: {}, more: false, refill: false };
@@ -64,6 +77,7 @@ test("a database that can't be opened at first is tried again, and what was aske
   expect(answers.at(-1)).toEqual({ value: [], complete: true });
   expect(link.status()).toEqual({ loaded: true, filled: true, caughtUp: true });
   expect(waits.slice(0, 3)).toEqual([1_000, 2_000, 4_000]);
-  expect(warned, "said once").toHaveBeenCalledTimes(1);
+  expect(warned, "said once, and once more when it is counted").toHaveBeenCalledTimes(1 + counted);
+  expect(neverOpened() - already).toBe(counted);
   warned.mockRestore();
 });

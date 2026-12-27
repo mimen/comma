@@ -19,7 +19,7 @@ export function fakeIndexedDb() {
   let life = 0;
   let opened = 0;
   let asked = 0;
-  let refuseOpens = 0;
+  let refusals: string[] = [];
   let onLanding: (() => void) | null = null;
 
   const tell = (told: Told, run: () => void, steps = told === "late" ? 20 : 0): void =>
@@ -120,8 +120,8 @@ export function fakeIndexedDb() {
     opened: () => opened,
     /** How often anything was asked of it: a transaction, or to open a connection, also one that failed. */
     asked: () => asked,
-    /** The next so many tries to open a connection fail. */
-    refuseOpens: (count: number) => { refuseOpens = count; },
+    /** The next so many tries to open a connection fail, or one with each of these words. */
+    refuseOpens: (next: number | string[]) => { refusals = typeof next === "number" ? Array<string>(next).fill("The database could not be opened") : next; },
     /** Runs whenever a write has only its answer left to come. */
     onLanding: (run: (() => void) | null) => { onLanding = run; },
     /**
@@ -142,9 +142,8 @@ export function fakeIndexedDb() {
         const request: Request = { error: null };
         const born = life;
         queueMicrotask(() => {
-          if (refuseOpens > 0 || born !== life) {
-            refuseOpens = Math.max(0, refuseOpens - 1);
-            request.error = new DOMException("The database could not be opened", "UnknownError");
+          if (refusals.length > 0 || born !== life) {
+            request.error = new DOMException(refusals.shift() ?? "The database could not be opened", "UnknownError");
             return request.onerror?.();
           }
           const isNew = !disk.has(name);

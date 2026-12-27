@@ -24,8 +24,8 @@ export type FromWorker =
   | { type: "rows"; id: number; ids: string[]; changed: { _id: string }[]; rest: unknown; complete: boolean }
   /** The copy is erasing itself, and what the page keeps beside it goes too. */
   | { type: "erased" }
-  /** The copy can't run here, so nothing should wait for it. */
-  | { type: "unavailable"; message: string };
+  /** The copy can't run here, so nothing should wait for it. `neverOpens`: the database said so three times in a row. */
+  | { type: "unavailable"; message: string; neverOpens?: boolean };
 
 /** Splits an answer that is a list, or holds one, into its rows and the rest. */
 export function rowsOf(value: unknown): { rows: { _id: string }[]; rest: unknown } | null {

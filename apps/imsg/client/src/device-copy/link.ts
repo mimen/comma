@@ -190,6 +190,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);
+        if (message.neverOpens) void import("./side-by-side").then(({ sharedSideBySide }) => sharedSideBySide().count("neverOpens"));
         letGo();
         status = IDLE;
         for (const listener of listeners) listener();

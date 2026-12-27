@@ -27,6 +27,8 @@ export interface SideBySideDay {
   fallenBackAt?: number;
   /** How often the copy was set aside for a while: it was behind, or it differed while it still lacked something. */
   gaveWay?: number;
+  /** How often a window found that the device's database never opens again. It then has no copy, drafts or waiting sends. */
+  neverOpens?: number;
 }
 
 /** What the server says about itself in `comma/copy:terms`. */
@@ -87,6 +89,7 @@ export interface SideBySide {
   /** Whether the copy is set aside for now, for either reason: nothing new is asked of it, and the screens stay with the server. */
   isLeftBehind(): boolean;
   isFallenBack(): boolean;
+  count(what: "gaveWay" | "neverOpens"): void;
   subscribe(listener: () => void): () => void;
   plantDifference(key: string | null): void;
   clearFallback(): void;
@@ -355,14 +358,14 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     notify();
   };
 
-  const isLeftBehind = () => leftBehind || doubted;
-  /** Once, also when it is set aside for one reason after the other. */
-  const noteGaveWay = () => {
-    if (isLeftBehind()) return;
+  const count = (what: "gaveWay" | "neverOpens") => {
     const day = todayBucket();
-    day.gaveWay = (day.gaveWay ?? 0) + 1;
+    day[what] = (day[what] ?? 0) + 1;
     schedulePersist();
   };
+  const isLeftBehind = () => leftBehind || doubted;
+  /** Once, also when it is set aside for one reason after the other. */
+  const noteGaveWay = () => { if (!isLeftBehind()) count("gaveWay"); };
 
   /**
    * Timers stand still while the machine sleeps, and the copy with them. When a look comes much later than it was set for,
@@ -504,6 +507,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     },
 
     isLeftBehind,
+    count,
 
     isFallenBack(): boolean {
       return fallenBack;
