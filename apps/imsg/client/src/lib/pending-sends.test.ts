@@ -565,6 +565,26 @@ describe("a send kept on the device", () => {
     expect((await secondRetry).guid).toBe("REAL-2");
   });
 
+  test("a retry tells Convex when it was tapped, so a dead connection can't send it hours later", async () => {
+    const box = outbox(true);
+    const first = pendingSends.send(alex, { text: "late" }, box.client);
+    await flush();
+    const origKey = keyOf();
+    box.finish(origKey, { status: "failed", error: "network hiccup" });
+    await expect(first).rejects.toThrow("network hiccup");
+
+    const tappedAt = Date.now();
+    let args: Record<string, unknown> = {};
+    // Convex answers a retry that arrives past its deadline this way.
+    box.client.mutation = (async (_ref: unknown, sent: Record<string, unknown>) => { args = sent; throw new Error(NOT_SENT_ERROR); }) as never;
+    await expect(pendingSends.retry(ALEX, pendingSends.read(ALEX)[0]!, box.client)).rejects.toThrow(NOT_SENT_ERROR);
+    expect(args.clientKey).toBe(origKey);
+    expect(args.clientSentAt).toBeGreaterThanOrEqual(tappedAt);
+    expect(args.clientSentAt).toBeLessThanOrEqual(Date.now());
+    // Back to the first try, which Convex still holds as failed, so the next Retry names that one.
+    expect(pendingSends.read(ALEX)[0]).toMatchObject({ clientKey: origKey, sendState: "failed" });
+  });
+
   test("cancelling an offline Not sent bubble succeeds locally without calling Convex (M1-4)", async () => {
     jest.useFakeTimers();
     const box = outbox(false);

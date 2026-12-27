@@ -16,7 +16,7 @@ function makeHarness(initial: FakePage) {
   const queryArgs = { conversationId: "conv-mail" as GenericId<"comma_conversations">, paginationOpts: { numItems: 25, cursor: null } };
   let committed: FakePage = initial;
   let visible: FakePage = initial;
-  const pending: { resolve: () => void; reject: (err: Error) => void; rollback: () => void }[] = [];
+  const pending: { args: unknown; resolve: () => void; reject: (err: Error) => void; rollback: () => void }[] = [];
 
   const store = {
     getAllQueries(ref: unknown) {
@@ -38,6 +38,7 @@ function makeHarness(initial: FakePage) {
       options?.optimisticUpdate?.(store, args);
       return new Promise((resolve, reject) => {
         pending.push({
+          args,
           resolve: () => {
             committed = visible;
             resolve(null as never);
@@ -104,5 +105,18 @@ describe("optimisticMailSend", () => {
     h.pending[1]!.resolve();
     await second;
     expect(h.committed()[0]?.sendState).toBe("queued");
+  });
+
+  test("retry says when it was tapped, so one made offline can't go out hours later", async () => {
+    const clientKey = "send-mail-3";
+    const h = makeHarness({ page: [{ guid: pendingGuid(clientKey), text: "Try again", sendState: "failed" }], isDone: true, continueCursor: "" });
+
+    const tappedAt = Date.now();
+    const call = h.actions.retry(clientKey, "retry-3");
+    const args = h.pending[0]!.args as { clientSentAt?: number };
+    expect(args.clientSentAt).toBeGreaterThanOrEqual(tappedAt);
+    expect(args.clientSentAt).toBeLessThanOrEqual(Date.now());
+    h.pending[0]!.resolve();
+    await call;
   });
 });
