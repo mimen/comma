@@ -37,6 +37,20 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => realTimeout(run, ms >= 1_000 ? ms / 100 : ms, ...args)) as typeof setTimeout;
   const seconds = (count: number) => act(async () => { await new Promise((resolve) => realTimeout(resolve, count * 10)); });
+  let stopClock = (): void => undefined;
+  /** Comma's own timers of a second and more go by the test's clock too, so that a slow machine changes nothing. */
+  const goBy = ({ after }: ReturnType<typeof fakeClock>): void => {
+    const { setTimeout: set, clearTimeout: clear } = globalThis;
+    const waiting = new Map<unknown, () => void>();
+    globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => {
+      if (ms < 1_000) return realTimeout(run, ms, ...args);
+      const timer = {};
+      waiting.set(timer, after(ms, run));
+      return timer;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((timer: Parameters<typeof clear>[0]) => { (waiting.get(timer) ?? (() => clear(timer)))(); }) as typeof clearTimeout;
+    stopClock = () => { Object.assign(globalThis, { setTimeout: set, clearTimeout: clear }); };
+  };
   const { resetSignInForTests, signIn } = await import("@/lib/sign-in");
   const { useChats, useConvexChats } = await import("./use-chats");
   const { ChatDirectoryContext } = await import("./use-chat-directory");
@@ -124,6 +138,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   const setOnline = (value: boolean) => Object.defineProperty(navigator, "onLine", { configurable: true, value });
   afterEach(async () => {
     await act(async () => { root.unmount(); });
+    stopClock();
     resetCopyForTests();
     resetSignInForTests();
     if (online) Object.defineProperty(navigator, "onLine", online); else Reflect.deleteProperty(navigator, "onLine");
@@ -250,10 +265,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     const copy = fakeCopy(behind, { value: row({ unresponded: true }), complete: true });
     const clock = fakeClock();
     const sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
-    const pass = async (count: number) => {
-      await act(async () => { clock.advance(count * 1_000); });
-      await seconds(count);
-    };
+    goBy(clock);
+    const pass = (count: number) => act(async () => { clock.advance(count * 1_000); });
     setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
     let server = row({ unresponded: true });
     let hasRest = false;

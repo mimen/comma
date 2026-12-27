@@ -381,15 +381,13 @@ test("self-removing replacement worker clears cached shells, unregisters itself,
     // Publish the kill-switch replacement worker using the checked-in recovery script.
     execFileSync("/bin/bash", [join(IMSG_ROOT, "scripts/publish-sw-uninstall.sh"), distV1], { stdio: "pipe" });
 
-    // Trigger SW update check (or next navigation) -> kill switch skips waiting, clears caches, and unregisters itself.
-    await page.evaluate(async () => {
-      const reg = await navigator.serviceWorker.getRegistration();
-      await reg?.update();
-    });
-
-    // The replacement reloads the page once it is done, so a check caught by that reload is asked again.
+    // The browser looks for a new worker -> the kill switch skips waiting, clears the caches and unregisters itself. The
+    // browser looks after a load by itself too, and a look asked for meanwhile joins that one, which may have seen the old
+    // file. So it is asked again each time, as every later load does. The replacement reloads the page once it is done, so
+    // a look caught by that reload is asked again as well.
     await expect(async () => {
       expect(await page.evaluate(async () => {
+        await (await navigator.serviceWorker.getRegistration())?.update();
         const regs = await navigator.serviceWorker.getRegistrations();
         const keys = (await caches.keys()).filter((k) => k.startsWith("comma-shell-"));
         return { regs: regs.length, keys: keys.length };
