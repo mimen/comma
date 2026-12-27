@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import type { ConversationId, Message } from "@shared/types";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 
@@ -575,16 +576,11 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   });
 
   test("after a fall back to the server's own answers, offline too, a read is sent as before", async () => {
-    sideBySide.plantDifference("*");
-    const now = Date.now();
-    const realNow = Date.now;
-    try {
-      sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-      Date.now = () => now + 11_000;
-      sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-    } finally {
-      Date.now = realNow;
-    }
+    const clock = fakeClock();
+    sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
+    setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
+    sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
+    clock.advance(11_000);
     expect(sideBySide.isFallenBack()).toBe(true);
     await drop();
     const { conversationState } = await import("@/lib/conversation-state");
