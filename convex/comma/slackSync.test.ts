@@ -252,6 +252,11 @@ describe("threads", () => {
       ["van's here", { conversationId: reply._id, replyCount: 1 }],
     ]);
     expect((await thread(as, reply._id)).map((message) => [message.text, message.thread])).toEqual([["unloading", undefined], ["van's here", undefined]]);
+    // A jump to an older message reads a window, which leads to the thread as the page does.
+    const around = async (conversationId: Id<"comma_conversations">) =>
+      (await as.query(api.comma.history.messageWindow, { conversationId, around: Date.now() })).map((message) => [message.text, message.thread]);
+    expect(await around(channel._id)).toEqual([["van's here", { conversationId: reply._id, replyCount: 1 }]]);
+    expect(await around(reply._id)).toEqual([["unloading", undefined]]);
 
     await say(t, "C2", "channel", { ts: ago(8), user: SAM, text: `<@${MILAD}> can you sign?`, thread_ts: root });
     expect(await list(as)).toEqual([
