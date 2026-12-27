@@ -38,6 +38,8 @@ void loadAsync({ ...Ionicons.font, [HEADER_FONT]: HEADER_FONT_SOURCE }).catch(()
 
 /** Every phone modal leads with the same accent chevron, not the platform default arrow. */
 const backButton = () => <BackButton />;
+/** These draw a header of their own. In a browser that comes with their code, so until then this one has the way back. */
+const ownHeader = { headerLeft: backButton, headerShown: Platform.OS === "web" };
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
@@ -105,15 +107,15 @@ export default function RootLayout() {
                       headerBackTitleVisible with this). */}
                   <Stack.Screen
                     name="c/[conversationId]"
-                    options={{ headerBackButtonDisplayMode: "minimal" }}
+                    options={{ headerBackButtonDisplayMode: "minimal", headerLeft: backButton }}
                   />
                   <Stack.Screen name="chat/[guid]" options={{ headerShown: false }} />
                   <Stack.Screen name="search" options={{ presentation: "modal", title: "Search", headerLeft: backButton }} />
-                  <Stack.Screen name="new-chat" options={{ presentation: "modal", headerShown: false }} />
+                  <Stack.Screen name="new-chat" options={{ presentation: "modal", title: "New message", ...ownHeader }} />
                   <Stack.Screen name="chat-info" options={{ presentation: "modal", title: "Details", headerLeft: backButton }} />
                   <Stack.Screen name="scheduled" options={{ presentation: "modal", title: "Scheduled", headerLeft: backButton }} />
-                  <Stack.Screen name="agent" options={{ presentation: "modal", headerShown: false }} />
-                  <Stack.Screen name="forward" options={{ presentation: "modal", headerShown: false }} />
+                  <Stack.Screen name="agent" options={{ presentation: "modal", title: "Agent", ...ownHeader }} />
+                  <Stack.Screen name="forward" options={{ presentation: "modal", title: "Forward message", ...ownHeader }} />
                   <Stack.Screen name="person" options={{ presentation: "modal", title: "Contact", headerLeft: backButton }} />
                     <Stack.Screen name="settings" options={{ presentation: "modal", title: "Settings" }} />
                   </Stack>

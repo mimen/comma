@@ -1,4 +1,4 @@
-import { router } from "expo-router";
+import { router, Stack } from "expo-router";
 import { ForwardContent } from "@/components/lazy-surfaces";
 
 import { useLayoutMode } from "@/hooks/use-layout-mode";
@@ -9,14 +9,17 @@ export default function ForwardScreen(): React.JSX.Element | null {
   const { wide } = useLayoutMode();
   if (wide) return null;
   return (
-    <ForwardContent
-      presentation="screen"
-      onClose={() => goBackOrHome(router)}
-      onOpenChat={(chat) => {
-        if (!selectChat({ conversationId: chat.conversationId, name: chat.displayName })) {
-          router.replace(conversationRoute(chat.conversationId));
-        }
-      }}
-    />
+    <>
+      <Stack.Screen options={{ headerShown: false }} />
+      <ForwardContent
+        presentation="screen"
+        onClose={() => goBackOrHome(router)}
+        onOpenChat={(chat) => {
+          if (!selectChat({ conversationId: chat.conversationId, name: chat.displayName })) {
+            router.replace(conversationRoute(chat.conversationId));
+          }
+        }}
+      />
+    </>
   );
 }

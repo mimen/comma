@@ -1,12 +1,10 @@
 import { useState } from "react";
 import { Image } from "expo-image";
-import Ionicons from "@expo/vector-icons/Ionicons";
 import { StyleSheet, Text, View } from "react-native";
 import { avatarUrl, groupPhotoUrl } from "@/lib/api";
 import { initials } from "@/lib/format";
 import { useWhoIs, type Person } from "@/lib/identity";
-import type { ChatSummary, ConversationId } from "@shared/types";
-import { useConversation } from "@/hooks/use-chat-directory";
+import type { ChatSummary } from "@shared/types";
 import { useTheme } from "@/hooks/use-theme";
 
 
@@ -181,46 +179,6 @@ export function GroupAvatarStack({ chat, size }: { chat: ChatSummary; size: numb
           <PersonAvatar address={m.address} name={m.name ?? m.address ?? "?"} size={av} />
         </View>
       ))}
-    </View>
-  );
-}
-
-/**
- * Group avatar for call sites that know only the conversation, before its
- * participants load. Falls back to a people glyph behind the cached group photo.
- */
-export function GroupPhotoAvatar({
-  conversationId,
-  size,
-  iconSize,
-}: {
-  conversationId: ConversationId;
-  size: number;
-  iconSize?: number;
-}) {
-  const theme = useTheme();
-  const conversation = useConversation(conversationId);
-  const [failedPhoto, setFailedPhoto] = useState<string | null>(null);
-  const uri = conversation ? groupPhotoUrl(conversation) : null;
-  return (
-    <View
-      style={[
-        styles.circle,
-        { width: size, height: size, borderRadius: size / 2, backgroundColor: theme.backgroundElement },
-      ]}
-    >
-      <Ionicons name="people" size={iconSize ?? size * 0.47} color={theme.textSecondary} />
-      {uri && uri !== failedPhoto ? (
-        <Image
-          source={{ uri }}
-          onError={() => setFailedPhoto(uri)}
-          style={[StyleSheet.absoluteFill, { borderRadius: size / 2 }]}
-          contentFit="cover"
-          transition={80}
-          recyclingKey={conversationId}
-          cachePolicy="memory-disk"
-        />
-      ) : null}
     </View>
   );
 }

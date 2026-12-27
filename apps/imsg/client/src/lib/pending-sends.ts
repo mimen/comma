@@ -11,7 +11,7 @@ import type { BridgeMessage, ChatSummary, ConversationId, Message, Platform } fr
 import { CommandResultError, type ResultFor } from "./command-results";
 import { commaOutbox, pendingSendsApi } from "./convex-api";
 import { runCommandVia, watchCommandVia, type ResultCommandClient } from "./convex-commands";
-import { settleTemp, upsertMessage } from "./message-window";
+import { settleTemp, upsertMessage } from "./thread-order";
 import { useRouteStatus } from "./presence-api";
 
 /** Where to look when a send fails: whoever sends for that platform. */

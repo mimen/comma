@@ -9,7 +9,8 @@ import { useTheme } from "@/hooks/use-theme";
 import { useTypeRamp } from "@/hooks/use-type";
 
 import type { DropdownMenuProps, DropdownOption } from "./dropdown";
-import { menuKey, placeMenu, type Rect } from "./dropdown-model";
+import { menuKey, placeMenu } from "./dropdown-menu-model";
+import type { Rect } from "./dropdown-model";
 
 /** The web's anchored listbox: arrows move, Enter picks, Escape closes. */
 export function DropdownListbox<T extends string | number>(props: DropdownMenuProps<T>): JSX.Element {

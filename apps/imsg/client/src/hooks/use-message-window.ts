@@ -8,7 +8,8 @@ import type { JumpTarget, UseMessagesResult } from "./use-messages";
 import { messageToMessage, type ConvexMessage } from "@/lib/convex-adapters";
 import { copyMayAnswer, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
 import { messageWindow, type MessageWindowArgs } from "@/lib/history-api";
-import { mergeWindow, reconcileWindow, settleTemp, upsertMessage } from "@/lib/message-window";
+import { mergeWindow, reconcileWindow } from "@/lib/message-window";
+import { settleTemp, upsertMessage } from "@/lib/thread-order";
 import { afterPaint } from "@/lib/after-paint";
 import { markOpenRendered, markOpenStart } from "@/lib/open-timing";
 

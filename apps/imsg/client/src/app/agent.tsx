@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from "expo-router";
+import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { ConversationId } from "@shared/types";
@@ -24,6 +24,7 @@ export default function AgentScreen(): React.JSX.Element | null {
   if (wide || !conversation || !enabled) return null;
   return (
     <SafeAreaView edges={["bottom"]} style={{ flex: 1, backgroundColor: theme.background }}>
+      <Stack.Screen options={{ headerShown: false }} />
       <AgentPane conversationId={conversation} requestedChatId={chat} onClose={close} />
     </SafeAreaView>
   );
