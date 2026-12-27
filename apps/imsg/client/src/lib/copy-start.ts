@@ -61,12 +61,12 @@ export const useSideBySideFallenBack = (): boolean =>
 /**
  * The one way to ask the copy something that is not followed. Null when the server is to be asked instead: the copy isn't
  * ready, can't answer, or lacks something the server has told this page. A search `waits` for that, because the copy has it
- * a moment later.
+ * a moment later. `inTurn` may hold the question back until it is its turn.
  */
-export async function askCopy(question: Question, waits: boolean): Promise<Answer | null> {
+export async function askCopy(question: Question, waits: boolean, inTurn: (ask: () => Promise<Answer | null>) => Promise<Answer | null> = (ask) => ask()): Promise<Answer | null> {
   const asked = runtime;
   if (!asked || !isCopyReady() || !await asked.mayAsk(waits)) return null;
-  return await asked.getLink()?.ask(question).catch(() => null) ?? null;
+  return await inTurn(async () => await asked.getLink()?.ask(question).catch(() => null) ?? null);
 }
 
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */

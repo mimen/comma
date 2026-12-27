@@ -10,7 +10,7 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-na
 
 import { ListRow } from "./list-row";
 
-import { contactsStillMatching, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { contactsStillMatching, createTurns, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useOffline } from "@/hooks/use-offline";
@@ -67,6 +67,7 @@ export function SearchContent({
   const offline = useOffline();
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const lastContactsQueryRef = useRef("");
+  const [turns] = useState(createTurns);
   const directory = useChatDirectory();
   const copyStatus = useCopyStatus();
   const fallenBack = useSideBySideFallenBack();
@@ -125,7 +126,7 @@ export function SearchContent({
         count: pageSize,
         ...(scopeConversation ? { conversationId: scopeConversation } : platform ? { platform } : {}),
       };
-      void searchMessagesFromCopy(trimmed, opts, api.search, () => { if (current && ask === asked) setAskedServer(searchKey); })
+      void searchMessagesFromCopy(trimmed, opts, api.search, () => { if (current && ask === asked) setAskedServer(searchKey); }, turns)
         .then((result) => {
           if (!current || ask !== asked) return;
           setAnswer({ key: searchKey, count: pageSize, hits: result.hits, total: result.total, searched: result.searched });
@@ -168,7 +169,7 @@ export function SearchContent({
       clearTimeout(contactsTimer);
       clearTimeout(handle);
     };
-  }, [trimmed, searchKey, wantsContacts, minLength, scopeConversation, platform, pageSize, copyReady]);
+  }, [trimmed, searchKey, wantsContacts, minLength, scopeConversation, platform, pageSize, copyReady, turns]);
 
   const open = (conversationId: ConversationId, name: string) => {
     onClose();

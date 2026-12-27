@@ -5,6 +5,7 @@ import type { CopyLink } from "./link";
 import type { CopyStatus, Question } from "./port";
 import { SearchIndex, fold } from "./search";
 import {
+  createTurns,
   localDirectoryContacts,
   mergeContacts,
   searchConversationIdsFromCopy,
@@ -296,6 +297,62 @@ describe("searchMessagesFromCopy", () => {
     expect(result.fromCopy).toBe(false);
     expect(result.hits.map((hit) => hit.guid)).toEqual(["m-new", "m-mid", "m-old"]);
     expect(result.conversationIds).toEqual(["c-2", "c-1"] as ConversationId[]);
+  });
+});
+
+describe("letters typed faster than the copy answers", () => {
+  const WORD = "lemon tart";
+  /** The copy answers when it is told to. What it was asked, and one search per letter of `WORD`. */
+  function typed() {
+    const { link } = makeIndexedCopy([makeSearchRow("m-1", "c-1", 1000, "a lemon tart")]);
+    const real = link.ask;
+    const waiting: { query: string; answer: () => void }[] = [];
+    let mayAnswer: (query: string) => boolean = () => false;
+    link.ask = (question) => new Promise((resolve) => {
+      const query = question.ask === "search" ? question.query : "";
+      const answer = () => { void real(question).then(resolve); };
+      if (mayAnswer(query)) answer(); else waiting.push({ query, answer });
+    });
+    const turns = createTurns();
+    let askedServer = 0;
+    const search = (query: string) => searchMessagesFromCopy(query, { count: 50 }, async () => [], () => { askedServer++; }, turns);
+    return { waiting, search, answerNow: (may: typeof mayAnswer) => { mayAnswer = may; }, askedServer: () => askedServer };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  test("the copy is asked for the first and the last, and the last gets its hits", async () => {
+    const { waiting, search, answerNow, askedServer } = typed();
+    const results = Array.from(WORD, (_, i) => search(WORD.slice(0, i + 1)));
+    await settle();
+    expect(waiting.map(({ query }) => query)).toEqual(["l"]);
+    const [first] = waiting.splice(0);
+    answerNow((query) => { waiting.push({ query, answer: () => undefined }); return true; });
+    first!.answer();
+    const answers = await Promise.all(results);
+    expect(waiting.map(({ query }) => query)).toEqual([WORD]);
+    expect(answers.map(({ searched }) => searched)).toEqual(answers.map((_, i) => i === 0 || i === answers.length - 1));
+    expect(answers.at(-1)).toMatchObject({ fromCopy: true, total: 1 });
+    expect(askedServer(), "an overtaken search asks nobody").toBe(0);
+  });
+
+  test("a search that is never answered holds up the next one for a second at most", async () => {
+    const { waiting, search, answerNow } = typed();
+    void search("lemon");
+    await settle();
+    expect(waiting).toHaveLength(1);
+    answerNow(() => true);
+    const started = performance.now();
+    expect(await search(WORD)).toMatchObject({ fromCopy: true, total: 1 });
+    expect(performance.now() - started).toBeLessThan(2_500);
+    expect(await search(WORD)).toMatchObject({ fromCopy: true, total: 1 });
+  });
+
+  test("two search fields don't wait for each other", async () => {
+    const { waiting, search } = typed();
+    void search("lemon");
+    void searchMessagesFromCopy("tart", { count: 50 }, undefined, undefined, createTurns());
+    await settle();
+    expect(waiting.map(({ query }) => query)).toEqual(["lemon", "tart"]);
   });
 });
 

@@ -28,6 +28,45 @@ interface RawCopySearchValue {
   readonly conversationIds: readonly string[];
 }
 
+/** The longest a search waits for the one before it, should that one never be answered. */
+const TURN_AT_MOST_MS = 1_000;
+
+/** Whose turn it is among the searches of one search field. */
+export interface Turns {
+  /** Resolves to true when it is this one's turn, or to false when a newer one has come meanwhile. */
+  take(): Promise<boolean>;
+  done(): void;
+}
+
+/**
+ * One search at a time per search field, and only the newest one waits. Each letter is a search of its own, and reads the
+ * conversations of its hits from the disk. Typed faster than that, the last letter waited for all those before it, whose
+ * answers nobody was going to see.
+ */
+export function createTurns(): Turns {
+  let busy = false;
+  let next: ((isMine: boolean) => void) | null = null;
+  return {
+    take: async () => {
+      if (!busy) return busy = true;
+      next?.(false);
+      return await new Promise((resolve) => {
+        next = resolve;
+        setTimeout(() => {
+          if (next === resolve) next = null;
+          resolve(true);
+        }, TURN_AT_MOST_MS);
+      });
+    },
+    done: () => {
+      const waiting = next;
+      next = null;
+      busy = waiting !== null;
+      waiting?.(true);
+    },
+  };
+}
+
 const NOBODY_LOOKED: CopySearchResult = { hits: [], total: 0, conversationIds: [], fromCopy: false, searched: false };
 
 export type ServerSearchFallback = (
@@ -38,17 +77,20 @@ export type ServerSearchFallback = (
 /**
  * Queries the device copy's in-memory search index when ready (newest first, every word matched).
  * Falls back to `serverSearch` whenever the copy is not ready, returns `complete: false`, or fails. `onAskServer` runs
- * then: without a connection that answer comes only once there is one.
+ * then: without a connection that answer comes only once there is one. With `turns` it waits for its turn at the copy, and
+ * one that a newer search has overtaken says that nobody looked.
  */
 export async function searchMessagesFromCopy(
   query: string,
   opts: CopySearchOpts,
   serverSearch?: ServerSearchFallback,
   onAskServer?: () => void,
+  turns?: Turns,
 ): Promise<CopySearchResult> {
   const trimmed = query.trim();
   if (!trimmed) return { ...NOBODY_LOOKED, searched: true };
 
+  let isOvertaken = false;
   const answer = await askCopy({
     ask: "search",
     query: trimmed,
@@ -57,7 +99,11 @@ export async function searchMessagesFromCopy(
     ...(opts.from ? { from: opts.from } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
     ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-  }, true);
+  }, true, turns && (async (ask) => {
+    isOvertaken = !await turns.take();
+    return isOvertaken ? null : await ask().finally(turns.done);
+  }));
+  if (isOvertaken) return NOBODY_LOOKED;
   if (answer?.complete && answer.value && typeof answer.value === "object") {
     const value = answer.value as RawCopySearchValue;
     const hits: SearchHit[] = value.rows.map((row) => ({

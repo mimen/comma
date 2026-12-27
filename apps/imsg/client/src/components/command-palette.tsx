@@ -8,7 +8,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
-import { searchMessagesFromCopy } from "@/device-copy/search-client";
+import { createTurns, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
 import { isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
@@ -161,6 +161,7 @@ function PaletteRoot({
 
   const cursor = usePaletteCursor(useMemo(() => flat.map((i) => i.key), [flat]));
 
+  const [turns] = useState(createTurns);
   // Async sources, tagged by sequence so a late landing never pollutes a newer
   // view (same policy as the sidebar's deep search).
   const handleQueryChange = (next: string): void => {
@@ -189,7 +190,7 @@ function PaletteRoot({
     const run = () => {
       const seq = ++searchSeqRef.current;
       // Message search runs independently of api.contacts so copy hits paint immediately even offline.
-      void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search, () => { if (seq === searchSeqRef.current) setSearch("asking-server"); })
+      void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search, () => { if (seq === searchSeqRef.current) setSearch("asking-server"); }, turns)
         .then((result) => {
           if (seq !== searchSeqRef.current) return;
           setMessages(result.hits);
