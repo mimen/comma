@@ -7,7 +7,7 @@ import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
 
-import { reaches, type Place } from "./place";
+import { reaches, toldTo, type Place } from "./place";
 import type { Act, Answer, CopyStatus, Question } from "./port";
 import { joined, type FromWorker, type ToWorker } from "./wire";
 
@@ -97,9 +97,10 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         const read: LiveRead = { stop: () => undefined, tell: () => {
           const isLeaving = leaving.has(read);
           try {
-            const value = watch.localQueryResult() as { place: Place; more: boolean; refill: boolean } | undefined;
+            const value = watch.localQueryResult() as { place: Place; within?: { shard: number }; more: boolean; refill: boolean } | undefined;
             if (value === undefined) return;
-            if (!told || !reaches(told.place, value.place)) told = { place: value.place, isWhole: !value.more && !value.refill, at: Date.now() };
+            const place = toldTo(value);
+            if (!told || !reaches(told.place, place)) told = { place, isWhole: !value.more && !value.refill, at: Date.now() };
             if (isLeaving) return;
             letGo();
             send({ type: "value", id, value });

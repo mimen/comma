@@ -20,7 +20,7 @@ import { rowAfter } from "../lib/row-after";
 
 import { Lines } from "./lines";
 import { localContext, Table, type LocalTable, type Row, type RowSource } from "./local-db";
-import { reaches, type Place } from "./place";
+import { reaches, toldTo, type Place } from "./place";
 import type { Act, Answer, CopyStatus, CreateDeviceCopy, DeviceCopy, DeviceDeps, Question, StoredWrite } from "./port";
 import { fold, SearchIndex } from "./search";
 
@@ -107,8 +107,9 @@ function goesBefore(next: Followed, told: Followed): boolean {
   if (next.version !== told.version) return next.version > told.version;
   // Its place says nothing about the copy's, and the copy asks once more before it throws anything away.
   if (next.refill || told.refill) return next.refill;
-  // The log only grows: of two that reach the same place, the one that found more behind it is the newer.
-  return reaches(next.place, told.place) && (next.more || !told.more || !reaches(told.place, next.place));
+  const [to, before] = [toldTo(next), toldTo(told)];
+  // The log only grows: of two that tell as far, the one that found more behind it is the newer.
+  return reaches(to, before) && (next.more || !told.more || !reaches(before, to));
 }
 
 const encoder = new TextEncoder();

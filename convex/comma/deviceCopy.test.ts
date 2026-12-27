@@ -11,6 +11,7 @@ import { createDeviceCopy } from "../../apps/imsg/client/src/device-copy";
 import { fakeIndexedDb } from "../../apps/imsg/client/src/device-copy/indexed-db.fixture";
 import { Lines } from "../../apps/imsg/client/src/device-copy/lines";
 import { Table } from "../../apps/imsg/client/src/device-copy/local-db";
+import { toldTo } from "../../apps/imsg/client/src/device-copy/place";
 import type { DeviceCopy, DeviceServer, DeviceStorage, Question, StoredWrite } from "../../apps/imsg/client/src/device-copy/port";
 import { openDatabase, webStorage } from "../../apps/imsg/client/src/device-copy/web-storage";
 import { api, internal } from "../_generated/api";
@@ -1529,6 +1530,7 @@ describe("the device copy ends where the server is", () => {
       const change = await says(7, async () => { await bulk(w, chats[0]!, 410, 0); });
       expect(change.value).toMatchObject({ place: before.value.place, within: { shard: 7, rows: 400 }, more: true });
       expect(before.value.more).toBe(false);
+      expect(toldTo(change.value), "it has told of that change").toEqual((await w.me.query(api.comma.copy.follow, {})).place);
       if (when === "while the rest is read") failOnce(before.give);
       change.give();
       if (when === "at once") before.give();

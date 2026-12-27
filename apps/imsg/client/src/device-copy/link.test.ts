@@ -69,11 +69,12 @@ test("the page knows what the server has told it and the copy has not taken in, 
   const reads = new Map<number, { run: () => void; answered: boolean }>();
   let now = 4;
   let more = false;
+  let within: { shard: number; rows: number } | undefined;
   const connection = { isWebSocketConnected: true, connectionRetries: 0 };
   let connectionChanged = () => {};
   const client = {
     watchQuery: (_ref: unknown, { after: [from] }: { after: [number] }) => ({
-      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, more, refill: false } : undefined,
+      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, ...(within ? { within } : {}), more, refill: false } : undefined,
       onUpdate: (run: () => void) => { reads.set(from, { run, answered: false }); return () => { reads.delete(from); }; },
     }),
     connectionState: () => connection,
@@ -149,6 +150,15 @@ test("the page knows what the server has told it and the copy has not taken in, 
     expect([clock.timers.length, calls]).toEqual([0, ended + 1]);
     online(true);
     says({ type: "status", status: { ...status }, place: [8] });
+    // Of a change with too many rows for one answer, the first part ends where the copy already is.
+    within = { shard: 0, rows: 400 };
+    change(8);
+    expect([isLevel(), link.isArriving!()]).toEqual([false, false]);
+    says({ type: "status", status: { ...status, caughtUp: false }, place: [8] });
+    expect(isLevel(), "the copy says that it is behind, from where it was").toBe(false);
+    says({ type: "status", status: { ...status }, place: [9] });
+    expect(isLevel()).toBe(true);
+    [more, within] = [false, undefined];
   } finally {
     Date.now = real.now;
     globalThis.setTimeout = real.setTimeout;
