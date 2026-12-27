@@ -48,14 +48,15 @@ const client = (isWebSocketConnected: boolean) => ({
   mutation: async (ref: FunctionReference<"mutation">, args: { payload?: { text: string } }) => { sent.push(`${getFunctionName(ref)} ${args.payload?.text}`); return "a command"; },
   watchQuery: () => ({ localQueryResult: () => null, onUpdate: () => () => undefined }),
 }) as unknown as SendClient;
-const real = globalThis.setTimeout;
+const nextTurn = globalThis.setImmediate;
 /** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
 const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), jest.getTimerCount()]);
-  // The clock is this test's own, so the runner's time limit never comes. Without one here, a run that never settles hangs.
+  // The clock is this test's own, so the runner's time limit never comes, and in Bun 1.3 neither does a `setTimeout` kept from before.
   for (let before = seen(), still = 0, looks = 0; still < 20; still++, looks++) {
     if (looks === 5_000) throw new Error(`never settles: ${before}, then ${seen()}`);
-    await new Promise((resolve) => real(resolve, 2));
+    Bun.sleepSync(2);
+    await new Promise<void>((resolve) => { nextTurn(resolve); });
     if (before !== seen()) [before, still] = [seen(), 0];
   }
 };
@@ -141,8 +142,9 @@ test("the mark holds the send's key and a time and nothing else, and is gone aft
   await settled();
   expect([...plain]).toEqual([[`imsg.endedSend.v1:${clientKey}`, String(Date.now())]]);
   await pass(60_000);
-  jest.setSystemTime(Date.now() + 24 * 60 * 60_000);
-  await pass(60_000);
+  expect(marks()).toHaveLength(1);
+  // Not by setting the clock: Bun 1.3 forgets that at the next step.
+  await pass(24 * 60 * 60_000);
   await pass(60_000);
   expect({ marks: marks(), triesAgain: await triesAgain() }).toEqual({ marks: [], triesAgain: false });
 });
