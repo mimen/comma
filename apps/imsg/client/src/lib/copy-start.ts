@@ -56,8 +56,8 @@ export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeSta
 export const useSideBySideFallenBack = (): boolean =>
   useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
-/** Whether the server's answer should be waited for instead of asking a copy that it is ahead of. */
-export const copyIsOutrun = (): boolean => runtime?.isOutrun() ?? false;
+/** Whether the copy may be asked something that is not followed. If not, the server's answer should be waited for. */
+export const copyMayAnswer = async (): Promise<boolean> => await runtime?.mayAsk() ?? true;
 
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;

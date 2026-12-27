@@ -23,6 +23,7 @@ function makeFakeLink() {
   let unfollowed = 0;
   let told: number | null = null;
   let taken = 0;
+  let arriving = false;
 
   const link: CopyLink = {
     ask: async () => ({ value: [], complete: true }),
@@ -38,6 +39,7 @@ function makeFakeLink() {
     status: () => status,
     told: () => told === null ? null : [told],
     hasTaken: ([seq]) => taken >= seq!,
+    isArriving: () => arriving && told !== null && taken < told,
     onStatus: (run) => {
       statusListeners.add(run);
       return () => { statusListeners.delete(run); };
@@ -51,7 +53,15 @@ function makeFakeLink() {
       for (const listener of statusListeners) listener();
     },
     /** A change reaches the page, and a moment later the copy has taken it in. */
-    tell(seq: number) { told = seq; },
+    tell(seq: number, whole = false) {
+      told = seq;
+      arriving = whole;
+    },
+    /** Two seconds later it still hasn't. */
+    giveUp() {
+      arriving = false;
+      for (const listener of statusListeners) listener();
+    },
     take(seq: number) {
       taken = seq;
       for (const listener of statusListeners) listener();
@@ -296,7 +306,7 @@ describe("copy-start reactive singleton", () => {
     runtime.dispose();
   });
 
-  test("a link that can say no more than its status and its answers holds nothing back", () => {
+  test("a link that can say no more than its status and its answers holds nothing back", async () => {
     const status = { loaded: true, filled: true, caughtUp: true };
     for (const connected of [undefined, () => true]) {
       const followed: string[] = [];
@@ -308,7 +318,7 @@ describe("copy-start reactive singleton", () => {
       const runtime = createCopyRuntime(link, createSideBySide({ store: null, flushAfterMs: 0 }), connected);
       const key = JSON.stringify({ ask: "conversations" });
       runtime.subscribeFollow(key, () => {});
-      expect({ followed, answer: runtime.getFollow(key), outrun: runtime.isOutrun() }).toEqual({ followed: ["conversations"], answer: { value: ["held"], complete: true }, outrun: false });
+      expect({ followed, answer: runtime.getFollow(key), mayAsk: await runtime.mayAsk() }).toEqual({ followed: ["conversations"], answer: { value: ["held"], complete: true }, mayAsk: true });
       runtime.dispose();
     }
   });
@@ -339,6 +349,43 @@ describe("copy-start reactive singleton", () => {
     expect(open("without a connection").shown()).toBe("old");
     connect(true);
     expect(open("connected again, and still behind").shown()).toBeNull();
+    runtime.dispose();
+  });
+
+  test("a connection lost in the moment of a change shows nothing older: what the copy was told by then is waited for", async () => {
+    const { runtime, fake, level, open, connect } = behindTheServer();
+    fake.emitStatus(level);
+    fake.tell(1, true);
+    const before = open("while connected");
+    connect(false);
+    const after = open("just after it was lost");
+    const asked: boolean[] = [];
+    void runtime.mayAsk().then((may) => { asked.push(may); });
+    await Promise.resolve();
+    expect({ shown: [before.shown(), after.shown()], asked }).toEqual({ shown: [null, null], asked: [] });
+    fake.take(1);
+    for (const one of [before, after]) one.says("new");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect({ shown: [before.shown(), after.shown()], asked }).toEqual({ shown: ["new", "new"], asked: [true] });
+    expect(open("later").shown()).toBe("old");
+    runtime.dispose();
+  });
+
+  test("without a connection nobody waits longer than two seconds for a disk that refuses, and nobody for a change that isn't whole", async () => {
+    const { runtime, fake, level, open, connect } = behindTheServer();
+    fake.emitStatus(level);
+    fake.tell(1, true);
+    connect(false);
+    const held = open("while it is taken in");
+    expect(held.shown()).toBeNull();
+    fake.giveUp();
+    held.says("old");
+    expect([held.shown(), open("the next one").shown(), await runtime.mayAsk()]).toEqual(["old", "old", true]);
+    connect(true);
+    expect([open("connected again").shown(), await runtime.mayAsk()]).toEqual([null, false]);
+    fake.tell(2, false);
+    connect(false);
+    expect(open("further pages never came").shown()).toBe("old");
     runtime.dispose();
   });
 

@@ -68,11 +68,12 @@ test("the page knows what the server has told it and the copy has not taken in, 
   /** Live reads by the place they were asked from. The server's log is at `now` for all that have answered. */
   const reads = new Map<number, { run: () => void; answered: boolean }>();
   let now = 4;
+  let more = false;
   const connection = { isWebSocketConnected: true, connectionRetries: 0 };
   let connectionChanged = () => {};
   const client = {
     watchQuery: (_ref: unknown, { after: [from] }: { after: [number] }) => ({
-      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, more: false, refill: false } : undefined,
+      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, more, refill: false } : undefined,
       onUpdate: (run: () => void) => { reads.set(from, { run, answered: false }); return () => { reads.delete(from); }; },
     }),
     connectionState: () => connection,
@@ -115,17 +116,51 @@ test("the page knows what the server has told it and the copy has not taken in, 
   // A place of a log with another number of shards can't be waited for.
   expect([link.hasTaken!([7]), link.hasTaken!([7, 0])]).toEqual([false, true]);
 
-  // One that nothing follows is let go when the connection or the copy ends, or it would stay open as long as the page.
-  const connect = (up: boolean) => {
+  // Without a connection the copy goes on with what it was told whole, and is given two seconds for it.
+  const clock = { now: 1_000_000, timers: [] as { at: number; run: () => void }[] };
+  const pass = (ms: number) => {
+    clock.now += ms;
+    for (const timer of clock.timers.splice(0)) if (timer.at <= clock.now) timer.run(); else clock.timers.push(timer);
+  };
+  const real = { now: Date.now, setTimeout: globalThis.setTimeout };
+  Date.now = () => clock.now;
+  globalThis.setTimeout = ((run: () => void, ms = 0) => { clock.timers.push({ at: clock.now + ms, run }); return 0; }) as unknown as typeof setTimeout;
+  const online = (up: boolean) => {
     connection.isWebSocketConnected = up;
     connectionChanged();
   };
+  try {
+    change(7);
+    expect(link.isArriving!()).toBe(true);
+    pass(500);
+    online(false);
+    let ended = calls;
+    pass(1_400);
+    expect([link.isArriving!(), calls]).toEqual([true, ended]);
+    pass(200);
+    expect([link.isArriving!(), calls]).toEqual([false, ended + 1]);
+    online(true);
+    says({ type: "status", status: { ...status }, place: [7] });
+    more = true;
+    change(8);
+    expect([isLevel(), link.isArriving!()], "its further pages need the connection").toEqual([false, false]);
+    ended = calls;
+    online(false);
+    expect([clock.timers.length, calls]).toEqual([0, ended + 1]);
+    online(true);
+    says({ type: "status", status: { ...status }, place: [8] });
+  } finally {
+    Date.now = real.now;
+    globalThis.setTimeout = real.setTimeout;
+  }
+
+  // One that nothing follows is let go when the connection or the copy ends, or it would stay open as long as the page.
   const heard = calls;
   says({ type: "unwatch", id: 2 });
   expect([...reads.keys()]).toEqual([5]);
-  connect(false);
+  online(false);
   expect({ reads: reads.size, told: calls }).toEqual({ reads: 0, told: heard + 1 });
-  connect(true);
+  online(true);
   says({ type: "watch_log", id: 3, name: "comma/copy:follow", args: { after: [6] } });
   says({ type: "unwatch", id: 3 });
   expect([...reads.keys()]).toEqual([6]);

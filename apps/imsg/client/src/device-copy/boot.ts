@@ -9,8 +9,11 @@ export interface CopyRuntime {
   getLink(): CopyLink | null;
   getStatus(): CopyStatus;
   isFallenBack(): boolean;
-  /** Whether the server has answered with something the copy doesn't have yet, so that the copy isn't to be asked now. */
-  isOutrun(): boolean;
+  /**
+   * Whether the copy may be asked something now. If not, because the server has answered with something it doesn't have yet,
+   * the server's answer is to be waited for. Without a connection this waits for what the copy is just taking in.
+   */
+  mayAsk(): Promise<boolean>;
   subscribeState(listener: () => void): () => void;
   subscribeFollow(key: string, listener: () => void): () => void;
   getFollow(key: string): Answer | null;
@@ -53,19 +56,22 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     for (const fn of set) fn();
   };
   const isFallenBack = () => sideBySide?.isFallenBack() ?? false;
+  /** For good after a lasting difference, or until it has caught up after being behind for long. A lost connection doesn't change that. */
+  const isSetAside = () => isFallenBack() || (sideBySide?.isLeftBehind() ?? false);
   /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
   let answeredSince = false;
   /**
    * Whether the copy may answer a question that was first asked when the server had told `after`. Not while the server is
    * ahead of it: a conversation opened now could show a message that is already gone from the list beside it. What was on
-   * screen before stays. Without a connection the copy is all there is, unless it had stayed behind for long before that.
+   * screen before stays. Without a connection the copy is all there is, once it has taken in what it was told before that.
    */
   const mayAnswer = (after: Place | null): boolean => {
-    if (isFallenBack() || sideBySide?.isLeftBehind()) return false;
-    if (!connected()) return true;
-    return !(answeredSince && !status.caughtUp) && (after === null || (link.hasTaken?.(after) ?? true));
+    if (isSetAside()) return false;
+    if (connected() && answeredSince && !status.caughtUp) return false;
+    if (after === null || (link.hasTaken?.(after) ?? true)) return true;
+    return !connected() && !(link.isArriving?.() ?? false);
   };
-  const toldNow = () => connected() ? link.told?.() ?? null : null;
+  const toldNow = () => link.told?.() ?? null;
 
   const attach = (key: string, slot: Slot) => {
     slot.stop = link.follow(JSON.parse(key) as Question, (answer) => {
@@ -119,7 +125,18 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     getLink: () => link,
     getStatus: () => status,
     isFallenBack,
-    isOutrun: () => !mayAnswer(toldNow()),
+    mayAsk: () => new Promise((resolve) => {
+      const after = toldNow();
+      let stop = () => {};
+      const look = () => {
+        const may = mayAnswer(after);
+        if (!may && !connected() && !isSetAside()) return false;
+        stop();
+        resolve(may);
+        return true;
+      };
+      if (!look()) stop = link.onStatus(look);
+    }),
     subscribeState(listener) {
       stateListeners.add(listener);
       return () => { stateListeners.delete(listener); };

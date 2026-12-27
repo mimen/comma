@@ -26,9 +26,16 @@ export interface CopyLink {
    * says in between that it has caught up. A place of a log with another number of shards can't be waited for.
    */
   hasTaken?(place: Place): boolean;
+  /**
+   * Whether the copy is still taking in what the server told last, and needs no connection for it: it has been told all of
+   * it, less than two seconds ago. A disk can refuse, and nobody waits longer than that.
+   */
+  isArriving?(): boolean;
   /** Runs `run` on every change of the status, whenever the copy has taken something in, and when the connection comes or goes. */
   onStatus(run: () => void): () => void;
 }
+
+const ARRIVES_MS = 2_000;
 
 interface LiveRead { stop: () => void; tell: () => void }
 
@@ -64,8 +71,15 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     for (const read of leaving) read.stop();
     leaving.clear();
   };
-  let told: Place | null = null;
+  let told: { place: Place; isWhole: boolean; at: number } | null = null;
   let taken: Place | null = null;
+  const hasTaken = (place: Place) => taken === null || taken.length !== place.length || reaches(taken, place);
+  const isArriving = () => told !== null && told.isWhole && !hasTaken(told.place) && Date.now() - told.at < ARRIVES_MS;
+  /** Whoever waits for that hears of its end, also when nothing else happens any more. */
+  const tellWhenArrived = () => {
+    if (isArriving()) setTimeout(tellWhenArrived, told!.at + ARRIVES_MS - Date.now() + 1);
+    else for (const listener of listeners) listener();
+  };
 
   worker.onmessage = ({ data: message }: MessageEvent<FromWorker>) => {
     switch (message.type) {
@@ -83,9 +97,9 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         const read: LiveRead = { stop: () => undefined, tell: () => {
           const isLeaving = leaving.has(read);
           try {
-            const value = watch.localQueryResult() as { place: Place } | undefined;
+            const value = watch.localQueryResult() as { place: Place; more: boolean; refill: boolean } | undefined;
             if (value === undefined) return;
-            if (!told || !reaches(told, value.place)) told = value.place;
+            if (!told || !reaches(told.place, value.place)) told = { place: value.place, isWhole: !value.more && !value.refill, at: Date.now() };
             if (isLeaving) return;
             letGo();
             send({ type: "value", id, value });
@@ -159,6 +173,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     if (connected) for (const { tell } of watches.values()) tell();
     else letGo();
     for (const listener of listeners) listener();
+    if (!connected && isArriving()) tellWhenArrived();
   };
   client.subscribeToConnectionState(connection);
   connection();
@@ -181,8 +196,9 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
       };
     },
     status: () => status,
-    told: () => told,
-    hasTaken: (place) => taken === null || taken.length !== place.length || reaches(taken, place),
+    told: () => told?.place ?? null,
+    hasTaken,
+    isArriving,
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };

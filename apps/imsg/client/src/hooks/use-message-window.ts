@@ -6,7 +6,7 @@ import type { Question } from "@/device-copy/port";
 import type { JumpTarget, UseMessagesResult } from "./use-messages";
 
 import { messageToMessage, type ConvexMessage } from "@/lib/convex-adapters";
-import { copyIsOutrun, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
+import { copyMayAnswer, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
 import { messageWindow, type MessageWindowArgs } from "@/lib/history-api";
 import { mergeWindow, reconcileWindow, settleTemp, upsertMessage } from "@/lib/message-window";
 import { afterPaint } from "@/lib/after-paint";
@@ -132,7 +132,7 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
     });
 
     const run = async () => {
-      if (canUseCopy && link && !copyIsOutrun()) {
+      if (canUseCopy && link && await copyMayAnswer()) {
         const question: Question = { ask: "window", conversationId, [direction]: edge.dateCreated };
         const answer = await link.ask(question).catch(() => null);
         if (generation.current !== gen) return;
@@ -152,7 +152,7 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
           return;
         }
       }
-      await applyConvex();
+      if (generation.current === gen) await applyConvex();
     };
 
     void run().catch(() => undefined).finally(() => {
