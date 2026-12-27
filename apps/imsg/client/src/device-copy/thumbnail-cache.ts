@@ -10,29 +10,10 @@
  *   inside the AES-GCM payload, along with an encrypted eviction index.
  */
 import type { DeviceCipher } from "./port";
-import { reopening } from "./reopening";
 import { messageCopyKey } from "@/lib/desktop-shell";
 
-const IV_BYTES = 12;
-
-/**
- * AES-GCM cipher (12-byte random IV prefix) matching `webCipher` without pulling `web-storage.ts`
- * into the deferred `__common` chunk.
- */
-async function thumbCipher(rawKey: Uint8Array): Promise<DeviceCipher> {
-  const held = await crypto.subtle.importKey("raw", rawKey as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
-  return {
-    seal: async (bytes) => {
-      const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, held, bytes as BufferSource));
-      const out = new Uint8Array(IV_BYTES + sealed.length);
-      out.set(iv);
-      out.set(sealed, IV_BYTES);
-      return out;
-    },
-    open: async (bytes) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES) }, held, bytes.slice(IV_BYTES) as BufferSource)),
-  };
-}
+/** How the login and the drafts are kept. Every start has loaded it by now, so photos need no second copy of it. */
+const sealing = () => import("@/lib/sealed-items");
 
 export const THUMBNAIL_DB_NAME = "comma-thumbs-v1";
 export const THUMBNAIL_STORE_NAME = "thumbs";
@@ -198,6 +179,7 @@ async function connect(): Promise<IDBDatabase> {
 }
 
 async function openDefaultThumbStore(): Promise<RawThumbStore> {
+  const { reopening } = await sealing();
   const database = await reopening(connect, THUMBNAIL_STORE_NAME);
   const runWrite = (fn: (store: IDBObjectStore) => void) => database((db) => new Promise<void>((resolve, reject) => {
     const tx = db.transaction(THUMBNAIL_STORE_NAME, "readwrite");
@@ -219,7 +201,7 @@ async function openDefaultThumbStore(): Promise<RawThumbStore> {
 export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCache {
   const keyOf = deps.keyOf ?? messageCopyKey;
   const openStore = deps.openStore ?? openDefaultThumbStore;
-  const createCipher = deps.createCipher ?? thumbCipher;
+  const createCipher = deps.createCipher ?? (async (rawKey: Uint8Array) => (await sealing()).webCipher(rawKey));
   const fetchImpl = deps.fetchImpl ?? ((url: string) => fetch(url));
   const now = deps.now ?? Date.now;
   const isOnline = deps.isOnline ?? (() => typeof navigator === "undefined" || navigator.onLine !== false);
