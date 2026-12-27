@@ -7,10 +7,12 @@ import {
   hashThumbnailId,
   isWithinThumbnailWindow,
   resetThumbnailCacheForTests,
+  THUMBNAIL_DB_NAME,
   THUMBNAIL_INDEX_ID,
   THUMBNAIL_MAX_AGE_MS,
   type RawThumbStore,
 } from "./thumbnail-cache";
+import { fakeIndexedDb, type Told } from "./indexed-db.fixture";
 import { webCipher } from "./web-storage";
 import {
   setLoadedThumbnailCacheForTests,
@@ -325,6 +327,35 @@ describe("thumbnail-cache", () => {
     expect([cache.getCachedUrl("kept"), cache.getCachedUrl("coming")]).toEqual([null, null]);
     expect(urls.revoked).toEqual(urls.created);
     expect([...fake.map.keys()]).toEqual([THUMBNAIL_INDEX_ID]);
+  });
+
+  for (const [when, close] of [
+    ["before", (idb) => { idb.closeAll(); }],
+    ...(["at once", "late", "never"] satisfies Told[]).map((told) => [`during, heard of ${told}`, (idb: ReturnType<typeof fakeIndexedDb>) => {
+      idb.onLanding(() => { idb.onLanding(null); idb.closeAll(false, told); });
+    }] as const),
+    ["before, and couldn't be opened at first", (idb) => { idb.closeAll(); idb.refuseOpens(1); }],
+  ] as [string, (idb: ReturnType<typeof fakeIndexedDb>) => void][]) test(`the photo of an unsent message leaves the disk though the browser closed the database (${when})`, async () => {
+    const was = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+    const idb = fakeIndexedDb();
+    Object.defineProperty(globalThis, "indexedDB", { value: idb.api, configurable: true, writable: true });
+    try {
+      const open = () => createThumbnailCache({ keyOf: async () => makeKey(4), now: () => BASE_NOW });
+      const cache = open();
+      for (const id of ["unsent", "kept"]) await cache.putBytes(id, new Uint8Array([1, 2]), "image/jpeg", BASE_NOW);
+      const photos = idb.disk.get(THUMBNAIL_DB_NAME)!.get("thumbs")!;
+      const [unsent, kept] = [await hashThumbnailId("unsent"), await hashThumbnailId("kept")];
+      expect([photos.has(unsent), photos.has(kept)]).toEqual([true, true]);
+      close(idb);
+      await cache.drop(["unsent"]);
+      expect([photos.has(unsent), photos.has(kept)]).toEqual([false, true]);
+      // And the cache goes on: what it stores and lists after that is there for the next start.
+      await cache.putBytes("later", new Uint8Array([3]), "image/jpeg", BASE_NOW);
+      const next = open();
+      expect([await next.readEntry("unsent"), (await next.readEntry("kept"))?.bytes.length, (await next.readEntry("later"))?.bytes.length]).toEqual([null, 2, 1]);
+    } finally {
+      if (was) Object.defineProperty(globalThis, "indexedDB", was); else Reflect.deleteProperty(globalThis, "indexedDB");
+    }
   });
 
   test("throttles background warming to maxConcurrent and skips > 30d photos", async () => {
