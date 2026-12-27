@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any
 
 
-REPO = "mimen/master-db"
+REPO = "mimen/comma"
 WORKFLOW = "validate-imsg.yml"
 
 

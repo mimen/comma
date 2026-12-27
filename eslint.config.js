@@ -6,8 +6,8 @@ import globals from 'globals';
 
 export default [
   {
-    // app/ and apps/imsg/ lint with their own configs (`lint:app`, `lint:imsg`); .claude/ holds agent worktrees and skills.
-    ignores: ['**/node_modules/**', '**/convex/_generated/**', '**/dist/**', '**/.worktrees/**', 'app/**', 'apps/**', '.claude/**'],
+    // apps/imsg/ lints with its own config (`lint:imsg`); .claude/ holds agent worktrees and skills.
+    ignores: ['**/node_modules/**', '**/convex/_generated/**', '**/dist/**', '**/.worktrees/**', 'apps/**', '.claude/**'],
   },
   js.configs.recommended,
   {
@@ -81,14 +81,6 @@ export default [
           message: 'Import it from convex/comma/changeLog, so devices hear about the write.',
         }],
       }],
-    },
-  },
-  {
-    files: ['vitest.setup.ts'],
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-      },
     },
   },
   {

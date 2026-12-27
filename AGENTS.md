@@ -1,15 +1,14 @@
-# master-db
+# Comma
 
-Milad's Convex backend and Comma, the messages app in `apps/imsg`. [PROJECT.md](PROJECT.md) maps the components. This repo is public, so never commit real messages, names or numbers.
+Comma, Milad's messages app in `apps/imsg`, and the Convex backend behind it. [PROJECT.md](PROJECT.md) maps the components. This repo is public, so never commit real messages, names or numbers.
 
 ## Where the work is
 
 | Path | What it is |
 |---|---|
 | `apps/imsg/` | Comma: Bun/Hono server, Expo client, Tauri desktop shell. Read its [AGENTS.md](apps/imsg/AGENTS.md) first |
-| `convex/comma/`, `convex/identity/`, `convex/beeper/`, `convex/saved/` | Live Convex functions |
-| `convex/todoist/`, `convex/routines/`, `convex/dashboard/` | Retired December 2026. Functions that call `retiredByReap22` throw on purpose. Don't extend, repair or run them |
-| `app/` | The old dashboard on top of those retired functions |
+| `convex/comma/`, `convex/identity/`, `convex/saved/` | Live Convex functions |
+| `convex/beeper/` | Retired. Its functions throw on purpose. Don't extend, repair or run them |
 
 ## Commands
 
