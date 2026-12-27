@@ -45,11 +45,4 @@ crons.daily(
   { shard: 0 }
 );
 
-// Run daily routine task generation at midnight (00:00)
-// crons.daily(
-//   "daily-routine-generation",
-//   { hourUTC: 8, minuteUTC: 0 }, // 8am UTC = 12am PST
-//   internal.routines.crons.dailyRoutineGeneration
-// );
-
 export default crons;

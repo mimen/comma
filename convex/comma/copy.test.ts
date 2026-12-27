@@ -132,7 +132,7 @@ describe("the change log", () => {
     const root = join(import.meta.dirname, "..");
     const outside = readdirSync(root, { recursive: true, encoding: "utf8" })
       .filter((file) => file.endsWith(".ts") && !/^(comma|identity|_generated|schema|node_modules)\//.test(file) && !/\.(test|vitest)\.ts$/.test(file));
-    expect(outside.length).toBeGreaterThan(40);
+    expect(outside.length).toBeGreaterThan(20);
     const names = new RegExp(`["'](${FOLLOWED.join("|")})["']`);
     const writers = outside.filter((file) => {
       const source = readFileSync(join(root, file), "utf8");

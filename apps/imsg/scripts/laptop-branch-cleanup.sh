@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH="$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 CHECKOUT="${COMMA_CLEANUP_CHECKOUT:-$HOME/.cache/comma-deploy-source}"
-REPOSITORY="${COMMA_REPOSITORY:-git@github.com:mimen/master-db.git}"
+REPOSITORY="${COMMA_REPOSITORY:-git@github.com:mimen/comma.git}"
 if [ ! -d "$CHECKOUT/.git" ]; then
   rm -rf "$CHECKOUT"
   git clone --filter=blob:none "$REPOSITORY" "$CHECKOUT"

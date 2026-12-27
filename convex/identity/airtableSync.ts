@@ -11,10 +11,10 @@ import { assertProtectedPlan } from "./protectedLegacy";
 /**
  * Pulls AUF's Humans into the identity graph, Convex-native (no imsg
  * involvement — unlike Apple Contacts, AUF's Convex has a real cloud API, so
- * this runs the same way convex/todoist/sync does: a scheduled action calling
+ * this is a scheduled action calling
  * fetch() directly). The names come from AUF `commaIdentity:humans`. Cron-driven, full refresh each run —
  * the table is small enough that incremental sync isn't worth the
- * complexity Todoist's sync token approach needs.
+ * complexity of an incremental sync token.
  *
  * Deliberately excludes Profile Picture: Airtable attachment URLs are
  * signed and expire, so storing one would rot. imsg already sources photos

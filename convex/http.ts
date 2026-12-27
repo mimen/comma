@@ -31,8 +31,7 @@ const http = httpRouter();
 auth.addHttpRoutes(http);
 
 /**
- * Todoist webhook endpoint (retired by REAP-22 stage 1).
- * Returns 410 Gone cleanly without invoking convex/todoist/webhook.ts.
+ * Todoist webhook endpoint, retired. Todoist still calls it, so it answers 410 Gone.
  */
 http.route({
   path: "/todoist/webhook",
