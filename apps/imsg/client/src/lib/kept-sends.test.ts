@@ -52,7 +52,9 @@ const real = globalThis.setTimeout;
 /** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
 const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), jest.getTimerCount()]);
-  for (let before = seen(), still = 0; still < 20; still++) {
+  // The clock is this test's own, so the runner's time limit never comes. Without one here, a run that never settles hangs.
+  for (let before = seen(), still = 0, looks = 0; still < 20; still++, looks++) {
+    if (looks === 5_000) throw new Error(`never settles: ${before}, then ${seen()}`);
     await new Promise((resolve) => real(resolve, 2));
     if (before !== seen()) [before, still] = [seen(), 0];
   }
