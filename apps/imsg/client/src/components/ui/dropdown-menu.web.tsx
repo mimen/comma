@@ -9,4 +9,4 @@ const Listbox = deferred(() => import("./dropdown-listbox").then((m) => m.Dropdo
 /** Loads right after the first paint: no menu opens before the page has drawn, so its code stays out of the first visit. */
 export const DropdownMenu = Listbox as <T extends string | number>(props: DropdownMenuProps<T>) => JSX.Element;
 /** For a press: asks again if that first load failed or stayed silent. */
-export const loadDropdownMenu = (): Promise<unknown> => Listbox.ask();
+export const loadDropdownMenu = (): Promise<unknown> => Listbox.demand();

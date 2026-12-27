@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationId } from "@shared/types";
 import { createCopyRuntime } from "@/device-copy/boot";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 import { createSideBySide } from "@/device-copy/side-by-side";
@@ -237,8 +238,8 @@ describe("useConversationSearch with device copy", () => {
   });
 
   test("a copy set aside in the middle of a search has the server answer it", async () => {
-    let time = 0;
-    const sideBySide = createSideBySide({ store: null, now: () => time, after: () => () => undefined });
+    const clock = fakeClock();
+    const sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after });
     const link: CopyLink = {
       ask: async (question) => ({ value: { rows: [], total: 1, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : ["c-wrong"] }, complete: true }),
       act: async () => null,
@@ -257,8 +258,7 @@ describe("useConversationSearch with device copy", () => {
       expect([...mounted.get().deepMatches]).toEqual(["c-wrong" as ConversationId]);
       await act(async () => {
         sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-        time = 11_000;
-        sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
+        clock.advance(11_000);
         for (let i = 0; i < 12; i++) await Promise.resolve();
       });
       expect(sideBySide.isFallenBack()).toBe(true);

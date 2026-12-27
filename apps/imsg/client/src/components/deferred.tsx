@@ -53,7 +53,7 @@ function codeOf<P extends object>(load: Load<P>, onLoadError?: () => void, waitF
     return Component;
   });
   /** Somebody pressed for the code. Every press until it came or failed is part of the first; the one after a failure asks anew. */
-  const ask = (): Promise<ComponentType<P>> => {
+  const demand = (): Promise<ComponentType<P>> => {
     if (code.Component) return Promise.resolve(code.Component);
     if (failed) askAnew();
     failed = false;
@@ -74,7 +74,7 @@ function codeOf<P extends object>(load: Load<P>, onLoadError?: () => void, waitF
     setTimeout(() => {
       if (code === COMING) set(LATE);
     }, HOLD_MS);
-    ask().catch((reason: unknown) => {
+    demand().catch((reason: unknown) => {
       if (code.Component || !listeners.size) return;
       set({ error: String(reason) });
       onLoadError?.();
@@ -95,18 +95,18 @@ function codeOf<P extends object>(load: Load<P>, onLoadError?: () => void, waitF
     else start();
     return stop;
   };
-  return { get: () => code, ask, listen, preload, start, subscribe };
+  return { get: () => code, demand, listen, preload, start, subscribe };
 }
 
 /** A row, picker or overlay: it keeps showing `Fallback` until its code is there, also when that fails. */
 export function deferred<P extends object>(load: Load<P>, Fallback: (props: P) => JSX.Element, onLoadError?: () => void, waitForPaint = false) {
-  const { get, ask, preload, subscribe } = codeOf(load, onLoadError, waitForPaint);
+  const { get, demand, preload, subscribe } = codeOf(load, onLoadError, waitForPaint);
   function Deferred(props: P): JSX.Element {
     "use no memo";
     const Shown = useSyncExternalStore(subscribe, get, get).Component ?? Fallback;
     return <Shown {...props} />;
   }
-  return Object.assign(Deferred, { ask, preload });
+  return Object.assign(Deferred, { demand, preload });
 }
 
 /** Where a page says what it has to say before its code is there. */
