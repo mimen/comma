@@ -1,0 +1,180 @@
+/** Waiting sends on the device when its database fails: WebKit closes it, and can end it again while it is opened anew. */
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
+import { getFunctionName, type FunctionReference } from "convex/server";
+import type { ConversationId } from "@shared/types";
+import { fakeIndexedDb } from "@/device-copy/indexed-db.fixture";
+import { openDatabase, webCipher, webSecrets } from "@/device-copy/web-storage";
+import type { SendClient } from "./pending-sends";
+
+/** Plain storage, which goes on when the database doesn't. */
+const plain = new Map<string, string>();
+let plainIsFull = false;
+mock.module("@react-native-async-storage/async-storage", () => ({ default: {
+  getItem: async (name: string) => plain.get(name) ?? null, setItem: async (name: string, value: string) => { if (plainIsFull) throw new Error("QuotaExceededError"); plain.set(name, value); },
+  removeItem: async (name: string) => { plain.delete(name); }, getAllKeys: async () => [...plain.keys()],
+} }));
+
+const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
+const ALEX = "conv-alex" as ConversationId;
+const alex = { conversationId: ALEX, isGroup: false, route: { platform: "imessage" as const, accountId: null, imessage: { chatGuid: "iMessage;-;+16195550101" } } };
+const before = new Map(["indexedDB", "window", "document", "navigator"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+const setGlobal = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+
+let idb = fakeIndexedDb();
+let sent: string[] = [];
+beforeEach(() => {
+  jest.useFakeTimers();
+  idb = fakeIndexedDb();
+  sent = [];
+  plain.clear();
+  plainIsFull = false;
+  setGlobal("indexedDB", idb.api);
+  setGlobal("window", { __TAURI__: { core: { invoke: async () => btoa(String.fromCharCode(...KEY)) } } });
+  setGlobal("document", { querySelector: () => null });
+});
+afterEach(() => {
+  jest.useRealTimers();
+  for (const [name, was] of before) if (was) Object.defineProperty(globalThis, name, was); else Reflect.deleteProperty(globalThis, name);
+});
+
+let starts = 0;
+/** Comma as it starts. Whatever an earlier one still had to do is gone with it. */
+async function start() {
+  jest.clearAllTimers();
+  return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+}
+const client = (isWebSocketConnected: boolean) => ({
+  connectionState: () => ({ isWebSocketConnected }), subscribeToConnectionState: () => () => undefined,
+  mutation: async (ref: FunctionReference<"mutation">, args: { payload?: { text: string } }) => { sent.push(`${getFunctionName(ref)} ${args.payload?.text}`); return "a command"; },
+  watchQuery: () => ({ localQueryResult: () => null, onUpdate: () => () => undefined }),
+}) as unknown as SendClient;
+const real = globalThis.setTimeout;
+/** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
+const settled = async () => {
+  const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), jest.getTimerCount()]);
+  for (let before = seen(), still = 0; still < 20; still++) {
+    await new Promise((resolve) => real(resolve, 2));
+    if (before !== seen()) [before, still] = [seen(), 0];
+  }
+};
+const pass = async (ms: number) => { jest.advanceTimersByTime(ms); await settled(); };
+/** The records the database holds, whatever the page thinks. */
+const records = () => [...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? []].filter((name) => name.startsWith("imsg.pendingSend.v1:")).length;
+const marks = () => [...plain.keys()].filter((name) => name.startsWith("imsg.endedSend.v1:"));
+const waits = async (sends: Awaited<ReturnType<typeof start>>, text: string) => {
+  sends.send(alex, { text }, client(false)).catch(() => undefined);
+  await settled();
+  expect(records()).toBe(1);
+};
+/** The process ends, and once more while the database is opened again. */
+const endTwice = () => { idb.closeAll(); idb.refuseOpens(1); };
+
+test("a cancelled send never goes out after a restart, though deleting it had failed until then", async () => {
+  const sends = await start();
+  await waits(sends, "taken back");
+  endTwice();
+  expect(await sends.cancel(ALEX, sends.read(ALEX)[0]!, client(false))).toBe(true);
+  await settled();
+  expect({ records: records(), marks: marks().length }).toEqual({ records: 1, marks: 1 });
+
+  const next = await start();
+  await next.restore(client(true));
+  await settled();
+  expect({ sent, shown: next.read(ALEX), records: records(), marks: marks() }).toEqual({ sent: [], shown: [], records: 0, marks: [] });
+});
+
+test("a delete that failed is tried again until it is done, and only then the lock is let go", async () => {
+  const held = new Set<string>();
+  setGlobal("navigator", { locks: { request: async (name: string, hold: () => Promise<void>) => { held.add(name); try { await hold(); } finally { held.delete(name); } } } });
+  const sends = await start();
+  await waits(sends, "taken back");
+  idb.closeAll();
+  idb.refuseOpens(3);
+  await sends.cancel(ALEX, sends.read(ALEX)[0]!, client(false));
+  await settled();
+  for (const seconds of [1, 2]) {
+    await pass(seconds * 1_000);
+    expect({ records: records(), held: held.size }, `after ${seconds} s more`).toEqual({ records: 1, held: 1 });
+  }
+  await pass(4_000);
+  expect({ records: records(), marks: marks(), held: held.size, timers: jest.getTimerCount() }).toEqual({ records: 0, marks: [], held: 0, timers: 0 });
+});
+
+test("a window that waited behind the one that cancelled doesn't send either, when that one closes before the delete is done", async () => {
+  const waiting: (() => void)[] = [];
+  let taken = false;
+  setGlobal("navigator", { locks: { request: async (_name: string, hold: () => Promise<void>) => {
+    if (taken) await new Promise<void>((resolve) => { waiting.push(resolve); });
+    taken = true;
+    await hold();
+  } } });
+  const first = await start();
+  await waits(first, "taken back");
+  const second = (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+  await second.restore(client(true));
+  await settled();
+  expect(waiting).toHaveLength(1);
+  endTwice();
+  await first.cancel(ALEX, first.read(ALEX)[0]!, client(false));
+  await settled();
+  // The browser frees the locks of a window that closed.
+  waiting[0]!();
+  await settled();
+  expect({ sent, shown: second.read(ALEX) }).toEqual({ sent: [], shown: [] });
+});
+
+test("the mark holds the send's key and a time and nothing else, and is gone after a day also when the database never opens again", async () => {
+  const sends = await start();
+  await waits(sends, "a private text");
+  const { clientKey } = sends.read(ALEX)[0]!;
+  idb.closeAll();
+  idb.refuseOpens(1_000_000);
+  await sends.cancel(ALEX, sends.read(ALEX)[0]!, client(false));
+  await settled();
+  expect([...plain]).toEqual([[`imsg.endedSend.v1:${clientKey}`, String(Date.now())]]);
+  await pass(60_000);
+  jest.setSystemTime(Date.now() + 24 * 60 * 60_000);
+  await pass(60_000);
+  await pass(60_000);
+  expect({ marks: marks(), timers: jest.getTimerCount() }).toEqual({ marks: [], timers: 0 });
+});
+
+test("a cancelled send is deleted although there is no room for its mark", async () => {
+  const sends = await start();
+  await waits(sends, "taken back");
+  plainIsFull = true;
+  await sends.cancel(ALEX, sends.read(ALEX)[0]!, client(false));
+  await settled();
+  expect(records()).toBe(0);
+  await pass(10_000);
+  expect(jest.getTimerCount(), "nothing is left to try").toBe(0);
+});
+
+test("a waiting send is picked up though the database couldn't be read at first", async () => {
+  await waits(await start(), "still wanted");
+  const next = await start();
+  idb.refuseOpens(2);
+  const restored = next.restore(client(true));
+  await settled();
+  expect(next.read(ALEX)).toEqual([]);
+  await pass(1_000);
+  await pass(2_000);
+  await restored;
+  await settled();
+  expect(sent).toEqual(["comma/outbox:enqueue still wanted"]);
+});
+
+test("a send is kept though the database failed twice when it was made, and one made meanwhile doesn't wait for it", async () => {
+  // Opened before, and closed since.
+  await (await webSecrets(await openDatabase(), await webCipher(KEY))).setItem("something", "else");
+  const sends = await start();
+  idb.refuseOpens(1);
+  sends.send(alex, { text: "one" }, client(false)).catch(() => undefined);
+  await settled();
+  expect(records()).toBe(0);
+  sends.send(alex, { text: "two" }, client(false)).catch(() => undefined);
+  await settled();
+  expect(records()).toBe(1);
+  await pass(1_000);
+  expect(records()).toBe(2);
+});

@@ -15,7 +15,7 @@ function device() {
   const locks = new Map<string, Promise<void>>();
   const later = async () => { for (let i = 0; i < 3; i++) await Promise.resolve(); };
   const store: SendStore = {
-    all: async () => [...records.values()].map((raw) => JSON.parse(raw) as KeptSend),
+    all: async () => ({ sends: [...records.values()].map((raw) => JSON.parse(raw) as KeptSend), ended: [] }),
     get: async (clientKey) => { const raw = records.get(clientKey); return raw ? JSON.parse(raw) as KeptSend : null; },
     put: async (send) => { await later(); records.set(send.bubble.clientKey!, JSON.stringify(send)); },
     drop: async (clientKey) => { await later(); records.delete(clientKey); },
