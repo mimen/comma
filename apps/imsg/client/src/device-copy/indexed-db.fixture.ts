@@ -18,6 +18,7 @@ export function fakeIndexedDb() {
   let turn: Promise<void> = Promise.resolve();
   let life = 0;
   let opened = 0;
+  let asked = 0;
   let refuseOpens = 0;
   let onLanding: (() => void) | null = null;
 
@@ -25,6 +26,7 @@ export function fakeIndexedDb() {
     queueMicrotask(steps > 0 ? () => tell(told, run, steps - 1) : run);
 
   const begin = (name: string): Transaction => {
+    asked++;
     const undo: (() => void)[] = [];
     const waiting: { request: Request; step: () => unknown }[] = [];
     let over = false;
@@ -116,6 +118,8 @@ export function fakeIndexedDb() {
     disk,
     /** How many connections have ever been opened. */
     opened: () => opened,
+    /** How often anything was asked of it: a transaction, or to open a connection, also one that failed. */
+    asked: () => asked,
     /** The next so many tries to open a connection fail. */
     refuseOpens: (count: number) => { refuseOpens = count; },
     /** Runs whenever a write has only its answer left to come. */
@@ -134,6 +138,7 @@ export function fakeIndexedDb() {
     },
     api: {
       open: (name: string) => {
+        asked++;
         const request: Request = { error: null };
         const born = life;
         queueMicrotask(() => {

@@ -47,7 +47,9 @@ export interface KeptSend {
 
 /** The device's copy of its kept sends, one record per clientKey so tabs never overwrite each other's. */
 export interface SendStore {
-  all(): Promise<KeptSend[]>;
+  /** The sends to pick up, and the keys of those whose `drop` was begun and never finished. */
+  all(): Promise<{ sends: KeptSend[]; ended: string[] }>;
+  /** Null as soon as `drop` was begun, whether or not the record is gone. */
   get(clientKey: string): Promise<KeptSend | null>;
   put(send: KeptSend): Promise<void>;
   drop(clientKey: string): Promise<void>;
@@ -55,13 +57,40 @@ export interface SendStore {
   lock(name: string, hold: () => Promise<void>): Promise<void>;
 }
 
+/** `send`: what the device should hold, null once it should hold nothing. */
+interface Kept { send: KeptSend | null; release?: () => void; writes?: Promise<void> }
 /** Sends this tab owns on the device, each released to the other tabs once its record is gone. */
-const kept = new Map<string, { send: KeptSend; release?: () => void }>();
+const kept = new Map<string, Kept>();
 let store: Promise<SendStore> | null = null;
-let writes: Promise<void> = Promise.resolve();
+const device = (): Promise<SendStore> => store ??= deviceStore().catch((error: unknown) => {
+  store = null;
+  throw error;
+});
 
-function write(op: (store: SendStore) => Promise<void>): void {
-  writes = writes.then(async () => op(await (store ??= deviceStore()))).catch(() => undefined);
+const AGAIN_MS = 1_000;
+const AGAIN_AT_MOST_MS = 60_000;
+/** Tries until it goes through, less and less often. WebKit can end the database under any use, and a full disk gets room again. */
+async function until<T>(run: () => Promise<T>): Promise<T> {
+  for (let wait = AGAIN_MS; ; wait = Math.min(wait * 2, AGAIN_AT_MOST_MS)) {
+    try {
+      return await run();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/** Brings the device to what `entry` wants: one try at a time, and one that failed is repeated unless something else is wanted by then. */
+function save(clientKey: string, entry: Kept, wait = AGAIN_MS): void {
+  const { send } = entry;
+  entry.writes = (entry.writes ?? Promise.resolve()).then(async () => {
+    if (entry.send !== send) return;
+    const on = await device();
+    await (send ? on.put(send) : on.drop(clientKey));
+    if (!send) entry.release?.();
+  }).catch(() => {
+    setTimeout(() => { if (entry.send === send) save(clientKey, entry, Math.min(wait * 2, AGAIN_AT_MOST_MS)); }, wait);
+  });
 }
 
 const lockName = (clientKey: string) => `comma-send-${clientKey}`;
@@ -73,16 +102,16 @@ function keep(conversationId: ConversationId, bubble: Message): void {
   const owned = kept.get(clientKey);
   if (owned) {
     owned.send = send;
-    if (owned.release) write((device) => device.put(send));
+    if (owned.release) save(clientKey, owned);
     return;
   }
-  const entry: { send: KeptSend; release?: () => void } = { send };
+  const entry: Kept = { send };
   kept.set(clientKey, entry);
   // The lock comes before the record, so a tab that finds the record always waits behind this one.
-  void (store ??= deviceStore()).then((device) => device.lock(lockName(clientKey), () => new Promise<void>((release) => {
+  void until(device).then((on) => on.lock(lockName(clientKey), () => new Promise<void>((release) => {
     if (kept.get(clientKey) !== entry) return release();
     entry.release = release;
-    write((d) => d.put(entry.send));
+    save(clientKey, entry);
   }))).catch(() => undefined);
 }
 
@@ -91,10 +120,9 @@ function forget(clientKey: string): void {
   const entry = kept.get(clientKey);
   if (!entry) return;
   kept.delete(clientKey);
-  write(async (device) => {
-    await device.drop(clientKey);
-    entry.release?.();
-  });
+  entry.send = null;
+  // Without the lock nothing has been stored yet.
+  if (entry.release) save(clientKey, entry);
 }
 
 function parseKept(raw: string | null): KeptSend | null {
@@ -111,6 +139,9 @@ function parseKept(raw: string | null): KeptSend | null {
 }
 
 const KEPT_PREFIX = "imsg.pendingSend.v1:";
+/** Beside a record that should be gone, and what it holds is only when that was. It lies in plain storage, which goes on when the database fails. */
+const ENDED_PREFIX = "imsg.endedSend.v1:";
+const DAY_MS = 24 * 60 * 60_000;
 
 /** AsyncStorage is localStorage on web (sealed under the Mac shell's key). Native has one instance, so no lock. */
 async function deviceStore(): Promise<SendStore> {
@@ -121,13 +152,27 @@ async function deviceStore(): Promise<SendStore> {
   const locks = globalThis.navigator?.locks;
   return {
     all: async () => {
-      const keys = (await items.getAllKeys()).filter((key) => key.startsWith(KEPT_PREFIX));
-      const rows = await Promise.all(keys.map((key) => items.getItem(key)));
-      return rows.flatMap((raw) => parseKept(raw) ?? []);
+      const keysOf = (names: readonly string[], prefix: string) => names.filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+      const ended = keysOf(await storage.getAllKeys(), ENDED_PREFIX);
+      const keys = keysOf(await items.getAllKeys(), KEPT_PREFIX).filter((key) => !ended.includes(key));
+      const rows = await Promise.all(keys.map((key) => items.getItem(KEPT_PREFIX + key)));
+      return { sends: rows.flatMap((raw) => parseKept(raw) ?? []), ended };
     },
-    get: async (clientKey) => parseKept(await items.getItem(KEPT_PREFIX + clientKey)),
+    get: async (clientKey) => await storage.getItem(ENDED_PREFIX + clientKey) ? null : parseKept(await items.getItem(KEPT_PREFIX + clientKey)),
     put: (send) => items.setItem(KEPT_PREFIX + send.bubble.clientKey, JSON.stringify(send)),
-    drop: (clientKey) => items.removeItem(KEPT_PREFIX + clientKey),
+    drop: async (clientKey) => {
+      const mark = ENDED_PREFIX + clientKey;
+      const since = Number(await storage.getItem(mark));
+      // Plain storage can be full too. The record goes all the same.
+      if (!since) await storage.setItem(mark, String(Date.now())).catch(() => undefined);
+      try {
+        await items.removeItem(KEPT_PREFIX + clientKey);
+      } catch (error) {
+        // After a day there is no use in it: what is that old never goes out by itself.
+        if (!since || Date.now() - since < DAY_MS) throw error;
+      }
+      await storage.removeItem(mark);
+    },
     lock: async (name, hold) => {
       if (locks) await locks.request(name, hold);
       else await hold();
@@ -436,13 +481,15 @@ export const pendingSends = {
    * only Retry sends it.
    */
   async restore(client?: SendClient): Promise<void> {
-    const from = await (store ??= deviceStore());
-    const found = (await from.all()).sort((a, b) => a.bubble.dateCreated - b.bubble.dateCreated);
+    const from = await until(device);
+    const { sends: left, ended } = await until(from.all);
+    for (const clientKey of ended) if (!kept.has(clientKey)) save(clientKey, { send: null });
+    const found = left.sort((a, b) => a.bubble.dateCreated - b.bubble.dateCreated);
     const via = client ?? await defaultClient();
     for (const { bubble: { clientKey } } of found) {
       if (!clientKey || kept.has(clientKey)) continue;
       void from.lock(lockName(clientKey), async () => {
-        const send = await from.get(clientKey);
+        const send = await until(() => from.get(clientKey));
         if (!send || kept.has(clientKey)) return;
         await new Promise<void>((release) => {
           kept.set(clientKey, { send, release });
@@ -510,8 +557,8 @@ export function useSendWaiting(queued: boolean, route: { platform: Platform }): 
   return queued && (!isWebSocketConnected || executorGone || slow);
 }
 
-/** As after a restart. Without `device`, the sends are kept where the app keeps them. */
-export function resetPendingSendsForTests(device?: SendStore): void {
+/** As after a restart. Without `stored`, the sends are kept where the app keeps them. */
+export function resetPendingSendsForTests(stored?: SendStore): void {
   sends = new Map();
   holding.clear();
   neverQueued.clear();
@@ -519,6 +566,5 @@ export function resetPendingSendsForTests(device?: SendStore): void {
   failureListeners.clear();
   for (const { release } of kept.values()) release?.();
   kept.clear();
-  store = device ? Promise.resolve(device) : null;
-  writes = Promise.resolve();
+  store = stored ? Promise.resolve(stored) : null;
 }
