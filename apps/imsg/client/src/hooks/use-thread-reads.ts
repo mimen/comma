@@ -2,7 +2,7 @@ import { useConvex } from "convex/react";
 import { useEffect, useRef } from "react";
 import type { ConversationId, Message } from "@shared/types";
 import { readChat } from "@/lib/chat-actions";
-import { copyIsBehind, copyIsLoading } from "@/lib/copy-start";
+import { copyIsBehind, copyIsLoading, isConnected } from "@/lib/copy-start";
 import { useWindowWatched } from "@/hooks/use-window-watched";
 import { createInboundReadObserver, isInbound, newestShownAt } from "@/lib/message-observers";
 
@@ -53,8 +53,9 @@ export function useThreadReads({ conversationId, exists, listed, messages, newes
       readChat(conversationId, shownUntil).catch(() => undefined);
     };
     if (openedReadId.current !== conversationId) {
-      // Nothing is on screen yet, and what comes first may be a copy that is behind; the messages run this again.
-      if (shownUntil === 0 && (behind || copyIsLoading())) return;
+      // Nothing is on screen yet, and what comes first may be a copy that is behind, or without a connection nothing at all;
+      // the messages run this again.
+      if (shownUntil === 0 && (behind || copyIsLoading() || !isConnected(convex))) return;
       openedReadId.current = conversationId;
       read();
     }

@@ -662,6 +662,26 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     expect(server.reads).toHaveLength(2);
   });
 
+  test("no copy on this device, opened without a connection: nothing on screen reads nothing, until the messages show", async () => {
+    setCopyRuntimeForTests(null);
+    const a1 = { guid: "a1", dateCreated: 1_000, isFromMe: false, isGroupEvent: false, retracted: false } as Message;
+    function Empty({ messages }: { messages: readonly Message[] }) {
+      useThreadReads({ conversationId: A, exists: true, listed: a1, messages, newestMessages: [], previewOnly: false, active: true });
+      return null;
+    }
+    const shows = async (...messages: Message[]) => {
+      await act(async () => { root.render(createElement(ConvexProvider, { client: client as never }, createElement(Empty, { messages }))); });
+      await settle();
+    };
+    await drop();
+    await shows();
+    expect(server.waiting, "no read waits for the connection").toEqual([]);
+    await reconnect();
+    expect(server.unread(A)).toEqual(["a1"]);
+    await shows(a1);
+    expect(server.reads).toHaveLength(1);
+  });
+
   test("a thread opened again shows its old page first: one read covers what the list already had, and the next arrival gets its own", async () => {
     const message = (guid: string, dateCreated: number) => ({ guid, dateCreated, isFromMe: false, isGroupEvent: false, retracted: false }) as Message;
     function Again({ messages, listed }: { messages: readonly Message[]; listed: Message }) {
