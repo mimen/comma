@@ -11,7 +11,7 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
   });
 } else {
   const { JSDOM } = await import("jsdom");
-  const { act, createElement } = await import("react");
+  const { act, createElement, useSyncExternalStore } = await import("react");
   const { createRoot } = await import("react-dom/client");
   type CopyLink = import("@/device-copy/link").CopyLink;
   type CopyStatus = import("@/device-copy/port").CopyStatus;
@@ -49,10 +49,17 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
   let known: { address: string; name: string }[] = [];
   const contactsAsked: string[] = [];
   const searchesAsked: string[] = [];
+  let offline = false;
+  const network = new Set<() => void>();
+  const setOffline = (next: boolean) => act(async () => { offline = next; for (const run of [...network]) run(); });
+  mock.module("@/hooks/use-offline", () => ({
+    useOffline: () => useSyncExternalStore((run) => { network.add(run); return () => { network.delete(run); }; }, () => offline),
+  }));
+  let askServer: () => Promise<unknown[]> = async () => [];
   mock.module("@/lib/api", () => ({ api: {
     contacts: async (query: string) => { contactsAsked.push(query); return known; },
     findChat: () => findChat(),
-    search: async (query: string) => { searchesAsked.push(query); return []; },
+    search: async (query: string) => { searchesAsked.push(query); return askServer(); },
   } }));
 
   const { createCopyRuntime } = await import("@/device-copy/boot");
@@ -138,6 +145,41 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
       });
     }
     known = [];
+  });
+
+  test("says that it can't search where nobody can look, and answers once somebody can", async () => {
+    let land!: (hits: unknown[]) => void;
+    askServer = () => new Promise((resolve) => { land = resolve; });
+    try {
+      await screen({ loaded: true, filled: false, caughtUp: false }, async (type, text) => {
+        await setOffline(true);
+        await type("lantern");
+        await pause(400);
+        expect(text()).toContain("Can't search right now");
+        expect(text()).not.toContain("No results");
+        await setOffline(false);
+        expect(text(), "the connection is back, the answer is on its way").toContain("Searching");
+        await act(async () => { land([{ guid: "m-srv", conversationId: "c-1", dateCreated: 1, text: "the lantern", isFromMe: true }]); for (let i = 0; i < 6; i++) await Promise.resolve(); });
+        expect(text()).toContain("the lantern");
+        askServer = async () => { throw new Error("the server failed"); };
+        await type("lanterns");
+        await pause(400);
+        expect(text()).toContain("Can't search right now");
+        expect(text(), "what answered the words before is gone").not.toContain("the lantern");
+      });
+      // A copy that can answer does, also without a connection.
+      held = [];
+      await screen({ loaded: true, filled: true, caughtUp: false }, async (type, text) => {
+        await setOffline(true);
+        await type("lantern");
+        await pause(2_500);
+        expect(text()).toContain("No results");
+        expect(searchesAsked).toEqual([]);
+      });
+    } finally {
+      askServer = async () => [];
+      await setOffline(false);
+    }
   });
 
   test("backspacing to too few letters stops searching", async () => {

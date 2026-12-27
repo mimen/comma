@@ -273,6 +273,19 @@ describe("searchMessagesFromCopy", () => {
     expect(res.fromCopy).toBe(false);
     expect(srv.getCalls()).toBe(0);
     expect(res.hits).toEqual([]);
+    expect(res.searched, "nobody looked for the one letter").toBe(false);
+  });
+
+  test("tells an empty answer from none, and says when only the server can answer", async () => {
+    let askedServer = 0;
+    const ask = (server: ServerSearchFallback) => searchMessagesFromCopy("lemon", { count: 50 }, server, () => { askedServer++; });
+    makeIndexedCopy([]);
+    expect(await ask(async () => [])).toMatchObject({ fromCopy: true, searched: true, hits: [] });
+    expect(askedServer).toBe(0);
+    makeIndexedCopy([], { complete: false });
+    expect(await ask(async () => [])).toMatchObject({ fromCopy: false, searched: true, hits: [] });
+    expect(await ask(async () => { throw new Error("the server failed"); })).toMatchObject({ searched: false, hits: [] });
+    expect(askedServer).toBe(2);
   });
 
   test("shows newest first when the server answers, too", async () => {

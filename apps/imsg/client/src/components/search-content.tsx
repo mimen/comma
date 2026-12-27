@@ -13,8 +13,10 @@ import { ListRow } from "./list-row";
 import { localDirectoryContacts, mergeContacts, onSearchOutdated, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
+import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
 import { api, type SearchHit } from "@/lib/api";
+import { CANT_SEARCH } from "@/lib/conversation-search";
 import { useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
@@ -59,7 +61,10 @@ export function SearchContent({
   }
   // Each answer carries what it answers, so one is never taken for the answer to newer words.
   const [remote, setRemote] = useState<{ query: string; contacts: Contact[] }>({ query: "", contacts: [] });
-  const [answer, setAnswer] = useState<{ key: string; count: number; hits: SearchHit[]; total: number }>({ key: "", count: 0, hits: [], total: 0 });
+  const [answer, setAnswer] = useState<{ key: string; count: number; hits: SearchHit[]; total: number; searched: boolean }>({ key: "", count: 0, hits: [], total: 0, searched: true });
+  /** The search the server was asked for, because the copy can't answer it. */
+  const [askedServer, setAskedServer] = useState("");
+  const offline = useOffline();
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const lastContactsQueryRef = useRef("");
   const directory = useChatDirectory();
@@ -94,10 +99,11 @@ export function SearchContent({
   const remoteContacts = wantsContacts && remote.query === trimmed ? remote.contacts : NO_CONTACTS;
   const contacts = useMemo(() => mergeContacts(localContacts, remoteContacts, 6), [localContacts, remoteContacts]);
   // The last answer stays on screen while newer words are searched.
-  const messages = active ? answer.hits : NO_HITS;
-  const total = active ? answer.total : 0;
+  const cantSearch = active && (answer.key === searchKey ? !answer.searched : askedServer === searchKey && offline);
+  const messages = active && !cantSearch ? answer.hits : NO_HITS;
+  const total = active && !cantSearch ? answer.total : 0;
   const answered = answer.key === searchKey && answer.count >= pageSize;
-  const searching = active && (!answered || (messages.length === 0 && !contactsAnswered));
+  const searching = active && !cantSearch && (!answered || (messages.length === 0 && !contactsAnswered));
 
   useEffect(() => {
     if (trimmed.length < minLength) {
@@ -116,14 +122,14 @@ export function SearchContent({
         count: pageSize,
         ...(scopeConversation ? { conversationId: scopeConversation } : platform ? { platform } : {}),
       };
-      void searchMessagesFromCopy(trimmed, opts, api.search)
+      void searchMessagesFromCopy(trimmed, opts, api.search, () => { if (current && ask === asked) setAskedServer(searchKey); })
         .then((result) => {
           if (!current || ask !== asked) return;
-          setAnswer({ key: searchKey, count: pageSize, hits: result.hits, total: result.total });
+          setAnswer({ key: searchKey, count: pageSize, hits: result.hits, total: result.total, searched: result.searched });
           landed();
         })
         .catch(() => {
-          if (current && ask === asked) setAnswer({ key: searchKey, count: pageSize, hits: [], total: 0 });
+          if (current && ask === asked) setAnswer({ key: searchKey, count: pageSize, hits: [], total: 0, searched: false });
         });
       if (!wantsContacts) {
         lastContactsQueryRef.current = "";
@@ -277,6 +283,10 @@ export function SearchContent({
           trimmed.length >= minLength ? (
             searching ? (
               <Text style={[styles.emptyDetail, styles.emptyBlock, { color: theme.textSecondary }]}>Searching…</Text>
+            ) : cantSearch ? (
+              <View style={styles.emptyBlock}>
+                <Text style={[styles.emptyTitle, { color: theme.text }]}>{CANT_SEARCH}</Text>
+              </View>
             ) : (
               <View style={styles.emptyBlock}>
                 <Text style={[styles.emptyTitle, { color: theme.text }]}>No results for “{query.trim()}”</Text>

@@ -268,4 +268,32 @@ describe("useConversationSearch with device copy", () => {
       mounted.unmount();
     }
   });
+
+  test("without a copy it is looking from the first key on, and a copy that is ready later answers", async () => {
+    let status: CopyStatus = { loaded: true, filled: false, caughtUp: false };
+    const listeners = new Set<() => void>();
+    const link: CopyLink = {
+      ask: async (question) => ({ value: { rows: [], total: 1, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : ["c-1"] }, complete: true }),
+      act: async () => null,
+      follow: () => () => undefined,
+      status: () => status,
+      onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+    };
+    setCopyRuntimeForTests(createCopyRuntime(link, createSideBySide({ store: null, now: () => 0, after: () => () => undefined })));
+    const search = spyOn(api, "search").mockImplementation(() => new Promise(() => undefined));
+    const mounted = mountSearch();
+    try {
+      act(() => { mounted.get().setQuery("lantern"); });
+      expect(mounted.get().deepSearch).toEqual({ kind: "pending", query: "lantern", asksServer: true });
+      await act(async () => {
+        status = { loaded: true, filled: true, caughtUp: false };
+        for (const run of [...listeners]) run();
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+      expect([...mounted.get().deepMatches]).toEqual(["c-1" as ConversationId]);
+    } finally {
+      search.mockRestore();
+      mounted.unmount();
+    }
+  });
 });

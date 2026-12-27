@@ -18,6 +18,8 @@ export interface CopySearchResult {
   readonly total: number;
   readonly conversationIds: ConversationId[];
   readonly fromCopy: boolean;
+  /** False when nobody could look: the copy can't answer, and the server failed or isn't asked for a single letter. */
+  readonly searched: boolean;
 }
 
 interface RawCopySearchValue {
@@ -26,6 +28,8 @@ interface RawCopySearchValue {
   readonly conversationIds: readonly string[];
 }
 
+const NOBODY_LOOKED: CopySearchResult = { hits: [], total: 0, conversationIds: [], fromCopy: false, searched: false };
+
 export type ServerSearchFallback = (
   query: string,
   opts: { conversationId?: ConversationId; from?: "me" | "them"; platform?: Platform; exceptPlatform?: Platform },
@@ -33,15 +37,17 @@ export type ServerSearchFallback = (
 
 /**
  * Queries the device copy's in-memory search index when ready (newest first, every word matched).
- * Falls back to `serverSearch` whenever the copy is not ready, returns `complete: false`, or fails.
+ * Falls back to `serverSearch` whenever the copy is not ready, returns `complete: false`, or fails. `onAskServer` runs
+ * then: without a connection that answer comes only once there is one.
  */
 export async function searchMessagesFromCopy(
   query: string,
   opts: CopySearchOpts,
   serverSearch?: ServerSearchFallback,
+  onAskServer?: () => void,
 ): Promise<CopySearchResult> {
   const trimmed = query.trim();
-  if (!trimmed) return { hits: [], total: 0, conversationIds: [], fromCopy: false };
+  if (!trimmed) return { ...NOBODY_LOOKED, searched: true };
 
   const answer = await askCopy({
     ask: "search",
@@ -63,22 +69,23 @@ export async function searchMessagesFromCopy(
       total: value.total,
       conversationIds: value.conversationIds as ConversationId[],
       fromCopy: true,
+      searched: true,
     };
   }
 
-  if (!serverSearch || trimmed.length < 2) {
-    return { hits: [], total: 0, conversationIds: [], fromCopy: false };
-  }
+  if (!serverSearch || trimmed.length < 2) return NOBODY_LOOKED;
+  onAskServer?.();
   const found = await serverSearch(trimmed, {
     ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
     ...(opts.from ? { from: opts.from } : {}),
     ...(opts.platform ? { platform: opts.platform } : {}),
     ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-  }).catch(() => []);
+  }).catch(() => null);
+  if (!found) return NOBODY_LOOKED;
   // The server ranks by its own score. Search is newest first, whoever answers.
   const hits = [...found].sort((a, b) => b.dateCreated - a.dateCreated);
   const conversationIds = [...new Set(hits.map((hit) => hit.conversationId))];
-  return { hits, total: hits.length, conversationIds, fromCopy: false };
+  return { hits, total: hits.length, conversationIds, fromCopy: false, searched: true };
 }
 
 /**
@@ -101,25 +108,21 @@ export async function searchConversationIdsFromCopy(
 }
 
 /**
- * Runs `again` whenever what the copy answered a search with is out of date: it was behind and has caught up, so a
- * message may be gone and another new, or it has been set aside for the server's answers. Searches are asked once, not
- * followed, so without this one typed after a night asleep keeps its old answer. Returns a function that stops it.
+ * Runs `again` whenever a search has a better answer than the one it got: the copy was behind and has caught up, so a
+ * message may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the
+ * server may be out of reach. Searches are asked once, not followed, so without this one typed after a night asleep keeps
+ * its old answer. Returns a function that stops it.
  */
 export function onSearchOutdated(again: () => void): () => void {
-  if (!isCopyReady()) return () => undefined;
-  let behind = !isCopyCaughtUp();
-  const stop = onCopyState(() => {
-    if (isCopyReady()) {
-      if (!isCopyCaughtUp()) {
-        behind = true;
-        return;
-      }
-      if (!behind) return;
-      behind = false;
-    } else stop();
-    again();
+  let ready = isCopyReady();
+  let behind = ready && !isCopyCaughtUp();
+  return onCopyState(() => {
+    const was = ready;
+    ready = isCopyReady();
+    const wasBehind = behind;
+    behind = ready && !isCopyCaughtUp();
+    if (was !== ready || (wasBehind && !behind)) again();
   });
-  return stop;
 }
 
 /** Matches contacts locally from the loaded conversation directory so Contacts paint offline and immediately. */

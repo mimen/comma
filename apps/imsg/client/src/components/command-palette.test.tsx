@@ -11,7 +11,7 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
   });
 } else {
   const { JSDOM } = await import("jsdom");
-  const { act, createElement } = await import("react");
+  const { act, createElement, useSyncExternalStore } = await import("react");
   const { createRoot } = await import("react-dom/client");
   type CopyLink = import("@/device-copy/link").CopyLink;
   type CopyStatus = import("@/device-copy/port").CopyStatus;
@@ -40,8 +40,15 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     "./avatar": { ChatAvatar: () => null, PersonAvatar: () => null }, "./service-label": { SourceIcon: () => null },
     "./palette/palette-list": { PaletteListRow: box, PaletteSectionHeader: () => null, paletteStyles: {}, usePaletteCursor: () => ({ reset: nothing, selectedIndex: 0, indexRef: { current: 0 }, setSelectedIndex: nothing }) },
   })) mock.module(name, () => exports);
+  let offline = false;
+  const network = new Set<() => void>();
+  const setOffline = (next: boolean) => act(async () => { offline = next; for (const run of [...network]) run(); });
+  mock.module("@/hooks/use-offline", () => ({
+    useOffline: () => useSyncExternalStore((run) => { network.add(run); return () => { network.delete(run); }; }, () => offline),
+  }));
+  let askServer: () => Promise<unknown[]> = async () => [];
   const contactsAsked: string[] = [];
-  mock.module("@/lib/api", () => ({ api: { contacts: async (query: string) => { contactsAsked.push(query); return []; }, search: async () => [] } }));
+  mock.module("@/lib/api", () => ({ api: { contacts: async (query: string) => { contactsAsked.push(query); return []; }, search: () => askServer() } }));
 
   const { createCopyRuntime } = await import("@/device-copy/boot");
   const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
@@ -88,5 +95,33 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     expect(contactsAsked).toEqual(["lantern"]);
     await act(async () => { root.unmount(); });
     expect(listeners.size, "a closed palette listens to nothing but its runtime").toBe(1);
+  });
+
+  test("says that it can't search where nobody can look, and answers by itself once the copy is there", async () => {
+    jest.useFakeTimers();
+    status = { loaded: true, filled: false, caughtUp: false };
+    held = "the lantern";
+    askServer = () => new Promise(() => undefined);
+    setCopyRuntimeForTests(createCopyRuntime(link, null));
+    const node = dom.window.document.getElementById("root")!;
+    const root = createRoot(node);
+    await act(async () => {
+      root.render(createElement(CommandPalette, { chats: [], onClose: nothing, onOpenChat: nothing, onApplyState: nothing, onApplyType: nothing, onShowHelp: nothing }));
+    });
+    await setOffline(true);
+    await key("lantern");
+    await pass(300);
+    expect(node.textContent).toContain("Can't search right now");
+    expect(node.textContent).not.toContain("No results");
+    await setOffline(false);
+    expect(node.textContent).toContain("Searching");
+    await setOffline(true);
+    await act(async () => {
+      status = { loaded: true, filled: true, caughtUp: false };
+      for (const run of [...listeners]) run();
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    });
+    expect(node.textContent).toContain("the lantern");
+    await act(async () => { root.unmount(); });
   });
 }

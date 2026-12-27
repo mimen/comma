@@ -80,14 +80,13 @@ export function useConversationSearch(args: {
     scheduledQueryRef.current = nextNormalized;
     cancelDeepSearch();
     const q = nextNormalized;
-    /** `again`: the same words once more. What the list shows for them stays until the new answer is here. */
     const runServer = (landed: () => void, seq: number, again: boolean) => {
       if (q.length < 2) {
-        dispatch({ type: "deep-ready", query: q, conversations: new Set(), mail: 0 });
+        dispatch({ type: "deep-failed", query: q });
         landed();
         return;
       }
-      if (!again) dispatch({ type: "deep-pending", query: q });
+      dispatch({ type: "deep-pending", query: q, asksServer: true, again });
       // Email lists in Mail, not here: searched apart, so a busy mailbox never crowds out the list's own hits.
       const matching = (messages: readonly SearchHit[]) => new Set(messages.filter((m) => hasEveryWord(m.text, q)).map((m) => m.conversationId));
       Promise.all([api.search(q, { exceptPlatform: "gmail" }), api.search(q, { platform: "gmail" }).catch(() => [])])
@@ -96,12 +95,12 @@ export function useConversationSearch(args: {
           dispatch({ type: "deep-ready", query: q, conversations: matching(messages), mail: matching(mail).size });
           landed();
         })
-        .catch(() => { if (seq === seqRef.current && !again) dispatch({ type: "deep-failed", query: q }); });
+        .catch(() => { if (seq === seqRef.current) dispatch({ type: "deep-failed", query: q, again }); });
     };
     const ask = (landed: () => void, again: boolean) => {
       const seq = ++seqRef.current;
       if (!isCopyReady()) return runServer(landed, seq, again);
-      if (!again) dispatch({ type: "deep-pending", query: q });
+      dispatch({ type: "deep-pending", query: q, asksServer: false, again });
       Promise.all([
         askCopy({ ask: "search", query: q, count: 1, exceptPlatform: "gmail" }, true),
         askCopy({ ask: "search", query: q, count: 1, platform: "gmail" }, true),
@@ -119,12 +118,11 @@ export function useConversationSearch(args: {
         })
         .catch(() => { if (seq === seqRef.current) runServer(landed, seq, again); });
     };
-    if (isCopyReady()) {
-      if (q.length < 1) return;
-      stopWatchingRef.current = onSearchOutdated(() => ask(() => undefined, true));
-      return ask(startWait("search"), false);
-    }
+    if (q.length < 1) return;
+    stopWatchingRef.current = onSearchOutdated(() => ask(() => undefined, true));
+    if (isCopyReady()) return ask(startWait("search"), false);
     if (q.length < 2) return;
+    dispatch({ type: "deep-pending", query: q, asksServer: true });
     const landed = startWait("search");
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
