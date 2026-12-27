@@ -83,7 +83,7 @@ type MessageRow = Row & { conversationId: string; guid: string; gmail?: { html?:
 const STORAGE_FIELDS = ["photoStorageId", "groupPhotoStorageId", "thumbStorageId", "originalStorageId"] as const;
 
 /** What must be done before anything is built on the copy, from the least to the most thorough. */
-const [NOTHING, READ, ERASE, GIVE_UP] = [0, 1, 2, 3];
+const [NOTHING, READ, DROP, ERASE, GIVE_UP] = [0, 1, 2, 3, 4];
 
 type ListName = "conversations" | "emailThreads";
 type ViewCtx = Parameters<typeof views.conversationsPage>[0];
@@ -283,7 +283,7 @@ class Copy implements DeviceCopy {
    */
   private async putRight(): Promise<void> {
     await this.indexed.catch(() => { this.need(READ); });
-    if (this.damaged) this.need(ERASE);
+    if (this.damaged) this.need(DROP);
     if (this.needs === NOTHING) return;
     this.stopWatching();
     this.setCaughtUp(false);
@@ -291,7 +291,7 @@ class Copy implements DeviceCopy {
       if (this.needs === READ) {
         void this.load();
         await this.indexed;
-        if (this.needs === READ) this.needs = this.damaged ? ERASE : NOTHING;
+        if (this.needs === READ) this.needs = this.damaged ? DROP : NOTHING;
       } else await this.startOver();
     }
     this.changed();
@@ -376,7 +376,7 @@ class Copy implements DeviceCopy {
             } catch (error) {
               if (this.stopped) break;
               if (error instanceof Replaced) this.need(READ);
-              else if (error instanceof Damaged) this.need(ERASE);
+              else if (error instanceof Damaged) this.need(DROP);
               else {
                 // A first fill stores as it goes, and what it has stored it doesn't read again.
                 if (commits !== this.commits) [wait, commits] = [RETRY_MS, this.commits];
@@ -621,7 +621,10 @@ class Copy implements DeviceCopy {
     // The pages were read at different moments; this brings all of them to one.
     const { fill: _fill, ...meta } = this.meta;
     const all = await this.gather(await this.read<Followed>(FOLLOW, { after: meta.place }), meta.version);
-    if (!all) throw new Damaged();
+    if (!all) {
+      this.need(ERASE);
+      throw new Damaged();
+    }
     await this.apply(all.changes, all.urls, { ...meta, place: all.place, filled: true });
     this.filling = false;
   }
@@ -638,15 +641,16 @@ class Copy implements DeviceCopy {
     this.metaBytes = null;
   }
 
-  /** Throws the copy away. Whoever asks next fills it again. */
+  /** Throws the copy away. Damage alone leaves the list the page saved beside it. */
   private async startOver(): Promise<void> {
     const what = this.needs;
     // Damage another window has already repaired is not a reason to throw its copy away, but revocation always erases.
-    if (what === ERASE && this.metaBytes && !await this.diskIsOurs()) {
+    if ((what === DROP || (what === ERASE && this.metaBytes)) && !await this.diskIsOurs()) {
       if (this.needs === what) this.needs = READ;
       return;
     }
-    await this.deps.storage.clear();
+    if (what === DROP) await this.sweep();
+    else await this.deps.storage.clear();
     this.forget();
     this.meta = null;
     this.metaBytes = null;
