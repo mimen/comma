@@ -31,6 +31,8 @@ export interface CopyLink {
    * it, less than two seconds ago. A disk can refuse, and nobody waits longer than that.
    */
   isArriving?(): boolean;
+  /** For how many milliseconds the copy has had everything the server told this page. Zero while it lacks something. */
+  levelFor?(): number;
   /** Runs `run` on every change of the status, whenever the copy has taken something in, and when the connection comes or goes. */
   onStatus(run: () => void): () => void;
 }
@@ -74,6 +76,8 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
   let told: { place: Place; isWhole: boolean; at: number } | null = null;
   let taken: Place | null = null;
   const hasTaken = (place: Place) => taken === null || taken.length !== place.length || reaches(taken, place);
+  let levelSince: number | null = Date.now();
+  const noteLevel = () => { levelSince = told === null || hasTaken(told.place) ? levelSince ?? Date.now() : null; };
   const isArriving = () => told !== null && told.isWhole && !hasTaken(told.place) && Date.now() - told.at < ARRIVES_MS;
   /** Whoever waits for that hears of its end, also when nothing else happens any more. */
   const tellWhenArrived = () => {
@@ -101,6 +105,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
             if (value === undefined) return;
             const place = toldTo(value);
             if (!told || !reaches(told.place, place)) told = { place, isWhole: !value.more && !value.refill, at: Date.now() };
+            noteLevel();
             if (isLeaving) return;
             letGo();
             send({ type: "value", id, value });
@@ -130,6 +135,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         // The same object while it says the same, so a screen that shows it isn't drawn for every place.
         if (loaded !== status.loaded || filled !== status.filled || caughtUp !== status.caughtUp) status = message.status;
         taken = message.place;
+        noteLevel();
         for (const listener of listeners) listener();
         return;
       }
@@ -200,6 +206,7 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     told: () => told?.place ?? null,
     hasTaken,
     isArriving,
+    levelFor: () => levelSince === null ? 0 : Date.now() - levelSince,
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };

@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import type { ConversationId } from "@shared/types";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 
@@ -247,7 +248,12 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     const row = (flags?: object) => [{ ...rows("a question?")[0], ...(flags ? { flags } : {}) }];
     // After a night: the copy still reads what it missed, and of the server's list only the first page is there.
     const copy = fakeCopy(behind, { value: row({ unresponded: true }), complete: true });
-    const sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
+    const clock = fakeClock();
+    const sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
+    const pass = async (count: number) => {
+      await act(async () => { clock.advance(count * 1_000); });
+      await seconds(count);
+    };
     setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
     let server = row({ unresponded: true });
     let hasRest = false;
@@ -267,12 +273,12 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     waits.length = 0;
     await act(async () => { await conversationStateVia(client as never).settle("c1" as ConversationId, "m1"); });
     await convex.answers();
-    await seconds(20);
+    await pass(20);
     // Level a moment before its list comes.
     await copy.tell(caughtUp);
-    await seconds(1);
+    await pass(1);
     await copy.says({ value: row(), complete: true });
-    await seconds(10);
+    await pass(10);
     expect(waits).toEqual([false]);
 
     // Settled is over with that: what another device does next shows, and so does a real difference from the server.
@@ -281,28 +287,16 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     hasRest = true;
     await convex.answers();
     expect(waits.at(-1)).toBe(false);
-    await seconds(12);
+    await pass(12);
     expect(sideBySide.isFallenBack()).toBe(true);
   });
 
   test("raising the copy version brings back a Mac that fell back over its list", async () => {
     setOnline(true);
-    let now = 0;
-    let timers: { at: number; run: () => void }[] = [];
-    const after = (ms: number, run: () => void) => {
-      const timer = { at: now + ms, run };
-      timers.push(timer);
-      return () => { timers = timers.filter((other) => other !== timer); };
-    };
-    const pass = (ms: number) => act(async () => {
-      now += ms;
-      for (const timer of timers.filter(({ at }) => at <= now)) {
-        timers = timers.filter((other) => other !== timer);
-        timer.run();
-      }
-    });
+    const clock = fakeClock();
+    const pass = (ms: number) => act(async () => { clock.advance(ms); });
     const copy = fakeCopy(caughtUp, { value: rows("wrong"), complete: true });
-    const sideBySide = createSideBySide({ store: null, flushAfterMs: 0, now: () => now, after, views: "page" });
+    const sideBySide = createSideBySide({ store: null, flushAfterMs: 0, now: clock.now, after: clock.after, views: "page" });
     sideBySide.setServer({ views: "page", version: 1 });
     setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
     await open(fakeConvex(connected, () => ({ page: rows("right"), isDone: true, continueCursor: "" })).client);

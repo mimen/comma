@@ -47,6 +47,9 @@ function sideBySideKeyOf(followKey: string): string | null {
   }
 }
 
+/** The copy says how far it is a moment before its rows reach the page. Between two messages in a busy second there has to be room for it. */
+const ROWS_MS = 250;
+
 export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null, connected: () => boolean = () => false): CopyRuntime {
   let status: CopyStatus = link.status();
   const stateListeners = new Set<() => void>();
@@ -56,7 +59,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     for (const fn of set) fn();
   };
   const isFallenBack = () => sideBySide?.isFallenBack() ?? false;
-  /** For good after a lasting difference, or until it has caught up after being behind for long. A lost connection doesn't change that. */
+  /** For good after a lasting difference, or for as long as the copy is behind or in doubt. A lost connection doesn't change that. */
   const isSetAside = () => isFallenBack() || (sideBySide?.isLeftBehind() ?? false);
   /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
   let answeredSince = false;
@@ -96,6 +99,9 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
   const watchBehind = () => {
     if (answeredSince && !status.caughtUp && connected()) sideBySide?.behind(() => connected() && !status.caughtUp);
   };
+
+  // A copy that is slow to take something in, on a busy disk or in a burst of messages, may differ without being wrong.
+  sideBySide?.countWhile(() => (link.levelFor?.() ?? ROWS_MS) >= ROWS_MS);
 
   const stopStatus = link.onStatus(() => {
     const last = status;
@@ -174,7 +180,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
           answeredSince = true;
           watchBehind();
         }
-        return !answeredSince && !connected();
+        return !isSetAside() && !answeredSince && !connected();
       }
       return sideBySide.compare({ ...input, ready: true }).useCopy;
     },

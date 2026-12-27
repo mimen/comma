@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createCopyRuntime } from "@/device-copy/boot";
+import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 import { createSideBySide } from "@/device-copy/side-by-side";
@@ -16,7 +17,7 @@ import {
   useSideBySideFallenBack,
 } from "./copy-start";
 
-function makeFakeLink() {
+function makeFakeLink(now = Date.now) {
   let status: CopyStatus = { loaded: true, filled: false, caughtUp: false };
   const statusListeners = new Set<() => void>();
   const followers = new Map<string, (answer: Answer) => void>();
@@ -24,6 +25,7 @@ function makeFakeLink() {
   let told: number | null = null;
   let taken = 0;
   let arriving = false;
+  let takenAt = now() - 60_000;
 
   const link: CopyLink = {
     ask: async () => ({ value: [], complete: true }),
@@ -40,6 +42,7 @@ function makeFakeLink() {
     told: () => told === null ? null : [told],
     hasTaken: ([seq]) => taken >= seq!,
     isArriving: () => arriving && told !== null && taken < told,
+    levelFor: () => told !== null && taken < told ? 0 : now() - takenAt,
     onStatus: (run) => {
       statusListeners.add(run);
       return () => { statusListeners.delete(run); };
@@ -64,6 +67,7 @@ function makeFakeLink() {
     },
     take(seq: number) {
       taken = seq;
+      takenAt = now();
       for (const listener of statusListeners) listener();
     },
     /** The connection came or went, which the link also tells. */
@@ -136,9 +140,8 @@ describe("copy-start reactive singleton", () => {
   });
 
   test("after a fall back, raising the copy version follows again what the screens still ask", () => {
-    let time = 0;
-    const timers: (() => void)[] = [];
-    const sbs = createSideBySide({ store: null, now: () => time, after: (_ms, run) => { timers.push(run); return () => undefined; }, flushAfterMs: 0, views: "page" });
+    const clock = fakeClock();
+    const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0, views: "page" });
     const fake = makeFakeLink();
     const runtime = createCopyRuntime(fake.link, sbs);
     const question: Question = { ask: "conversations" };
@@ -146,8 +149,7 @@ describe("copy-start reactive singleton", () => {
     const stop = runtime.subscribeFollow(key, () => undefined);
     sbs.setServer({ views: "page", version: 1 });
     sbs.compare({ key: "conversations", copyValue: [1], liveValue: [2], ready: true });
-    time += 11_000;
-    for (const run of timers) run();
+    clock.advance(11_000);
     expect(runtime.isFallenBack()).toBe(true);
     expect(fake.followerCount()).toBe(0);
 
@@ -181,30 +183,27 @@ describe("copy-start reactive singleton", () => {
   });
 
   test("a difference seen just before the copy falls behind is not timed on while nothing compares", () => {
-    let time = 0;
-    const timers = new Set<() => void>();
-    const sbs = createSideBySide({ store: null, now: () => time, after: (_ms, run) => { timers.add(run); return () => { timers.delete(run); }; }, flushAfterMs: 0, views: "page" });
+    const clock = fakeClock();
+    const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0, views: "page" });
     const fake = makeFakeLink();
     fake.emitStatus({ loaded: true, filled: true, caughtUp: true });
     const runtime = createCopyRuntime(fake.link, sbs);
     sbs.setServer({ views: "page", version: 1 });
     expect(runtime.shouldUseCopy({ key: "conversations", copyValue: [1], liveValue: [2] })).toBe(false);
-    expect(timers.size).toBe(1);
+    clock.advance(5_000);
     fake.emitStatus({ loaded: true, filled: true, caughtUp: false });
-    time += 11_000;
-    for (const run of [...timers]) run();
+    clock.advance(11_000);
     expect(runtime.isFallenBack()).toBe(false);
     runtime.dispose();
   });
 
   /** A copy that is behind a server which has answered, with a clock and a connection the test moves. */
   function behindTheServer() {
-    let time = 0;
     let online = true;
-    const timers = new Map<() => void, number>();
-    const sbs = createSideBySide({ store: null, now: () => time, after: (ms, run) => { timers.set(run, time + ms); return () => { timers.delete(run); }; }, flushAfterMs: 0, views: "page" });
+    const clock = fakeClock();
+    const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0, views: "page" });
     sbs.setServer({ views: "page", version: 1 });
-    const fake = makeFakeLink();
+    const fake = makeFakeLink(clock.now);
     const level = { loaded: true, filled: true, caughtUp: true };
     fake.emitStatus({ ...level, caughtUp: false });
     const runtime = createCopyRuntime(fake.link, sbs, () => online);
@@ -224,12 +223,11 @@ describe("copy-start reactive singleton", () => {
         online = next;
         fake.tellConnection();
       },
+      list: (copyValue: unknown[], liveValue: unknown[]) => runtime.shouldUseCopy({ key: "conversations", copyValue, liveValue }),
       /** `asleep`: the timers stand still, and all that are due go off at the end. */
       pass: (seconds: number, asleep = false) => {
-        for (let i = 0; i < (asleep ? 1 : seconds); i++) {
-          time += asleep ? seconds * 1_000 : 1_000;
-          for (const [run, at] of [...timers]) if (at <= time && timers.delete(run)) run();
-        }
+        if (asleep) clock.sleep(seconds * 1_000);
+        clock.advance(asleep ? 0 : seconds * 1_000);
       },
       record: () => Object.values(sbs.readRecord().days).reduce((sum, day) => ({ longDiffs: sum.longDiffs + day.longDiffs, gaveWay: sum.gaveWay + (day.gaveWay ?? 0) }), { longDiffs: 0, gaveWay: 0 }),
       forGood: () => sbs.readRecord().fallenBackAt !== undefined,
@@ -303,6 +301,100 @@ describe("copy-start reactive singleton", () => {
       pass(1);
     }
     expect({ ...record(), forGood: forGood(), fallenBack: runtime.isFallenBack() }).toEqual({ longDiffs: 1, gaveWay: 0, forGood: true, fallenBack: true });
+    runtime.dispose();
+  });
+
+  test("a wrong copy with ten changes a second is set aside after ten seconds, and given up for good at the first quiet moment", () => {
+    for (const asleep of [false, true]) {
+      const { runtime, fake, level, open, list, pass, record, forGood } = behindTheServer();
+      fake.emitStatus(level);
+      const before = open("before the changes");
+      let seq = 0;
+      /** Each is taken in within a twentieth of a second. */
+      const changes = (seconds: number) => {
+        for (let i = 0; i < seconds * 10; i++) {
+          fake.tell(++seq);
+          expect(list(["wrong", seq - 1], ["right", seq])).toBe(false);
+          pass(0.05);
+          fake.take(seq);
+          expect(list(["wrong", seq], ["right", seq])).toBe(false);
+          pass(0.05);
+        }
+      };
+      changes(9);
+      if (asleep) {
+        pass(3_600, true);
+        changes(9);
+      }
+      expect({ ...record(), forGood: forGood() }).toEqual({ longDiffs: 0, gaveWay: 0, forGood: false });
+      changes(2);
+      const late = open("after ten seconds");
+      expect({ late: late.shown(), before: before.shown() }).toEqual({ late: null, before: "old" });
+      changes(20);
+      if (asleep) pass(3_600, true);
+      expect(open("after the sleep").shown()).toBeNull();
+      changes(29);
+      expect({ ...record(), forGood: forGood() }).toEqual({ longDiffs: 0, gaveWay: 1, forGood: false });
+      pass(1);
+      expect({ ...record(), forGood: forGood(), late: late.shown() }).toEqual({ longDiffs: 1, gaveWay: 1, forGood: true, late: null });
+      runtime.dispose();
+    }
+  });
+
+  test("a copy whose disk needs a minute for one change is set aside after ten seconds, and used again once it has it", () => {
+    for (const asleep of [false, true]) {
+      const { runtime, fake, level, open, list, pass, record, forGood } = behindTheServer();
+      fake.emitStatus(level);
+      fake.tell(1);
+      // A screen that draws again whenever it is told something.
+      let [words, rows] = [0, ["old"]];
+      runtime.subscribeState(() => {
+        words++;
+        list(rows, ["new"]);
+      });
+      expect(list(rows, ["new"]), "the server's list is on screen").toBe(false);
+      pass(9);
+      expect(record().gaveWay).toBe(0);
+      pass(1);
+      const held = open("while it is set aside");
+      expect({ held: held.shown(), ...record() }).toEqual({ held: null, longDiffs: 0, gaveWay: 1 });
+      pass(50);
+      expect(words, "told once in all that time").toBe(1);
+      fake.take(1);
+      if (asleep) pass(3_600, true);
+      expect({ again: open("before its rows have come").shown(), forGood: forGood() }).toEqual({ again: null, forGood: false });
+      rows = ["new"];
+      expect(list(rows, ["new"]), "until it has been level for a moment").toBe(false);
+      pass(1);
+      expect(list(["new"], ["new"])).toBe(true);
+      held.says("new");
+      expect({ held: held.shown(), next: open("level again").shown() }).toEqual({ held: "new", next: "old" });
+      pass(60);
+      expect({ ...record(), forGood: forGood(), words }).toEqual({ longDiffs: 0, gaveWay: 1, forGood: false, words: 2 });
+      runtime.dispose();
+    }
+  });
+
+  test("a copy that is always one message late in a burst is set aside, not given up, and a lost connection doesn't bring it back", () => {
+    const { runtime, fake, level, open, list, connect, pass, record, forGood } = behindTheServer();
+    fake.emitStatus(level);
+    for (let i = 1; i <= 60; i++) {
+      fake.tell(i);
+      expect(list([i - 1], [i])).toBe(false);
+      pass(1);
+      if (i < 60) fake.take(i);
+    }
+    expect({ ...record(), forGood: forGood() }).toEqual({ longDiffs: 0, gaveWay: 1, forGood: false });
+    connect(false);
+    fake.emitStatus({ ...level, caughtUp: false });
+    expect({ list: list([59], [60]), opened: open("without a connection").shown() }).toEqual({ list: false, opened: null });
+    pass(60);
+    connect(true);
+    fake.take(60);
+    fake.emitStatus(level);
+    expect(list([60], [60])).toBe(false);
+    pass(1);
+    expect({ list: list([60], [60]), opened: open("level again").shown(), ...record(), forGood: forGood() }).toEqual({ list: true, opened: "old", longDiffs: 0, gaveWay: 1, forGood: false });
     runtime.dispose();
   });
 
