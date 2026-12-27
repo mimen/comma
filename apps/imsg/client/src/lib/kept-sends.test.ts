@@ -1,5 +1,6 @@
 /** Waiting sends on the device when its database fails: WebKit closes it, and can end it again while it is opened anew. */
 import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
+import { stat } from "node:fs/promises";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import type { ConversationId } from "@shared/types";
 import { fakeIndexedDb } from "@/device-copy/indexed-db.fixture";
@@ -48,15 +49,15 @@ const client = (isWebSocketConnected: boolean) => ({
   mutation: async (ref: FunctionReference<"mutation">, args: { payload?: { text: string } }) => { sent.push(`${getFunctionName(ref)} ${args.payload?.text}`); return "a command"; },
   watchQuery: () => ({ localQueryResult: () => null, onUpdate: () => () => undefined }),
 }) as unknown as SendClient;
-const nextTurn = globalThis.setImmediate;
 /** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
 const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), jest.getTimerCount()]);
-  // The clock is this test's own, so the runner's time limit never comes, and in Bun 1.3 neither does a `setTimeout` kept from before.
+  // While the clock is faked, Bun 1.3 fakes a `setTimeout` kept from before too, and on Linux it can sleep through a
+  // `setImmediate`. A file that has been looked up always wakes it.
   for (let before = seen(), still = 0, looks = 0; still < 20; still++, looks++) {
     if (looks === 5_000) throw new Error(`never settles: ${before}, then ${seen()}`);
     Bun.sleepSync(2);
-    await new Promise<void>((resolve) => { nextTurn(resolve); });
+    await stat(import.meta.path);
     if (before !== seen()) [before, still] = [seen(), 0];
   }
 };
