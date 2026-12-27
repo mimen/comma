@@ -96,6 +96,8 @@ class Replaced extends Error {
   constructor(readonly older = false) { super(); }
 }
 
+const sameKeys = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && new Set([...a, ...b]).size === a.length;
+
 const isRefusal = (error: unknown) => error instanceof Error && /unauthorized/i.test(error.message);
 
 /**
@@ -828,6 +830,9 @@ class Copy implements DeviceCopy {
     // message that is gone since and that this one never heard of, and writing over it would leave it there.
     const older = reaches(meta.place, theirs.place);
     if (!older || !reaches(theirs.place, meta.place)) throw new Replaced(older);
+    // A window that took more steps to get here has read rows the other one never saw, and has stored the addresses of
+    // their pictures. Going on with its own list of records would name some that aren't on the disk.
+    if (!sameKeys(meta.rows, theirs.rows) || !sameKeys(meta.counts, theirs.counts)) throw new Replaced();
     this.metaBytes = current;
     this.unsaved.clear();
     this.diskIsLevel();

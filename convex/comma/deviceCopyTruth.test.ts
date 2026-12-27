@@ -33,7 +33,19 @@ function seedOfTheCode(): number {
   return hash >>> 0;
 }
 
+/** Histories that failed once in many thousands, too rarely for the few played here to find their fault again. */
+const FOUND = {
+  "a window that ends where another one is, but took more steps, lists no record the disk lacks": [
+    "718134655:40:0,2,8,13,14,16,17,18,19,20,23,24,25,26,29,31,32,34,35,37,38,39",
+    "689841062:40:0,1,6,7,8,9,10,11,12,13,14,23,25,26,28,29,30,31,32,33,34,35,36,37,38,39",
+  ],
+};
+
 describe("the device copy never shows what the server never said", () => {
+  for (const [what, replays] of Object.entries(FOUND)) test(what, async () => {
+    for (const replay of replays) await play(planFrom(replay), engine);
+  }, 60_000);
+
   test(REPLAY ? `the replay ${REPLAY}` : `${HISTORIES} random histories of ${STEPS} steps`, async () => {
     const next = seeded(seedOfTheCode());
     const plans: Plan[] = REPLAY ? [planFrom(REPLAY)] : Array.from({ length: HISTORIES }, () => ({ seed: Math.floor(next() * 1e9), size: STEPS }));
