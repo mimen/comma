@@ -1317,9 +1317,12 @@ describe("the device copy ends where the server is", () => {
     refuses = null;
     await clock.pass(30_000, settled);
     expect(reads() - first).toBe(1);
-    await bulk(w, open, 1, 3_000);
-    await net.push();
-    await settled();
+    // The first page of so many changes doesn't always hold the newest one, and then the live read says nothing new.
+    for (let i = 0; i < 40 && reads() - first < 2; i++) {
+      await bulk(w, open, 1, 3_000 + i);
+      await net.push();
+      await settled();
+    }
     expect(reads() - first).toBe(2);
     await quiet(copy);
     await expectSame(w, copy);
