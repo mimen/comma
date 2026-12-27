@@ -322,7 +322,8 @@ export async function messageWindowRows(ctx: QueryCtx, args: { conversationId: s
     : args.before !== undefined ? (await window("before", args.before)).reverse()
       : await window("after", args.after!);
   const read = listReader(ctx);
-  const conversation = await ctx.db.get(conversationId);
+  // Only a message with replies asks which conversation it is in, and few windows have one.
+  const conversation = rows.some((message) => message.replyCount) ? await ctx.db.get(conversationId) : null;
   const rootGuid = threadRootGuid(conversation);
   return await Promise.all(rows.map((message) => threadedMessage(ctx, message, conversation, rootGuid, read)));
 }
