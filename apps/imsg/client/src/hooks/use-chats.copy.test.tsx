@@ -31,7 +31,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   const { ConvexProvider } = await import("convex/react");
   const { createCopyRuntime } = await import("@/device-copy/boot");
   const { createSideBySide } = await import("@/device-copy/side-by-side");
-  const { copyIsLeftBehind, resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
+  const { resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
   // The bar gives a start three seconds. Here a second passes in ten milliseconds.
   const realTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => realTimeout(run, ms >= 1_000 ? ms / 100 : ms, ...args)) as typeof setTimeout;
@@ -217,13 +217,14 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("the list is the server's and the open thread still an old copy's: the bar stays until the thread is answered too", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, createSideBySide({ store: null, flushAfterMs: 0 }), () => true));
+    const beside = createSideBySide({ store: null, flushAfterMs: 0 });
+    setCopyRuntimeForTests(createCopyRuntime(copy.link, beside, () => true));
     let answered = false;
     const convex = fakeConvex(connected, () => ({ page: rows("from today"), isDone: true, continueCursor: "" }),
       () => answered ? { page: [message("from today")], isDone: true, continueCursor: "" } : undefined);
     await open(convex.client, true);
     await seconds(30);
-    expect({ shown, thread, error, leftBehind: copyIsLeftBehind() }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind", leftBehind: true });
+    expect({ shown, thread, error, leftBehind: beside.isLeftBehind() }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind", leftBehind: true });
     answered = true;
     await convex.answers();
     expect({ shown, thread, error }).toEqual({ shown: ["from today"], thread: ["from today"], error: null });

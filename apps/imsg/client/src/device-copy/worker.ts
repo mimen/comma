@@ -31,7 +31,8 @@ async function run(key: Uint8Array): Promise<void> {
       return () => clearTimeout(timer);
     },
   });
-  copy.onStatus(() => page.postMessage({ type: "status", status: copy.status() }));
+  const tellStatus = () => page.postMessage({ type: "status", status: copy.status(), place: copy.place() });
+  copy.onStatus(tellStatus);
 
   const receive = (message: ToWorker): void => {
     switch (message.type) {
@@ -82,7 +83,7 @@ async function run(key: Uint8Array): Promise<void> {
   for (const message of early.splice(0)) receive(message);
   page.onmessage = (event) => receive(event.data);
   await copy.start();
-  page.postMessage({ type: "status", status: copy.status() });
+  tellStatus();
 }
 
 const early: ToWorker[] = [];

@@ -1,4 +1,5 @@
 /** What the page and the copy's worker say to each other. */
+import type { Place } from "./place";
 import type { Act, Answer, CopyStatus, Question } from "./port";
 
 export type ToWorker =
@@ -16,7 +17,7 @@ export type ToWorker =
 export type FromWorker =
   | { type: "query" | "mutate" | "watch_log"; id: number; name: string; args: Record<string, unknown> }
   | { type: "unwatch"; id: number }
-  | { type: "status"; status: CopyStatus }
+  | { type: "status"; status: CopyStatus; place: Place | null }
   | { type: "answer"; id: number; answer: Answer }
   | { type: "failed"; id: number; message: string }
   /** A followed list: every row's id in order, and only the rows that changed. */

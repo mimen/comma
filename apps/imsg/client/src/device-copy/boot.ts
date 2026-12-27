@@ -1,6 +1,7 @@
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
 import type { CopyLink } from "./link";
+import type { Place } from "./place";
 import type { Answer, CopyStatus, Question } from "./port";
 import type { CompareInput, SideBySide } from "./side-by-side";
 
@@ -8,8 +9,8 @@ export interface CopyRuntime {
   getLink(): CopyLink | null;
   getStatus(): CopyStatus;
   isFallenBack(): boolean;
-  /** The server answers and the copy has been behind it for a while. What it shows may stay until the server has answered that too, but nothing new is asked of it. */
-  isLeftBehind(): boolean;
+  /** Whether the server has answered with something the copy doesn't have yet, so that the copy isn't to be asked now. */
+  isOutrun(): boolean;
   subscribeState(listener: () => void): () => void;
   subscribeFollow(key: string, listener: () => void): () => void;
   getFollow(key: string): Answer | null;
@@ -18,6 +19,8 @@ export interface CopyRuntime {
 }
 
 interface Slot {
+  /** What the server had told this page when the question was first asked. */
+  after: Place | null;
   answer: Answer | null;
   listeners: Set<() => void>;
   stop: (() => void) | null;
@@ -50,13 +53,29 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     for (const fn of set) fn();
   };
   const isFallenBack = () => sideBySide?.isFallenBack() ?? false;
-  const isLeftBehind = () => sideBySide?.isLeftBehind() ?? false;
+  /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
+  let answeredSince = false;
+  /**
+   * Whether the copy may answer a question that was first asked when the server had told `after`. Not while the server is
+   * ahead of it: a conversation opened now could show a message that is already gone from the list beside it. What was on
+   * screen before stays. Without a connection the copy is all there is, unless it had stayed behind for long before that.
+   */
+  const mayAnswer = (after: Place | null): boolean => {
+    if (isFallenBack() || sideBySide?.isLeftBehind()) return false;
+    if (!connected()) return true;
+    return !(answeredSince && !status.caughtUp) && (after === null || (link.hasTaken?.(after) ?? true));
+  };
+  const toldNow = () => connected() ? link.told?.() ?? null : null;
 
   const attach = (key: string, slot: Slot) => {
     slot.stop = link.follow(JSON.parse(key) as Question, (answer) => {
       slot.answer = answer;
       emit(slot.listeners);
     });
+  };
+  /** Asks the copy what was held back, once it may answer. */
+  const attachFollows = () => {
+    for (const [key, slot] of follows) if (!slot.stop && mayAnswer(slot.after)) attach(key, slot);
   };
   const detachFollows = () => {
     for (const slot of follows.values()) {
@@ -67,24 +86,32 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     }
   };
 
-  /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
-  let answeredSince = false;
+  /** Counts how long the server has been ahead. A lost connection ends that, and the next one starts it anew. */
+  const watchBehind = () => {
+    if (answeredSince && !status.caughtUp && connected()) sideBySide?.behind(() => connected() && !status.caughtUp);
+  };
+
   const stopStatus = link.onStatus(() => {
+    const last = status;
     status = link.status();
+    if (status === last) {
+      watchBehind();
+      return attachFollows();
+    }
     if (status.caughtUp) {
       answeredSince = false;
       sideBySide?.caughtUp();
     }
     // A copy that starts over or falls behind may never be compared again, so what differed before no longer counts.
     if (!status.caughtUp) sideBySide?.setReady(false);
+    attachFollows();
     emit(stateListeners);
     for (const slot of follows.values()) emit(slot.listeners);
   });
 
   const stopSideBySide = sideBySide?.subscribe(() => {
     if (isFallenBack()) detachFollows();
-    // Back on the copy after a fall back, or once it has caught up: what the screens still ask is followed again.
-    else if (!isLeftBehind()) for (const [key, slot] of follows) if (!slot.stop) attach(key, slot);
+    else attachFollows();
     emit(stateListeners);
   }) ?? null;
 
@@ -92,7 +119,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     getLink: () => link,
     getStatus: () => status,
     isFallenBack,
-    isLeftBehind,
+    isOutrun: () => !mayAnswer(toldNow()),
     subscribeState(listener) {
       stateListeners.add(listener);
       return () => { stateListeners.delete(listener); };
@@ -100,9 +127,9 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     subscribeFollow(key, listener) {
       let slot = follows.get(key);
       if (!slot) {
-        slot = { answer: null, listeners: new Set(), stop: null };
+        slot = { after: toldNow(), answer: null, listeners: new Set(), stop: null };
         follows.set(key, slot);
-        if (!isFallenBack() && !isLeftBehind()) attach(key, slot);
+        if (mayAnswer(slot.after)) attach(key, slot);
       }
       slot.listeners.add(listener);
       return () => {
@@ -128,7 +155,7 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
         // answered yet nobody asks this, and the copy stays on screen.
         if (!status.caughtUp && connected()) {
           answeredSince = true;
-          sideBySide.behind(() => connected() && !status.caughtUp);
+          watchBehind();
         }
         return !answeredSince && !connected();
       }

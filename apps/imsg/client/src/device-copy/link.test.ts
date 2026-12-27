@@ -1,4 +1,4 @@
-/** What the page tells the copy's worker about a read that failed. */
+/** The page's end of the copy: what it tells the worker, and what it knows of how far the worker is. */
 import { afterEach, expect, test } from "bun:test";
 import type { ConvexReactClient } from "convex/react";
 import { resetSignInForTests, signIn } from "@/lib/sign-in";
@@ -52,4 +52,85 @@ test("a read refused before anyone has answered the sign-in is not passed on as 
   signIn.set("answered");
   for (const message of await ask()) expect(message).toMatch(/unauthorized/i);
   expect(told).toHaveLength(2);
+});
+
+test("the page knows what the server has told it and the copy has not taken in, also while the copy asks for its next live read", async () => {
+  replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa("k".repeat(32)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
+  replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
+  signIn.set("answered");
+  let handle!: PageWorker;
+  const sent: ToWorker[] = [];
+  class PageWorker {
+    onmessage: ((event: { data: FromWorker }) => void) | null = null;
+    constructor() { handle = this; }
+    postMessage(message: ToWorker) { sent.push(message); }
+  }
+  /** Live reads by the place they were asked from. The server's log is at `now` for all that have answered. */
+  const reads = new Map<number, { run: () => void; answered: boolean }>();
+  let now = 4;
+  const connection = { isWebSocketConnected: true, connectionRetries: 0 };
+  let connectionChanged = () => {};
+  const client = {
+    watchQuery: (_ref: unknown, { after: [from] }: { after: [number] }) => ({
+      localQueryResult: () => reads.get(from)?.answered ? { version: 1, place: [now], rows: [], urls: {}, more: false, refill: false } : undefined,
+      onUpdate: (run: () => void) => { reads.set(from, { run, answered: false }); return () => { reads.delete(from); }; },
+    }),
+    connectionState: () => connection,
+    subscribeToConnectionState: (run: () => void) => { connectionChanged = run; return () => undefined; },
+  } as unknown as ConvexReactClient;
+  const link = (await startCopy(client, PageWorker as unknown as typeof Worker))!;
+  const says = (data: FromWorker) => handle.onmessage!({ data });
+  const status = { loaded: true, filled: true, caughtUp: true };
+  const answer = (from: number) => { reads.get(from)!.answered = true; reads.get(from)!.run(); };
+  const change = (to: number) => { now = to; for (const { run, answered } of [...reads.values()]) if (answered) run(); };
+  const isLevel = () => link.hasTaken!(link.told!()!);
+  let calls = 0;
+  link.onStatus(() => { calls++; });
+
+  says({ type: "status", status, place: [4] });
+  const shown = link.status();
+  says({ type: "watch_log", id: 1, name: "comma/copy:follow", args: { after: [4] } });
+  expect(link.told!(), "nothing has come from the server").toBeNull();
+  answer(4);
+  expect(isLevel()).toBe(true);
+  change(5);
+  expect(isLevel()).toBe(false);
+
+  // It takes that in and asks again from there. A change that comes before the new read has answered is still heard of.
+  says({ type: "status", status: { ...status }, place: [5] });
+  expect(isLevel()).toBe(true);
+  expect(link.status(), "a screen that shows it isn't drawn again").toBe(shown);
+  says({ type: "unwatch", id: 1 });
+  says({ type: "watch_log", id: 2, name: "comma/copy:follow", args: { after: [5] } });
+  const before = sent.length;
+  change(6);
+  expect(isLevel()).toBe(false);
+  expect(sent.length, "the old read tells only the page").toBe(before);
+  answer(5);
+  expect([...reads.keys()], "and is let go once the new one has answered").toEqual([5]);
+  expect(sent.at(-1)).toMatchObject({ type: "value", id: 2 });
+  says({ type: "status", status: { ...status }, place: [6] });
+  expect(isLevel()).toBe(true);
+
+  // A place of a log with another number of shards can't be waited for.
+  expect([link.hasTaken!([7]), link.hasTaken!([7, 0])]).toEqual([false, true]);
+
+  // One that nothing follows is let go when the connection or the copy ends, or it would stay open as long as the page.
+  const connect = (up: boolean) => {
+    connection.isWebSocketConnected = up;
+    connectionChanged();
+  };
+  const heard = calls;
+  says({ type: "unwatch", id: 2 });
+  expect([...reads.keys()]).toEqual([5]);
+  connect(false);
+  expect({ reads: reads.size, told: calls }).toEqual({ reads: 0, told: heard + 1 });
+  connect(true);
+  says({ type: "watch_log", id: 3, name: "comma/copy:follow", args: { after: [6] } });
+  says({ type: "unwatch", id: 3 });
+  expect([...reads.keys()]).toEqual([6]);
+  const { warn } = console;
+  console.warn = () => undefined;
+  try { says({ type: "unavailable", message: "no database" }); } finally { console.warn = warn; }
+  expect(reads.size).toBe(0);
 });

@@ -21,6 +21,8 @@ function makeFakeLink() {
   const statusListeners = new Set<() => void>();
   const followers = new Map<string, (answer: Answer) => void>();
   let unfollowed = 0;
+  let told: number | null = null;
+  let taken = 0;
 
   const link: CopyLink = {
     ask: async () => ({ value: [], complete: true }),
@@ -34,6 +36,8 @@ function makeFakeLink() {
       };
     },
     status: () => status,
+    told: () => told === null ? null : [told],
+    hasTaken: ([seq]) => taken >= seq!,
     onStatus: (run) => {
       statusListeners.add(run);
       return () => { statusListeners.delete(run); };
@@ -44,6 +48,16 @@ function makeFakeLink() {
     link,
     emitStatus(next: CopyStatus) {
       status = next;
+      for (const listener of statusListeners) listener();
+    },
+    /** A change reaches the page, and a moment later the copy has taken it in. */
+    tell(seq: number) { told = seq; },
+    take(seq: number) {
+      taken = seq;
+      for (const listener of statusListeners) listener();
+    },
+    /** The connection came or went, which the link also tells. */
+    tellConnection() {
       for (const listener of statusListeners) listener();
     },
     emitAnswer(question: Question, answer: Answer) {
@@ -196,7 +210,10 @@ describe("copy-start reactive singleton", () => {
     return {
       runtime, fake, level, open,
       serverAnswers: () => runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] }),
-      connect: (next: boolean) => { online = next; },
+      connect: (next: boolean) => {
+        online = next;
+        fake.tellConnection();
+      },
       /** `asleep`: the timers stand still, and all that are due go off at the end. */
       pass: (seconds: number, asleep = false) => {
         for (let i = 0; i < (asleep ? 1 : seconds); i++) {
@@ -214,11 +231,11 @@ describe("copy-start reactive singleton", () => {
     const before = open("before the server answered");
     expect(serverAnswers()).toBe(false);
     pass(9);
-    expect(open("after nine seconds").shown()).toBe("old");
+    expect(record().gaveWay).toBe(0);
     pass(1);
     const late = open("after ten seconds");
     expect({ late: late.shown(), before: before.shown() }, "what is on screen stays until the server has answered it").toEqual({ late: null, before: "old" });
-    // Nor is it asked again when the connection goes: the screens have shown newer since.
+    // Nor is it asked again when the connection goes, after so long.
     connect(false);
     fake.emitStatus({ ...level, caughtUp: false });
     expect(open("without a connection").shown()).toBeNull();
@@ -230,6 +247,98 @@ describe("copy-start reactive singleton", () => {
     expect(open("after it caught up").shown()).toBe("old");
     // A copy that needs long after a week asleep has done nothing wrong.
     expect({ ...record(), forGood: forGood(), fallenBack: runtime.isFallenBack() }).toEqual({ longDiffs: 0, gaveWay: 1, forGood: false, fallenBack: false });
+    runtime.dispose();
+  });
+
+  test("once the server has answered, a conversation opened while the copy is behind gets nothing from it until it has caught up", () => {
+    const { runtime, fake, level, open, serverAnswers, pass, record } = behindTheServer();
+    const before = open("before the server's first answer");
+    expect(before.shown(), "right after a start the copy opens at once").toBe("old");
+    serverAnswers();
+    const held = open("right after it");
+    expect({ held: held.shown(), before: before.shown() }, "what is on screen stays").toEqual({ held: null, before: "old" });
+    pass(2);
+    fake.emitStatus(level);
+    held.says("new");
+    expect(held.shown()).toBe("new");
+    expect(open("level again").shown()).toBe("old");
+    expect(record()).toEqual({ longDiffs: 0, gaveWay: 0 });
+    runtime.dispose();
+  });
+
+  test("nor does one opened a moment after a change, which the copy has yet to take in, and later changes don't keep it waiting", () => {
+    const { runtime, fake, level, open, record } = behindTheServer();
+    fake.emitStatus(level);
+    const before = open("before the change");
+    fake.tell(1);
+    const held = open("a moment after it");
+    expect({ held: held.shown(), before: before.shown() }).toEqual({ held: null, before: "old" });
+    fake.tell(2);
+    fake.take(1);
+    held.says("new");
+    expect(held.shown(), "the copy has what the server had told by then").toBe("new");
+    expect(open("after the second change").shown()).toBeNull();
+    expect(record()).toEqual({ longDiffs: 0, gaveWay: 0 });
+    runtime.dispose();
+  });
+
+  test("a difference that lasts still ends the use of the copy after ten seconds, with a new message every second", () => {
+    const { runtime, fake, level, pass, record, forGood } = behindTheServer();
+    fake.emitStatus(level);
+    for (let second = 1; second <= 11; second++) {
+      fake.tell(second);
+      expect(runtime.shouldUseCopy({ key: "conversations", copyValue: ["wrong", second - 1], liveValue: ["right", second] })).toBe(false);
+      fake.take(second);
+      runtime.shouldUseCopy({ key: "conversations", copyValue: ["wrong", second], liveValue: ["right", second] });
+      pass(1);
+    }
+    expect({ ...record(), forGood: forGood(), fallenBack: runtime.isFallenBack() }).toEqual({ longDiffs: 1, gaveWay: 0, forGood: true, fallenBack: true });
+    runtime.dispose();
+  });
+
+  test("a link that can say no more than its status and its answers holds nothing back", () => {
+    const status = { loaded: true, filled: true, caughtUp: true };
+    for (const connected of [undefined, () => true]) {
+      const followed: string[] = [];
+      const link = { status: () => ({ ...status }), onStatus: () => () => {}, follow: (question: Question, onAnswer: (answer: Answer) => void) => {
+        followed.push(question.ask);
+        onAnswer({ value: ["held"], complete: true });
+        return () => {};
+      } } as unknown as CopyLink;
+      const runtime = createCopyRuntime(link, createSideBySide({ store: null, flushAfterMs: 0 }), connected);
+      const key = JSON.stringify({ ask: "conversations" });
+      runtime.subscribeFollow(key, () => {});
+      expect({ followed, answer: runtime.getFollow(key), outrun: runtime.isOutrun() }).toEqual({ followed: ["conversations"], answer: { value: ["held"], complete: true }, outrun: false });
+      runtime.dispose();
+    }
+  });
+
+  test("a lost connection starts the ten seconds anew, without a screen that draws again", () => {
+    const { runtime, serverAnswers, connect, pass, record } = behindTheServer();
+    serverAnswers();
+    pass(6);
+    connect(false);
+    pass(3);
+    connect(true);
+    pass(9);
+    expect(record().gaveWay).toBe(0);
+    pass(1);
+    expect(record().gaveWay).toBe(1);
+    runtime.dispose();
+  });
+
+  test("without a connection the copy answers again what was held back, and what is opened then", () => {
+    const { runtime, fake, open, serverAnswers, connect } = behindTheServer();
+    serverAnswers();
+    fake.tell(1);
+    const held = open("while connected");
+    expect(held.shown()).toBeNull();
+    connect(false);
+    held.says("old");
+    expect(held.shown()).toBe("old");
+    expect(open("without a connection").shown()).toBe("old");
+    connect(true);
+    expect(open("connected again, and still behind").shown()).toBeNull();
     runtime.dispose();
   });
 
@@ -245,10 +354,14 @@ describe("copy-start reactive singleton", () => {
     connect(true);
     serverAnswers();
     pass(3_600, true);
-    expect(open("c").shown(), "asleep, the copy couldn't catch up either").toBe("old");
+    expect(record().gaveWay, "asleep, the copy couldn't catch up either").toBe(0);
+    connect(false);
+    expect(open("c").shown()).toBe("old");
+    connect(true);
     pass(10);
-    expect(open("d").shown()).toBeNull();
     expect(record().gaveWay).toBe(1);
+    connect(false);
+    expect(open("d").shown()).toBeNull();
     runtime.dispose();
   });
 

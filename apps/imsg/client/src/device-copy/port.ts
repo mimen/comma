@@ -3,6 +3,7 @@
  * the app's own engine, and the run's judge runs it with every one of these dependencies misbehaving. Its own copy of
  * these types lives with it, so a change here has to be agreed there.
  */
+import type { Place } from "./place";
 
 /* ------------------------------------------------------------------ what the judge gives the copy */
 
@@ -140,6 +141,9 @@ export interface DeviceCopy {
    */
   act(act: Act): Promise<unknown>;
   status(): CopyStatus;
+  /** How far the answers are in the server's log. */
+  place(): Place | null;
+  /** Runs `run` on every change of the status or the place. */
   onStatus(run: () => void): () => void;
   /**
    * Resolves when everything received so far is in the answers and in storage. For tests. With a full disk it waits for

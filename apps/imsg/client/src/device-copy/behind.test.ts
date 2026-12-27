@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { createCopyRuntime } from "./boot";
 import { createDeviceCopy } from "./index";
+import type { CopyLink } from "./link";
 import type { DeviceServer, DeviceStorage, Question, StoredWrite } from "./port";
 import { createSideBySide } from "./side-by-side";
 
@@ -151,7 +152,9 @@ test("a change whose further page the server can't give for half a minute is no 
   await Promise.all([copy.start(), truth.start()]);
   await settled();
   const beside = createSideBySide({ store: null, now, after, flushAfterMs: 0 });
-  const runtime = createCopyRuntime(copy, beside, () => true);
+  const link: CopyLink = { ask: (question) => copy.ask(question), act: (act) => copy.act(act), follow: (question, onAnswer) => copy.follow(question, onAnswer),
+    status: () => copy.status(), onStatus: (run) => copy.onStatus(run) };
+  const runtime = createCopyRuntime(link, beside, () => true);
   const question: Question = { ask: "messages", conversationId: "c1", count: 50 };
   const key = JSON.stringify(question);
   runtime.subscribeFollow(key, () => {});

@@ -1233,6 +1233,30 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
+  test("a copy made anew over a log with another number of shards is whole again, though its place no longer compares with the one it showed", async () => {
+    const w = world(rng(45));
+    const { does } = life(w, rng(45));
+    for (let i = 0; i < 3; i++) await does.chat();
+    const net = w.connect();
+    const { length: shards } = (await w.me.query(api.comma.copy.follow, {})).place;
+    let more: number[] = [];
+    const ask = (args: Record<string, unknown>) => Array.isArray(args.after) ? { ...args, after: args.after.slice(0, shards) } : args;
+    const said = (value: unknown) => value && typeof value === "object" && "place" in value ? { ...value, place: [...value.place as number[], ...more] } : value;
+    const copy = await start(w, disk().open().storage, { ...net.server, query: async (name, args) => said(await net.server.query(name, ask(args))),
+      watch: (name, args, onValue, onError) => net.server.watch(name, ask(args), (value) => { onValue(said(value)); }, onError) });
+    await net.push();
+    await quiet(copy);
+    expect(copy.place()).toHaveLength(shards);
+    more = [0];
+    await w.t.mutation(internal.comma.copy.raiseVersion, {});
+    await net.push();
+    await until(() => !copy.status().filled);
+    await quiet(copy);
+    expect(copy.place()).toHaveLength(shards + 1);
+    expect((await copy.ask({ ask: "conversations" })).complete).toBe(true);
+    copy.stop();
+  }, 30_000);
+
   test("a change that can't be taken in is tried less and less often, however many come after it, and at once with a new connection", async () => {
     const w = world(rng(42));
     const { does, chats } = life(w, rng(42));

@@ -20,6 +20,7 @@ import { rowAfter } from "../lib/row-after";
 
 import { Lines } from "./lines";
 import { localContext, Table, type LocalTable, type Row, type RowSource } from "./local-db";
+import { reaches, type Place } from "./place";
 import type { Act, Answer, CopyStatus, CreateDeviceCopy, DeviceCopy, DeviceDeps, Question, StoredWrite } from "./port";
 import { fold, SearchIndex } from "./search";
 
@@ -51,8 +52,6 @@ const STORES = ["meta", "rows", "messages", "html"] as const;
 const URLS = "urls";
 type StoredTable = LocalTable | typeof URLS;
 const SMALL = [...FOLLOWED.filter((table) => table !== "comma_messages"), URLS] as Exclude<StoredTable, "comma_messages">[];
-
-type Place = readonly number[];
 
 interface Meta {
   format: number;
@@ -111,9 +110,6 @@ function bucketOf(id: string): number {
 /** What an answer holds when it can't hold anything. */
 const nothingFor = ({ ask }: Question) => ask === "messages" ? { rows: [], done: false }
   : ask === "search" ? { rows: [], total: 0, conversationIds: [] } : ask === "conversation" ? null : [];
-
-/** Whether `a` has seen everything `b` has. Places come from one log, so of two, one always has. */
-const reaches = (a: Place, b: Place) => a.length === b.length && a.every((seq, shard) => seq >= b[shard]!);
 
 /** What each instant update does to a conversation's row, by the mutation it belongs to. */
 const INSTANT: Partial<Record<string, (row: never, args: never) => unknown>> = {
@@ -1125,6 +1121,10 @@ class Copy implements DeviceCopy {
 
   status(): CopyStatus {
     return { loaded: this.isLoaded, filled: this.isCurrent(), caughtUp: this.caughtUp };
+  }
+
+  place(): Place | null {
+    return this.meta?.place ?? null;
   }
 
   onStatus(run: () => void): () => void {

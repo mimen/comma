@@ -77,7 +77,7 @@ test("raising the copy version erases the saved list with the messages, and keep
       if (message.type !== "erased") return;
       erasures++;
       // From the moment it knows it has to go until it has filled again, the copy calls itself not filled.
-      this.onmessage?.({ data: { type: "status", status: { loaded: true, filled: false, caughtUp: false } } });
+      this.onmessage?.({ data: { type: "status", status: { loaded: true, filled: false, caughtUp: false }, place: null } });
       expect(statuses[statuses.length - 1]).toBe(false);
       saveChatSnapshot(list("just after"));
     }

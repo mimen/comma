@@ -7,6 +7,7 @@ import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
 
+import { reaches, type Place } from "./place";
 import type { Act, Answer, CopyStatus, Question } from "./port";
 import { joined, type FromWorker, type ToWorker } from "./wire";
 
@@ -15,8 +16,21 @@ export interface CopyLink {
   act(act: Act): Promise<unknown>;
   follow(question: Question, onAnswer: (answer: Answer) => void): () => void;
   status(): CopyStatus;
+  /**
+   * The newest place in its log that the server has told this page, or null before the first. Screens may show it already.
+   * Of a link that can't say this or the next, nobody waits for anything.
+   */
+  told?(): Place | null;
+  /**
+   * Whether the copy's answers are as new as that. It hears of a change a moment after the screens have shown it, and still
+   * says in between that it has caught up. A place of a log with another number of shards can't be waited for.
+   */
+  hasTaken?(place: Place): boolean;
+  /** Runs `run` on every change of the status, whenever the copy has taken something in, and when the connection comes or goes. */
   onStatus(run: () => void): () => void;
 }
+
+interface LiveRead { stop: () => void; tell: () => void }
 
 /** A page of the first fill is about a megabyte to parse, so typing gets a turn between them. */
 const FILL_PAUSE_MS = 40;
@@ -43,7 +57,15 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
   const listeners = new Set<() => void>();
   const waiting = new Map<number, { resolve: (value: never) => void; reject: (error: Error) => void }>();
   const follows = new Map<number, { onAnswer: (answer: Answer) => void; rows: Map<string, unknown> }>();
-  const watches = new Map<number, { stop: () => void; tell: () => void }>();
+  const watches = new Map<number, LiveRead>();
+  /** Ones the copy no longer needs. Until the next has its first answer, they still tell this page what the server has. */
+  const leaving = new Set<LiveRead>();
+  const letGo = () => {
+    for (const read of leaving) read.stop();
+    leaving.clear();
+  };
+  let told: Place | null = null;
+  let taken: Place | null = null;
 
   worker.onmessage = ({ data: message }: MessageEvent<FromWorker>) => {
     switch (message.type) {
@@ -56,27 +78,46 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       }
       case "watch_log": {
+        const { id } = message;
         const watch = client.watchQuery(makeFunctionReference<"query">(message.name), message.args);
-        const tell = () => {
+        const read: LiveRead = { stop: () => undefined, tell: () => {
+          const isLeaving = leaving.has(read);
           try {
-            const value: unknown = watch.localQueryResult();
-            if (value !== undefined) send({ type: "value", id: message.id, value });
+            const value = watch.localQueryResult() as { place: Place } | undefined;
+            if (value === undefined) return;
+            if (!told || !reaches(told, value.place)) told = value.place;
+            if (isLeaving) return;
+            letGo();
+            send({ type: "value", id, value });
           } catch (error) {
-            send({ type: "error", id: message.id, message: reasonOf(error) });
+            if (!isLeaving) return send({ type: "error", id, message: reasonOf(error) });
+            read.stop();
+            leaving.delete(read);
           }
-        };
-        watches.set(message.id, { stop: watch.onUpdate(tell), tell });
-        return tell();
+        } };
+        read.stop = watch.onUpdate(read.tell);
+        watches.set(id, read);
+        return read.tell();
       }
-      case "unwatch":
-        watches.get(message.id)?.stop();
+      case "unwatch": {
+        const read = watches.get(message.id);
+        if (!read) return;
         watches.delete(message.id);
+        leaving.add(read);
+        read.tell();
+        // Without a connection it hears nothing, and with the next one the copy's own read is answered anew.
+        if (!connected) letGo();
         return;
-      case "status":
+      }
+      case "status": {
         if (message.status.filled && !status.filled) keepChatSnapshot();
-        status = message.status;
+        const { loaded, filled, caughtUp } = message.status;
+        // The same object while it says the same, so a screen that shows it isn't drawn for every place.
+        if (loaded !== status.loaded || filled !== status.filled || caughtUp !== status.caughtUp) status = message.status;
+        taken = message.place;
         for (const listener of listeners) listener();
         return;
+      }
       case "answer":
         if (follows.has(message.id)) return follows.get(message.id)!.onAnswer(message.answer);
         waiting.get(message.id)?.resolve(message.answer as never);
@@ -97,10 +138,12 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         waiting.delete(message.id);
         return;
       case "erased":
+        letGo();
         void forgetChatSnapshot();
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);
+        letGo();
         status = IDLE;
         for (const listener of listeners) listener();
     }
@@ -114,6 +157,8 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     send({ type: "connected", connected });
     // After a reconnect Convex only reports what changed; the copy has to hear that nothing did.
     if (connected) for (const { tell } of watches.values()) tell();
+    else letGo();
+    for (const listener of listeners) listener();
   };
   client.subscribeToConnectionState(connection);
   connection();
@@ -136,6 +181,8 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
       };
     },
     status: () => status,
+    told: () => told,
+    hasTaken: (place) => taken === null || taken.length !== place.length || reaches(taken, place),
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };
