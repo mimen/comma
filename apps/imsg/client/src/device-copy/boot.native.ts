@@ -10,6 +10,7 @@ import { signIn } from "@/lib/sign-in";
 import { flushTimings } from "@/lib/timings";
 import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { createDeviceCopy } from "./index";
+import { nativeLink } from "./native-link";
 import { convexDeviceServer, type ConvexLikeClient } from "./native-server";
 import { nativeCipher, nativeStorage, type NativeFs } from "./native-storage";
 import type { DeviceCipher, DeviceCopy, DeviceStorage } from "./port";
@@ -84,7 +85,7 @@ export async function startNativeCopy(
   };
   const sideBySide = deps.sideBySide !== undefined ? deps.sideBySide : createSideBySide({ store: null });
   // Before the sign-in Convex calls itself connected, but it has no answers that the copy could give way to.
-  const runtime = createCopyRuntime(copy, sideBySide, () => signIn.state() === "answered" && server.connected(), dispose);
+  const runtime = createCopyRuntime(nativeLink(copy), sideBySide, () => signIn.state() === "answered" && server.connected(), dispose);
   return { copy, runtime, dispose };
 }
 

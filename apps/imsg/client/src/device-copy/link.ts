@@ -42,6 +42,8 @@ export interface CopyLink {
   levelFor?(): number;
   /** Runs `run` on every change of the status, whenever the copy has taken something in, and when the connection comes or goes. */
   onStatus(run: () => void): () => void;
+  /** A copy says this, and a copy is no link: what it keeps to itself can have the name of something above. */
+  place?: never;
 }
 
 const ARRIVES_MS = 2_000;

@@ -67,7 +67,7 @@ const noDirectConvexReads = {
 
 // The copy lags a moment behind what the server has told the page. Asked directly in that moment, it brings back what is
 // already gone. `askCopy` waits for it, or says that the server has to be asked.
-const MAY_ASK_SUFFIXES = ["/client/src/lib/copy-start.ts", "/client/src/device-copy/worker.ts"];
+const MAY_ASK_SUFFIXES = ["/client/src/lib/copy-start.ts", "/client/src/device-copy/worker.ts", "/client/src/device-copy/native-link.ts"];
 
 const noDirectCopyAsks = {
   meta: {

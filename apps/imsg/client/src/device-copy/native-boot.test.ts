@@ -5,6 +5,7 @@ import { resetSignInForTests, signIn } from "@/lib/sign-in";
 import { readTimings, summarizeWaits, TIMINGS_KEY } from "@/lib/timings";
 import { startNativeCopy } from "./boot.native";
 import { convexDeviceServer, type ConvexLikeClient, type ConvexWatchHandle } from "./native-server";
+import type { CopyLink } from "./link";
 import type { NativeFs } from "./native-storage";
 import type { Answer } from "./port";
 import { fold } from "./search";
@@ -611,6 +612,43 @@ test("on the iPhone too, a copy that stays behind gives way wherever the server 
   await until(() => !runtime.getStatus().caughtUp);
   expect(runtime.shouldUseCopy(answered), "offline, what the server said last is no newer").toBe(true);
   dispose();
+});
+
+/** An iPhone whose disk the test can hold up, so that a change has reached the app and its copy has yet to take it in. */
+async function iPhoneWithAHeldDisk() {
+  signIn.set("answered");
+  const srv = makeFakeConvexServer();
+  srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
+  srv.upsert("comma_messages", makeMessageRow({ id: "m1", conversationId: "c0001", text: "still there", dateCreated: 1_000 }));
+  srv.upsert("comma_messages", makeMessageRow({ id: "m2", conversationId: "c0001", text: "soon unsent", dateCreated: 1_001 }));
+  const fs = makeMemoryFs();
+  let held: Promise<void> | null = null;
+  let release = () => {};
+  const started = await startNativeCopy(srv.client, { fs: { ...fs, writeBytes: async (...args) => { await held; await fs.writeBytes(...args); } }, fillPauseMs: 0, after: soon });
+  await until(() => started.runtime.getStatus().caughtUp);
+  const question = JSON.stringify({ ask: "messages", conversationId: "c0001", count: 50 });
+  return {
+    ...started, srv, question,
+    texts: () => (started.runtime.getFollow(question)?.value as { rows: { text: string }[] } | undefined)?.rows.map(({ text }) => text) ?? null,
+    hold: () => { held = new Promise((resolve) => { release = () => { held = null; resolve(); }; }); },
+    release: () => release(),
+    unsend: () => srv.upsert("comma_messages", makeMessageRow({ id: "m2", conversationId: "c0001", text: "", dateCreated: 1_001, retracted: true })),
+  };
+}
+
+test("on the iPhone a conversation can be opened while the copy is taking in a change", async () => {
+  const phone = await iPhoneWithAHeldDisk();
+  // @ts-expect-error A copy is no link: what it keeps to itself has the names of what the screens ask a link.
+  const wrong: CopyLink = phone.copy;
+  expect(wrong).toBe(phone.copy as unknown as CopyLink);
+  phone.hold();
+  phone.unsend();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  phone.runtime.subscribeFollow(phone.question, () => undefined);
+  phone.release();
+  await until(() => phone.texts()?.length === 1);
+  expect(phone.texts()).toEqual(["still there"]);
+  phone.dispose();
 });
 
 test("an iPhone that has reached nobody to sign in with keeps its copy, however often its reads are refused", async () => {
