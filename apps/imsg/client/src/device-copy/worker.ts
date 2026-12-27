@@ -4,7 +4,7 @@
  */
 import { createDeviceCopy } from "./index";
 import { pageServer } from "./page-server";
-import { openDatabase, webCipher, webStorage } from "./web-storage";
+import { openDatabase, webCipher, webStorage, type Database } from "./web-storage";
 import { rowsOf, type FromWorker, type ToWorker } from "./wire";
 
 const page = self as unknown as { postMessage(message: FromWorker): void; onmessage: ((event: MessageEvent<ToWorker>) => void) | null };
@@ -12,8 +12,28 @@ const page = self as unknown as { postMessage(message: FromWorker): void; onmess
 const { server, setConnected, value, error } = pageServer((message) => page.postMessage(message));
 const follows = new Map<number, () => void>();
 
+const AGAIN_MS = 1_000;
+const AGAIN_AT_MOST_MS = 60_000;
+
+/**
+ * Tries until the database is open, less and less often: WebKit can end it while it opens, which says nothing about the
+ * next time. What the page asks waits meanwhile, and the screens show the server's answers.
+ */
+async function opened(): Promise<Database> {
+  for (let wait = AGAIN_MS; ; wait = Math.min(wait * 2, AGAIN_AT_MOST_MS)) {
+    try {
+      return await openDatabase();
+    } catch (error) {
+      if (wait === AGAIN_MS) unavailable(error);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+const unavailable = (error: unknown) => page.postMessage({ type: "unavailable", message: error instanceof Error ? error.message : String(error) });
+
 async function run(key: Uint8Array): Promise<void> {
-  const storage = webStorage(await openDatabase());
+  const storage = webStorage(await opened());
   const copy = createDeviceCopy({
     server,
     storage: {
@@ -89,5 +109,5 @@ async function run(key: Uint8Array): Promise<void> {
 const early: ToWorker[] = [];
 page.onmessage = ({ data }) => {
   if (data.type !== "key") return void early.push(data);
-  run(data.key).catch((error: unknown) => page.postMessage({ type: "unavailable", message: error instanceof Error ? error.message : String(error) }));
+  run(data.key).catch(unavailable);
 };
