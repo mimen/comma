@@ -1,6 +1,9 @@
 import { openDatabase, webCipher, webSecrets } from "@/device-copy/web-storage";
 import { messageCopyKey } from "./desktop-shell";
 
+export { reopening } from "@/device-copy/reopening";
+export { webCipher };
+
 type Items = {
   getItem: (name: string) => Promise<string | null>;
   setItem: (name: string, value: string) => Promise<void>;
