@@ -74,6 +74,8 @@ export function createOwnSession({ storage, mint, refresh, now, lock }: OwnSessi
           refresh(stored.refreshToken),
           new Promise<never>((_, reject) => { setTimeout(() => reject(new Error("Convex didn't answer")), RENEW_TIMEOUT_MS); }),
         ]);
+        // If the disk refuses it, the next renewal sends the used token again and gets this one: Convex hands out a successor
+        // nobody has used. So never renew with one that isn't stored. That would end the session for whoever reads the disk.
         // A refused session is kept, so that Convex refuses it again after a reload, and dated so that the Mini replaces it.
         await save(tokens ? { refreshToken: tokens.refreshToken, mintedAt: stored.mintedAt } : { ...stored, mintedAt: 0 }).catch(() => undefined);
         return tokens ? tokens.token : null;
