@@ -82,6 +82,8 @@ function MacMessageListInner<T>(
   const [viewportH, setViewportH] = useState(800);
   const [, bumpMeasure] = useState(0);
   const pinnedRef = useRef(true);
+  /** The wheel turned up, and the list has yet to hear where the scroll is now. */
+  const wheeledUpRef = useRef(false);
   const anchorRef = useRef<ScrollAnchor | null>(null);
   /** Where a smooth scroll is headed: a row, or the newest message when `key` is null. Gone once there, or once a hand takes over. */
   const goalRef = useRef<{ key: string | null; viewPosition: number } | null>(null);
@@ -94,6 +96,7 @@ function MacMessageListInner<T>(
     pinnedRef.current = true;
     anchorRef.current = null;
     goalRef.current = null;
+    wheeledUpRef.current = false;
     endReachedLenRef.current = -1;
     // The heights stay: a row that is on both pages is not drawn anew, so nothing would measure it again.
   }
@@ -161,6 +164,16 @@ function MacMessageListInner<T>(
   // A page too short to scroll never sends a scroll event, so the end is also looked for after a draw or a resize.
   const [endFrame] = useState(() => createFrameScheduler(() => checkEndRef.current()));
 
+  // Rows that come into view have a guessed height until they are drawn. Holding one of those would move the ones being
+  // read by what the guess was wrong, so the first that has been measured is held.
+  const [rowToHold] = useState(() => (keys: readonly string[], rows: OffsetLayout, y: number, height: number): ScrollAnchor => {
+    const { firstVisible, lastVisible } = visibleRange(rows, Math.max(0, y - padVRef.current), height, 0);
+    let at = firstVisible;
+    while (at < lastVisible && !heightsRef.current.has(keys[at]!)) at++;
+    if (!heightsRef.current.has(keys[at]!)) at = firstVisible;
+    return { key: keys[at]!, offsetInViewport: padVRef.current + rows.offsets[at]! - y };
+  });
+
   /** The rows as they were when the scroll was last put right. */
   const settledRef = useRef<{ keys: readonly string[]; layout: OffsetLayout } | null>(null);
   // A new function for each draw, so React calls it after every one, before the browser paints. It acts only when a row
@@ -173,6 +186,13 @@ function MacMessageListInner<T>(
     settledRef.current = { keys: displayKeys, layout };
     endFrame.schedule();
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    // Whoever turned the wheel up from the newest message has left it, also before the list hears of that.
+    const isLeaving = pinnedRef.current && wheeledUpRef.current && settled !== null && settled.keys.length > 0
+      && Math.min(maxTop, settled.layout.totalHeight + padV * 2 - el.clientHeight) - el.scrollTop > PIN_THRESHOLD_PX;
+    if (isLeaving) {
+      pinnedRef.current = false;
+      anchorRef.current = rowToHold(settled.keys, settled.layout, el.scrollTop, el.clientHeight);
+    }
     // The browser scrolls first and tells of it later. If it has scrolled on since `anchorRef`, the held row goes along, or
     // the scroll would be pulled back. Rows that turn out shorter on the way move nothing that was being read. A scroll
     // stopped by the list's new end is no scroll by hand.
@@ -193,7 +213,7 @@ function MacMessageListInner<T>(
       if (nextTop !== null) {
         const isOff = Math.abs(el.scrollTop - nextTop) >= 0.5;
         if (isOff) el.scrollTop = nextTop;
-        if (isOff || hasScrolled) setScrollTop(nextTop);
+        if (isOff || hasScrolled || isLeaving) setScrollTop(nextTop);
       }
     }
     // Rows measured on the way move the goal, and the write above ends a smooth scroll, so it sets off again.
@@ -300,6 +320,7 @@ function MacMessageListInner<T>(
   const handleScroll = useCallback(() => {
     const el = scrollElRef.current;
     if (!el) return;
+    wheeledUpRef.current = false;
     const y = el.scrollTop;
     const h = el.clientHeight || viewportHRef.current;
     const distBottom = Math.max(0, el.scrollHeight - h) - y;
@@ -314,17 +335,9 @@ function MacMessageListInner<T>(
     pinnedRef.current = goalRef.current === null && distBottom <= PIN_THRESHOLD_PX;
     if (curKeys.length > 0) {
       const vis = visibleRange(curLayout, Math.max(0, y - padVRef.current), h, 0);
-      // Rows that come into view have a guessed height until they are drawn. Holding one of those would move the ones being
-      // read by what the guess was wrong, so the first that has been measured is held.
-      let at = vis.firstVisible;
-      while (at < vis.lastVisible && !heightsRef.current.has(curKeys[at]!)) at++;
-      if (!heightsRef.current.has(curKeys[at]!)) at = vis.firstVisible;
-      const anchorKey = curKeys[at];
       // While the held row is still where it was put, it stays the one held: this event may be the list's own scroll to it.
       const held = anchorRef.current && anchoredScrollTop(curKeys, curLayout, anchorRef.current, padVRef.current);
-      if (anchorKey && (held === null || Math.abs(held - y) > 1)) {
-        anchorRef.current = { key: anchorKey, offsetInViewport: padVRef.current + curLayout.offsets[at]! - y };
-      }
+      if (held === null || Math.abs(held - y) > 1) anchorRef.current = rowToHold(curKeys, curLayout, y, h);
       if (onViewableItemsChanged) {
         const topIdx = data.length - 1 - vis.firstVisible;
         const topItem = data[topIdx];
@@ -338,7 +351,8 @@ function MacMessageListInner<T>(
 
   const dropGoal = useCallback(() => { goalRef.current = null; }, []);
   // Only the wheel is a scroll by hand. The list also scrolls itself, on every open and arrival.
-  const handleWheel = (): void => {
+  const handleWheel = ({ deltaY }: { deltaY: number }): void => {
+    if (deltaY < 0) wheeledUpRef.current = true;
     dropGoal();
     onScrollBeginDrag?.();
     onScrollEndDrag?.();

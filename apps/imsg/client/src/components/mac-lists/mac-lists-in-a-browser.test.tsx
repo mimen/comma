@@ -355,6 +355,45 @@ describe("resting at the newest message", () => {
     });
   });
 
+  // The browser scrolls first and tells of it later, so the rows can change in between.
+  test("the wheel is not taken back when a message arrives before the list hears of it", () => {
+    mount(thread(messages(60)), 600, (stage) => {
+      stage.frames(4);
+      const before = stage.row("m55")!.top;
+      stage.wheel(-300);
+      stage.render(thread(messages(61)));
+      const seen = Array.from({ length: 4 }, () => { stage.frames(); return stage.row("m55")!.top; });
+      expect(seen).toEqual(seen.map(() => before + 300));
+    });
+  });
+
+  test("a conversation opened right after a turn of the wheel in another one shows its newest message", () => {
+    mount(thread(messages(60), { resetKey: "a" }), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-300);
+      stage.render(thread(messages(80).map((item) => ({ ...item, id: `other-${item.id}` })), { resetKey: "b" }));
+      stage.frames(3);
+      expect(stage.below()).toBe(0);
+    });
+  });
+
+  test("a list that gets shorter, or a small turn of the wheel, keeps it in view", () => {
+    const items = messages(60);
+    mount(thread(items), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-20);
+      stage.render(thread(messages(61)));
+      stage.frames(3);
+      expect(stage.below()).toBe(0);
+      stage.wheel(-1);
+      stage.render(thread(messages(61, (i) => (i > 50 ? 30 : 50))));
+      stage.frames(3);
+      stage.render(thread(messages(62, (i) => (i > 50 ? 30 : 50))));
+      stage.frames(3);
+      expect(stage.below()).toBe(0);
+    });
+  });
+
   test("the typing dots under it come into view", () => {
     const items = messages(40);
     mount(thread(items, { ListHeaderComponent: null }), 600, (stage) => {
