@@ -13,6 +13,7 @@ import { Lines } from "../../apps/imsg/client/src/device-copy/lines";
 import { Table } from "../../apps/imsg/client/src/device-copy/local-db";
 import { toldTo } from "../../apps/imsg/client/src/device-copy/place";
 import type { DeviceCopy, DeviceServer, DeviceStorage, Question, StoredWrite } from "../../apps/imsg/client/src/device-copy/port";
+import { SAVED_LIST } from "../../apps/imsg/client/src/device-copy/saved-list";
 import { openDatabase, webStorage } from "../../apps/imsg/client/src/device-copy/web-storage";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -1947,6 +1948,47 @@ describe("the device copy ends where the server is", () => {
       window.full = false;
       await tick(300);
       expect([...stored.data.values()]).toEqual(before);
+      copy.stop();
+    }
+  }, 30_000);
+
+  test("a damaged conversation is never shown as whole, and comes back without a restart once connected", async () => {
+    for (const damage of ["missing", "changed", "fewer"]) {
+      const w = world(rng(43));
+      const { does, chats } = life(w, rng(43));
+      for (let i = 0; i < 4; i++) await does.chat();
+      const stored = disk();
+      const net = w.connect();
+      const first = await start(w, stored.open().storage, net.server);
+      await net.push();
+      await quiet(first);
+      first.stop();
+      const beside = "secrets\n" + SAVED_LIST;
+      stored.data.set(beside, new Uint8Array([1]));
+      const window = stored.open();
+      const later = w.connect();
+      later.up = false;
+      const copy = await start(w, window.storage, later.server);
+      await copy.idle();
+      const key = `messages\n${chats[0]!.id}`;
+      if (damage === "missing") stored.data.delete(key);
+      else if (damage === "fewer") stored.data.set(key, new TextEncoder().encode("[]"));
+      else stored.data.set(key, stored.data.get(key)!.slice(0, 40));
+      const question: Question = { ask: "messages", conversationId: chats[0]!.id, count: 5 };
+      const told: { value: unknown; complete: boolean }[] = [];
+      copy.follow(question, (answer) => { told.push(answer); });
+      await tick(100);
+      expect(told.length).toBeGreaterThan(0);
+      expect({ damage, whole: told.filter((answer) => answer.complete) }).toEqual({ damage, whole: [] });
+      // One damaged record costs the whole copy. What the page keeps beside it stays: `clear` would have it dropped.
+      expect((await copy.ask({ ask: "conversations" })).complete).toBe(false);
+      expect({ damage, left: [...stored.data.keys()], cleared: window.cleared }).toEqual({ damage, left: [beside], cleared: 0 });
+      await later.set(true);
+      await quiet(copy);
+      await tick(20);
+      const last = told[told.length - 1]!;
+      expect({ damage, ...last, value: seen(last.value) }).toEqual({ damage, complete: true, value: seen(await serverSays(w, question)) });
+      await expectSame(w, copy);
       copy.stop();
     }
   }, 30_000);
