@@ -15,6 +15,7 @@ import {
   anchoredScrollTop,
   computeOffsets,
   createFrameScheduler,
+  findIndexAtOffset,
   samePlaces,
   scrollElementTo,
   scrollOffsetForIndex,
@@ -164,7 +165,7 @@ function MacMessageListInner<T>(
   /** The rows as they were when the scroll was last put right. */
   const settledRef = useRef<{ keys: readonly string[]; layout: OffsetLayout } | null>(null);
   // A new function for each draw, so React calls it after every one, before the browser paints. It acts only when a row
-  // moved: between two scroll events the scroll can be ahead of `anchorRef`, and writing it then would pull it back.
+  // moved.
   const syncAnchorRef = (contentEl: HTMLDivElement | null): void => {
     const el = scrollElRef.current;
     if (!contentEl || !el) return;
@@ -173,6 +174,16 @@ function MacMessageListInner<T>(
     settledRef.current = { keys: displayKeys, layout };
     endFrame.schedule();
     const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    // The browser scrolls first and tells of it later. If it has scrolled on since `anchorRef`, the row now at the top is
+    // the one to hold, or the scroll would be pulled back. A scroll stopped by the list's new end is no scroll by hand.
+    const y = el.scrollTop;
+    const held = settled && anchorRef.current && anchoredScrollTop(settled.keys, settled.layout, anchorRef.current, padV);
+    const hasScrolled = !pinnedRef.current && settled !== null && typeof held === "number" && Math.abs(held - y) > 1 && !(y >= maxTop - 1 && held > maxTop);
+    if (hasScrolled) {
+      const at = findIndexAtOffset(settled.layout, y - padV);
+      const key = settled.keys[at];
+      if (key !== undefined && displayKeys.includes(key)) anchorRef.current = { key, offsetInViewport: padV + settled.layout.offsets[at]! - y };
+    }
     if (pinnedRef.current) {
       if (Math.abs(el.scrollTop - maxTop) > 1) {
         el.scrollTop = maxTop;
@@ -182,9 +193,10 @@ function MacMessageListInner<T>(
     }
     if (anchorRef.current) {
       const nextTop = anchoredScrollTop(displayKeys, layout, anchorRef.current, padV);
-      if (nextTop !== null && Math.abs(el.scrollTop - nextTop) >= 0.5) {
-        el.scrollTop = nextTop;
-        setScrollTop(nextTop);
+      if (nextTop !== null) {
+        const isOff = Math.abs(el.scrollTop - nextTop) >= 0.5;
+        if (isOff) el.scrollTop = nextTop;
+        if (isOff || hasScrolled) setScrollTop(nextTop);
       }
     }
     // Rows measured on the way move the goal, and the write above ends a smooth scroll, so it sets off again.

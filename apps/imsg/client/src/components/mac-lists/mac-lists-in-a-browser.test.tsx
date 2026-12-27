@@ -251,6 +251,37 @@ describe("reading older messages", () => {
       expect(seen).toEqual(seen.map(() => before));
     });
   });
+
+  // The browser scrolls first and tells of it later, so the rows can move in between.
+  test("the wheel is not taken back when an older page arrives before the list hears of it", () => {
+    const all = messages(100);
+    mount(thread(all.slice(0, 60)), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-1000);
+      stage.frames(4);
+      const before = stage.row("m72")!.top;
+      stage.wheel(-300);
+      stage.render(thread(all));
+      const seen = Array.from({ length: 4 }, () => { stage.frames(); return stage.row("m72")!.top; });
+      expect(seen).toEqual(seen.map(() => before + 300));
+    });
+  });
+
+  test("a list that gets shorter than the scroll holds the message that was being read, not the one the end stops at", () => {
+    const items = messages(60, (i) => (i > 50 ? 200 : 50));
+    mount(thread(items), 600, (stage) => {
+      stage.frames(4);
+      stage.wheel(-1000);
+      stage.frames(4);
+      const top = [...stage.el.querySelectorAll<HTMLElement>("[data-row]")].map((el) => el.dataset.row!).find((id) => stage.row(id)!.bottom > 0)!;
+      const before = stage.row(top)!.top;
+      const short = items.map((item) => (Number(item.id.slice(1)) > Number(top.slice(1)) ? { ...item, h: 60 } : item));
+      stage.render(thread(short));
+      stage.frames(3);
+      // The end of the list may come first; nothing else moves it.
+      expect(stage.row(top)!.top === before || stage.below() === 0).toBe(true);
+    });
+  });
 });
 
 test("one row above the screen grows as another below it shrinks by as much, and what is being read stays put", () => {
