@@ -19,6 +19,8 @@ import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
 import { normalizeModules } from "../test-utils.vitest";
 
+import { SHARDS } from "./followed";
+
 const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url);
 const NOW = Date.UTC(2026, 11, 23, 12);
 const SELF = "+15550009999";
@@ -1479,6 +1481,113 @@ describe("the device copy ends where the server is", () => {
     await expectSame(w, copy);
     copy.stop();
   }, 30_000);
+
+  describe("whatever order the answers of one live read come in", () => {
+    type Told = { place: number[]; within?: { shard: number; rows: number }; more: boolean; refill: boolean };
+    /** A copy that is level, and whose live read hands its next answers to the test. `later` is the one it had last. */
+    const heard = async (seed: number) => {
+      const w = world(rng(seed));
+      const { does, chats } = life(w, rng(seed));
+      for (let i = 0; i < 3; i++) await does.chat();
+      const net = w.connect();
+      let [holds, meanwhile] = [false, null as (() => void) | null];
+      let last: { value: Told; give: () => void } | null = null;
+      const copy = await start(w, disk().open().storage, { ...net.server,
+        query: async (name, args) => {
+          const failed = args.within ? meanwhile : null;
+          if (!failed) return await net.server.query(name, args);
+          meanwhile = null;
+          failed();
+          throw new Error("no connection");
+        },
+        watch: (name, args, onValue, onError) => net.server.watch(name, args, (value) => {
+          last = { value: value as Told, give: () => { onValue(value); } };
+          if (!holds) last.give();
+        }, onError) });
+      await net.push();
+      await quiet(copy);
+      const before = last!;
+      return {
+        w, does, chats, net, copy, before,
+        /** What the live read says after this change, which goes into one part of the server's log. */
+        after: async (part: number, change: () => Promise<unknown>) => {
+          const random = vi.spyOn(Math, "random").mockReturnValue((part + 0.5) / SHARDS);
+          holds = true;
+          try { await change(); } finally { random.mockRestore(); }
+          await net.push();
+          holds = false;
+          return last!;
+        },
+        /** The next time the copy asks for the rest of an answer, this happens and it gets none. */
+        failOnce: (run: () => void) => { meanwhile = run; },
+        level: async () => { await quiet(copy); await expectSame(w, copy); copy.stop(); },
+      };
+    };
+
+    test.each(["at once", "while the rest is read", "when all is in"])("one from before a change with many rows, heard %s, doesn't take the place of the one that has the first of them", async (when) => {
+      const { w, chats, copy, before, after: says, failOnce, level } = await heard(61);
+      const change = await says(7, async () => { await bulk(w, chats[0]!, 410, 0); });
+      expect(change.value).toMatchObject({ place: before.value.place, within: { shard: 7, rows: 400 }, more: true });
+      expect(before.value.more).toBe(false);
+      if (when === "while the rest is read") failOnce(before.give);
+      change.give();
+      if (when === "at once") before.give();
+      if (when === "when all is in") {
+        await quiet(copy);
+        before.give();
+      }
+      await level();
+    }, 30_000);
+
+    const orders = [["first", true], ["last", false]] as const;
+    test.each(orders)("of two that were cut in the same change either will do, though the newer one, heard %s, gave less of it", async (_, isNewerFirst) => {
+      const { w, chats, after: says, level } = await heard(62);
+      const change = await says(7, async () => { await bulk(w, chats[0]!, 410, 0); });
+      // Four of its rows are now so long that they fill an answer by themselves.
+      const longer = await says(9, async () => { await w.t.mutation(internal.comma.internal.upsertMessages, { messages: Array.from({ length: 4 }, (_, i) => ({ guid: `bulk ${i}`, conversationId: chats[0]!.id,
+        dateCreated: NOW + i, isFromMe: true, text: `long ${i} ${"o".repeat(900_000)}`, edited: true, retracted: false, isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 2,
+        imessage: { chatGuid: chats[0]!.guids[0]!, service: "iMessage" as const, error: 0, isAssociatedMessage: false } })) as never }); });
+      expect(longer.value.place).toEqual(change.value.place);
+      expect([change.value.within?.rows, longer.value.within?.rows]).toEqual([400, 4]);
+      for (const { give } of isNewerFirst ? [longer, change] : [change, longer]) give();
+      await level();
+    }, 30_000);
+
+    test.each(orders)("a newer one that was cut early in the log, heard %s, and an older one that got further lose nothing of each other", async (_, isNewerFirst) => {
+      const { w, does, chats, after: says, level } = await heard(63);
+      const further = await says(20, does.message);
+      await says(3, does.message);
+      const cut = await says(3, async () => { await bulk(w, chats[0]!, 410, 0); });
+      expect(further.value.place[20]).toBeGreaterThan(cut.value.place[20]!);
+      expect(cut.value.place[3]).toBeGreaterThan(further.value.place[3]!);
+      for (const { give } of isNewerFirst ? [cut, further] : [further, cut]) give();
+      await level();
+    }, 30_000);
+
+    test.each(orders)("one that says the log was trimmed, heard %s, does no harm and is never taken for a late one", async (_, isNewerFirst) => {
+      const { w, does, net, after: says, level } = await heard(64);
+      const change = await says(7, does.message);
+      vi.setSystemTime(NOW + 31 * 24 * 60 * 60 * 1000);
+      const trimmed = await says(7, async () => { await w.t.mutation(internal.comma.copy.trim, { shard: 7 }); });
+      expect(trimmed.value).toMatchObject({ refill: true, place: change.value.place });
+      const { fills } = net;
+      for (const { give } of isNewerFirst ? [trimmed, change] : [change, trimmed]) give();
+      if (!isNewerFirst) await until(() => net.fills > fills);
+      await level();
+    }, 30_000);
+
+    test.each(orders)("one that says the log began anew, heard %s, is never taken for a late one", async (_, isNewerFirst) => {
+      const { w, net, copy, before, after: says } = await heard(65);
+      const anew = await says(7, async () => { await w.t.run(async (ctx) => {
+        for (const table of ["comma_copy_log", "comma_copy_heads"] as const) for (const row of await ctx.db.query(table).collect()) await ctx.db.delete(row._id);
+      }); });
+      expect(anew.value).toMatchObject({ refill: true, place: before.value.place.map(() => 0) });
+      const { fills } = net;
+      for (const { give } of isNewerFirst ? [anew, before] : [before, anew]) give();
+      await until(() => net.fills > fills);
+      copy.stop();
+    }, 30_000);
+  });
 
   const placeOnDisk = (stored: ReturnType<typeof disk>, record = "meta") => {
     const bytes = stored.data.get(`meta\n${record}`);

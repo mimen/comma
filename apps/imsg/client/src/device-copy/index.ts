@@ -98,6 +98,19 @@ class Replaced extends Error {
 
 const isRefusal = (error: unknown) => error instanceof Error && /unauthorized/i.test(error.message);
 
+/**
+ * Whether `next` is kept instead of `told`, both answers of one live read, which may come in any order. Nothing is lost with the
+ * other one as long as the one that is kept moves the copy: it then asks again from there. One that says there is nothing new
+ * moves nothing, so it is never kept instead of one that has more.
+ */
+function goesBefore(next: Followed, told: Followed): boolean {
+  if (next.version !== told.version) return next.version > told.version;
+  // Its place says nothing about the copy's, and the copy asks once more before it throws anything away.
+  if (next.refill || told.refill) return next.refill;
+  // The log only grows: of two that reach the same place, the one that found more behind it is the newer.
+  return reaches(next.place, told.place) && (next.more || !told.more || !reaches(told.place, next.place));
+}
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -463,15 +476,12 @@ class Copy implements DeviceCopy {
   }
 
   /**
-   * One answer at most waits to be taken in, however long that keeps failing. A newer one takes its place, because it holds
-   * all that the older one did. A newer live read was asked from where the copy is, so its answers go before any other.
+   * One answer at most waits to be taken in, however long that keeps failing. A newer one takes its place. A newer live
+   * read was asked from where the copy is, so its answers go before any other.
    */
   private receiveSoon(next: { value: Followed; after: Place; watch: number }): void {
     const { told } = this;
-    if (told && next.watch < told.watch) return;
-    // Late, after a newer one.
-    if (told && next.watch === told.watch && (next.value.version < told.value.version
-      || (next.value.version === told.value.version && !reaches(next.value.place, told.value.place)))) return;
+    if (told && (next.watch < told.watch || (next.watch === told.watch && !goesBefore(next.value, told.value)))) return;
     this.told = next;
     if (!told) this.receiveTold();
     // It answers again, so it may no longer refuse the further pages either.
