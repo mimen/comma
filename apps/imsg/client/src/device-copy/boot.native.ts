@@ -69,7 +69,7 @@ export async function startNativeCopy(
   const cipher = deps.cipher ?? givingTurns(nativeCipher());
   const copy = createDeviceCopy({
     server,
-    storage,
+    storage: { ...storage, clear: async () => { server.reads.letGo(); await storage.clear(); } },
     cipher,
     now: deps.now ?? Date.now,
     after: deps.after ?? defaultAfter,
@@ -85,7 +85,7 @@ export async function startNativeCopy(
   };
   const sideBySide = deps.sideBySide !== undefined ? deps.sideBySide : createSideBySide({ store: null });
   // Before the sign-in Convex calls itself connected, but it has no answers that the copy could give way to.
-  const runtime = createCopyRuntime(nativeLink(copy), sideBySide, () => signIn.state() === "answered" && server.connected(), dispose);
+  const runtime = createCopyRuntime(nativeLink(copy, server), sideBySide, () => signIn.state() === "answered" && server.connected(), dispose);
   return { copy, runtime, dispose };
 }
 

@@ -257,7 +257,8 @@ describe("convexDeviceServer", () => {
     const watchSubs = new Set<() => void>();
     let resolveQuery!: (v: unknown) => void;
     let resolveMutation!: (v: unknown) => void;
-    let watchVal: unknown = { v: 1 };
+    const answer = { version: 1, place: [1], rows: [], urls: {}, more: false, refill: false };
+    let watchVal: unknown = answer;
 
     const client: ConvexLikeClient = {
       query: () => new Promise((r) => { resolveQuery = r; }),
@@ -278,8 +279,8 @@ describe("convexDeviceServer", () => {
 
     const server = convexDeviceServer(client, { fillPauseMs: 0 });
     const seenWatches: unknown[] = [];
-    const stopWatch = server.watch("comma/copy:follow", {}, (v) => seenWatches.push(v), () => {});
-    expect(seenWatches).toEqual([{ v: 1 }]);
+    const stopWatch = server.watch("comma/copy:follow", { after: [0] }, (v) => seenWatches.push(v), () => {});
+    expect(seenWatches).toEqual([answer]);
 
     const pendingQuery = server.query("comma/copy:follow", {});
     const pendingMut = server.mutate("comma/triage:settle", { conversationId: "c1" });
@@ -292,13 +293,23 @@ describe("convexDeviceServer", () => {
 
     // Reconnect re-delivers current watch value and lets the pending mutation resolve.
     connected = true;
-    watchVal = { v: 1 };
+    watchVal = { ...answer };
     for (const cb of connSubs) cb({ isWebSocketConnected: true, connectionRetries: 0 });
-    expect(seenWatches).toEqual([{ v: 1 }, { v: 1 }]);
+    expect(seenWatches).toEqual([answer, answer]);
 
     resolveMutation("done");
     expect(await pendingMut).toBe("done");
     resolveQuery("ignored");
+
+    // The first part of a change with too many rows for one answer ends where the copy already is.
+    const isLevel = () => server.reads.hasTaken(server.reads.told()!);
+    server.reads.setTaken([1]);
+    expect(isLevel()).toBe(true);
+    watchVal = { ...answer, within: { shard: 0, rows: 400 }, more: true };
+    for (const cb of watchSubs) cb();
+    expect(isLevel()).toBe(false);
+    server.reads.setTaken([2]);
+    expect(isLevel()).toBe(true);
 
     stopWatch();
     server.dispose();
@@ -651,6 +662,23 @@ test("on the iPhone a conversation can be opened while the copy is taking in a c
   phone.dispose();
 });
 
+test("on the iPhone too, a conversation opened just after a change shows nothing older, and none older when the connection goes right then", async () => {
+  for (const cut of [false, true]) {
+    const phone = await iPhoneWithAHeldDisk();
+    const seen: (string[] | null)[] = [];
+    phone.hold();
+    phone.unsend();
+    phone.runtime.subscribeFollow(phone.question, () => { seen.push(phone.texts()); });
+    if (cut) phone.srv.setConnected(false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect({ cut, texts: phone.texts() }).toEqual({ cut, texts: null });
+    phone.release();
+    await until(() => phone.texts() !== null);
+    expect({ cut, seen: seen.filter((texts) => texts?.includes("soon unsent")), texts: phone.texts() }).toEqual({ cut, seen: [], texts: ["still there"] });
+    phone.dispose();
+  }
+});
+
 test("an iPhone that has reached nobody to sign in with keeps its copy, however often its reads are refused", async () => {
   const srv = makeFakeConvexServer();
   srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
@@ -706,10 +734,8 @@ test.if(isAlone)(ALONE, async () => {
   noteTodaySnapshot("2026-12-24", null);
   await until(() => kept.has(TODAY_SNAPSHOT_KEY));
 
-  let wasGone = false;
-  runtime.subscribeState(() => { if (!runtime.getStatus().filled) wasGone = !kept.has(TODAY_SNAPSHOT_KEY); });
   srv.raiseVersion();
-  await until(() => wasGone);
+  await until(() => !kept.has(TODAY_SNAPSHOT_KEY));
   expect(getCachedTodayRow("2026-12-24")).toBeUndefined();
   expect(kept.get("imsg.drafts.v2")).toBe("an unsent draft");
 

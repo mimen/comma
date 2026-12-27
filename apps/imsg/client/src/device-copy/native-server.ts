@@ -7,6 +7,7 @@ import type { ConnectionState } from "convex/browser";
 import { makeFunctionReference, type FunctionReference } from "convex/server";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
+import { createLogReads, type LogReads } from "./log-reads";
 import type { DeviceServer } from "./port";
 
 /** Small breather between fill pages so Hermes UI gestures stay smooth. */
@@ -32,6 +33,8 @@ export interface ConvexLikeClient {
 }
 
 export interface NativeDeviceServer extends DeviceServer {
+  /** What the screens know through the copy's live reads (native-link.ts). */
+  readonly reads: LogReads;
   dispose(): void;
 }
 
@@ -50,7 +53,8 @@ export function convexDeviceServer(
 
   const connListeners = new Set<() => void>();
   const pendingQueries = new Map<number, (error: Error) => void>();
-  const activeWatches = new Map<number, { stop: () => void; tell: () => void }>();
+  const reads = createLogReads(client);
+  reads.setConnected(connected);
 
   const handleConnection = (state: Pick<ConnectionState, "isWebSocketConnected" | "connectionRetries">) => {
     if (disposed) return;
@@ -64,10 +68,8 @@ export function convexDeviceServer(
         pendingQueries.delete(id);
         reject(new Error("The connection dropped"));
       }
-      return;
     }
-    // After a reconnect Convex only reports changed watches; re-deliver cached results so the copy knows nothing moved.
-    for (const { tell } of activeWatches.values()) tell();
+    reads.setConnected(connected);
   };
 
   const stopConn = client.subscribeToConnectionState(handleConnection);
@@ -111,27 +113,10 @@ export function convexDeviceServer(
 
     watch(name, args, onValue, onError) {
       if (disposed) return () => undefined;
-      const id = ++nextId;
-      const handle = client.watchQuery(makeFunctionReference<"query">(name), args);
-      const tell = () => {
-        if (disposed || !activeWatches.has(id)) return;
-        try {
-          const value: unknown = handle.localQueryResult();
-          if (value !== undefined) onValue(value);
-        } catch (error) {
-          onError(reasonOf(error));
-        }
-      };
-      const stop = handle.onUpdate(tell);
-      activeWatches.set(id, { stop, tell });
-      tell();
-      return () => {
-        const entry = activeWatches.get(id);
-        if (!entry) return;
-        activeWatches.delete(id);
-        entry.stop();
-      };
+      return reads.watch(name, args, onValue, (error) => onError(reasonOf(error)));
     },
+
+    reads,
 
     connected: () => !disposed && connected,
 
@@ -144,8 +129,7 @@ export function convexDeviceServer(
       if (disposed) return;
       disposed = true;
       stopConn();
-      for (const entry of activeWatches.values()) entry.stop();
-      activeWatches.clear();
+      reads.dispose();
       for (const reject of pendingQueries.values()) reject(new Error("Device server disposed"));
       pendingQueries.clear();
       connListeners.clear();
