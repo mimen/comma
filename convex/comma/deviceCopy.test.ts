@@ -4,15 +4,17 @@
  * answer must equal the server's own.
  */
 import { makeFunctionReference, type FunctionReference } from "convex/server";
+import { compareValues as convexOrder } from "convex/values";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createDeviceCopy } from "../../apps/imsg/client/src/device-copy";
 import { fakeIndexedDb } from "../../apps/imsg/client/src/device-copy/indexed-db.fixture";
 import { Lines } from "../../apps/imsg/client/src/device-copy/lines";
-import { Table } from "../../apps/imsg/client/src/device-copy/local-db";
+import { compareValues, Table } from "../../apps/imsg/client/src/device-copy/local-db";
 import { toldTo } from "../../apps/imsg/client/src/device-copy/place";
 import type { DeviceCopy, DeviceServer, DeviceStorage, Question, StoredWrite } from "../../apps/imsg/client/src/device-copy/port";
+import { SAVED_LIST } from "../../apps/imsg/client/src/device-copy/saved-list";
 import { openDatabase, webStorage } from "../../apps/imsg/client/src/device-copy/web-storage";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -20,6 +22,7 @@ import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
 import { normalizeModules } from "../test-utils.vitest";
 
+import { loggedDb } from "./changeLog";
 import { SHARDS } from "./followed";
 
 const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url);
@@ -61,7 +64,7 @@ function world(random: () => number = () => 0.5) {
     const watches = new Map<number, { name: string; args: Record<string, unknown>; onValue: (value: unknown) => void; onError: (error: Error) => void; last: string | null }>();
     const listeners = new Set<() => void>();
     let next = 0;
-    const state = { late, fills: 0, up: true, fail: 0, refuse: null as string | null, denied: false, slow: null as Promise<void> | null, held: [] as (() => void)[], push: async () => {} };
+    const state = { late, fills: 0, up: true, fail: 0, refuse: null as string | null, denied: false, slow: null as Promise<void> | null, held: [] as (() => void)[], push: async () => {}, watching: () => watches.size };
     const query = async (name: string, args: Record<string, unknown>) => {
       if (!state.up || state.fail-- > 0) throw new Error("no connection");
       if (state.denied) throw new Error("Unauthorized");
@@ -1950,6 +1953,433 @@ describe("the device copy ends where the server is", () => {
       copy.stop();
     }
   }, 30_000);
+
+  test("marking unread waits for the new version when another window stored the old one", async () => {
+    const w = world(rng(46));
+    const { does, chats } = life(w, rng(46));
+    await does.chat();
+    const stored = disk();
+    const [net, slowNet] = [w.connect(), w.connect()];
+    const quick = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(quick);
+    // Let catchUp see the new version before a live answer can process it.
+    const slow = await start(w, stored.open().storage, { ...slowNet.server,
+      mutate: async () => await w.me.mutation(api.comma.triage.markUnread, { conversationId: chats[0]!.id }),
+    });
+    await quiet(slow);
+    await does.message();
+    await net.push();
+    await quiet(quick);
+    quick.stop();
+    // The slow window will find the version raised, and on the disk a copy newer than its own and older than that.
+    await w.t.mutation(internal.comma.copy.raiseVersion, {});
+    const conversationId = chats[0]!.id;
+    await slow.act({ mutation: "comma/triage:markUnread", args: { conversationId } });
+    const answer = await slow.ask({ ask: "conversation", conversationId });
+    const expected = await serverSays(w, { ask: "conversation", conversationId });
+    await quiet(slow);
+    slow.stop();
+    expect({ ...answer, value: seen(answer.value) }).toEqual({ complete: true, value: seen(expected) });
+  }, 30_000);
+
+  test("a damaged conversation is never shown as whole, and comes back without a restart once connected", async () => {
+    for (const damage of ["missing", "changed", "fewer"]) {
+      const w = world(rng(43));
+      const { does, chats } = life(w, rng(43));
+      for (let i = 0; i < 4; i++) await does.chat();
+      const stored = disk();
+      const net = w.connect();
+      const first = await start(w, stored.open().storage, net.server);
+      await net.push();
+      await quiet(first);
+      first.stop();
+      const beside = "secrets\n" + SAVED_LIST;
+      stored.data.set(beside, new Uint8Array([1]));
+      const window = stored.open();
+      const later = w.connect();
+      later.up = false;
+      const copy = await start(w, window.storage, later.server);
+      await copy.idle();
+      const key = `messages\n${chats[0]!.id}`;
+      if (damage === "missing") stored.data.delete(key);
+      else if (damage === "fewer") stored.data.set(key, new TextEncoder().encode("[]"));
+      else stored.data.set(key, stored.data.get(key)!.slice(0, 40));
+      const question: Question = { ask: "messages", conversationId: chats[0]!.id, count: 5 };
+      const told: { value: unknown; complete: boolean }[] = [];
+      copy.follow(question, (answer) => { told.push(answer); });
+      await tick(100);
+      expect(told.length).toBeGreaterThan(0);
+      expect({ damage, whole: told.filter((answer) => answer.complete) }).toEqual({ damage, whole: [] });
+      // One damaged record costs the whole copy. What the page keeps beside it stays: `clear` would have it dropped.
+      expect((await copy.ask({ ask: "conversations" })).complete).toBe(false);
+      expect({ damage, left: [...stored.data.keys()], cleared: window.cleared }).toEqual({ damage, left: [beside], cleared: 0 });
+      await later.set(true);
+      await quiet(copy);
+      await tick(20);
+      const last = told[told.length - 1]!;
+      expect({ damage, ...last, value: seen(last.value) }).toEqual({ damage, complete: true, value: seen(await serverSays(w, question)) });
+      await expectSame(w, copy);
+      copy.stop();
+    }
+  }, 30_000);
+
+  test("a window that knows of no place takes the disk as it finds it: empty, filled by another window, or in an older format", async () => {
+    for (const found of ["nothing", "another window's copy", "an older format"]) {
+      const w = world(rng(59));
+      const { step } = life(w, rng(59));
+      for (let i = 0; i < 12; i++) await step();
+      const stored = disk();
+      const late = w.connect();
+      late.up = false;
+      const window = stored.open();
+      const copy = await start(w, window.storage, late.server);
+      await tick(10);
+      expect({ found, ...copy.status() }).toEqual({ found, loaded: true, filled: false, caughtUp: false });
+      // Only now does the disk hold something, and this window has not heard of it.
+      const net = w.connect();
+      const made = found === "an older format" ? disk() : stored;
+      const other = made.open();
+      const first = found === "nothing" ? null : await start(w, other.storage, net.server);
+      if (first) {
+        await net.push();
+        await quiet(first);
+      }
+      if (found === "an older format") {
+        first!.stop();
+        const meta = JSON.parse(new TextDecoder().decode(made.data.get("meta\nmeta"))) as { format: number };
+        made.data.set("meta\nmeta", new TextEncoder().encode(JSON.stringify({ ...meta, format: meta.format - 1 })));
+        made.data.set("messages\nkept by the older format", new Uint8Array([1]));
+        for (const [key, value] of made.data) stored.data.set(key, value);
+      }
+      await late.set(true);
+      await quiet(copy);
+      await expectSame(w, copy);
+      expect({ found, fillsAgain: late.fills > 0, cleared: window.cleared + other.cleared, left: stored.data.has("messages\nkept by the older format") })
+        .toEqual({ found, fillsAgain: found !== "another window's copy", cleared: 0, left: false });
+      if (found === "another window's copy") await expectSame(w, first!);
+      await tick(20);
+      first?.stop();
+      copy.stop();
+    }
+  }, 30_000);
+
+  test("a conversation read from the disk while it changes does not stay old", async () => {
+    const w = world(rng(44));
+    const { does, chats } = life(w, rng(44));
+    await does.chat();
+    const stored = disk();
+    const net = w.connect();
+    const first = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(first);
+    first.stop();
+    const { storage } = stored.open();
+    const mine = w.connect();
+    let bringOver = () => {};
+    let reads = 0;
+    // The first read finds the old rows, and they take their time to arrive.
+    const copy = await start(w, { ...storage, get: async (store, key) => {
+      const bytes = await storage.get(store, key);
+      if (store === "messages" && reads++ === 0) await new Promise<void>((resolve) => { bringOver = resolve; });
+      return bytes;
+    } }, mine.server);
+    await quiet(copy);
+    const question: Question = { ask: "messages", conversationId: chats[0]!.id, count: 5 };
+    const asked = copy.ask(question);
+    for (let i = 0; i < 100 && reads === 0; i++) await tick(1);
+    const before = seen(await serverSays(w, question));
+    await does.edit();
+    const now = seen(await serverSays(w, question));
+    expect(now).not.toEqual(before);
+    await mine.push();
+    await quiet(copy);
+    bringOver();
+    await asked;
+    const answer = await copy.ask(question);
+    expect({ ...answer, value: seen(answer.value) }).toEqual({ complete: true, value: now });
+    copy.stop();
+  }, 30_000);
+
+  test("a window that starts while another one stores something shows one moment, not two mixed", async () => {
+    const w = world(rng(57));
+    const { does, chats } = life(w, rng(57));
+    await does.chat();
+    // With one other person the row needs no message, so it is answered before the messages have been read.
+    expect(chats[0]!.group).toBe(false);
+    const stored = disk();
+    const net = w.connect();
+    const quick = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(quick);
+    const question: Question = { ask: "conversation", conversationId: chats[0]!.id };
+    const { storage } = stored.open();
+    let reading = true;
+    let goOn = () => {};
+    const messagesRead = new Promise<void>((resolve) => { goOn = resolve; });
+    const offline = w.connect();
+    offline.up = false;
+    const late = await start(w, { ...storage, entries: async (store) => {
+      // The place has been read and the rows have not: the other window pins the conversation, which is a new record, and
+      // then stores a message, which changes one that was there.
+      if (store === "rows" && reading) {
+        reading = false;
+        await w.me.mutation(api.comma.triage.setPinned, { conversationId: chats[0]!.id, pinned: true });
+        await does.message();
+        await net.push();
+        await quiet(quick);
+      }
+      if (store === "messages") await messagesRead;
+      return await storage.entries(store);
+    } }, offline.server);
+    const answer = await late.ask(question);
+    expect(reading).toBe(false);
+    expect({ ...answer, value: seen(answer.value) }).toEqual({ complete: true, value: seen(await serverSays(w, question)) });
+    goOn();
+    await late.idle();
+    late.stop();
+    quick.stop();
+  }, 30_000);
+
+  test("a copy whose live read fails is not caught up until it hears from the server again", async () => {
+    const w = world(rng(52));
+    const { does } = life(w, rng(52));
+    await does.chat();
+    const net = w.connect();
+    const copy = await start(w, disk().open().storage, net.server);
+    await net.push();
+    await quiet(copy);
+    expect(copy.status()).toEqual({ loaded: true, filled: true, caughtUp: true });
+    const heard: boolean[] = [];
+    copy.onStatus(() => { heard.push(copy.status().caughtUp); });
+    // The connection is up all along.
+    net.denied = true;
+    await net.push();
+    await does.message();
+    expect(copy.status()).toEqual({ loaded: true, filled: true, caughtUp: false });
+    expect(heard).toEqual([false]);
+    net.denied = false;
+    await quiet(copy);
+    expect(heard[heard.length - 1]).toBe(true);
+    await expectSame(w, copy);
+    copy.stop();
+  }, 30_000);
+
+  test("a sign-in refused now and then, with answers in between, erases nothing", async () => {
+    const w = world(rng(58));
+    const { does } = life(w, rng(58));
+    await does.chat();
+    const window = disk().open();
+    const net = w.connect();
+    const copy = await start(w, window.storage, net.server);
+    await net.push();
+    await quiet(copy);
+    for (let i = 0; i < 5; i++) {
+      net.denied = true;
+      await does.message();
+      await net.push();
+      net.denied = false;
+      await quiet(copy);
+      // Over a minute goes by, so the next refusal counts again.
+      await tick(150);
+    }
+    expect(window.cleared).toBe(0);
+    await expectSame(w, copy);
+    copy.stop();
+  }, 30_000);
+
+  test("what changed while a window was away comes in parts, and none is shown before the last", async () => {
+    const w = world(rng(57));
+    const { does, chats } = life(w, rng(57));
+    await does.chat();
+    const window = disk().open();
+    const net = w.connect();
+    const copy = await start(w, window.storage, net.server);
+    await net.push();
+    await quiet(copy);
+    const fills = net.fills;
+    const question: Question = { ask: "messages", conversationId: chats[0]!.id, count: 100_000 };
+    const before = seen(await serverSays(w, question));
+    const said: { value: unknown; complete: boolean }[] = [];
+    copy.follow(question, (answer) => { said.push(answer); });
+    await net.set(false);
+    // One answer holds 400 rows.
+    for (let batch = 0; batch < 5; batch++) await bulk(w, chats[0]!, 100, 10_000 + batch * 100);
+    await net.set(true);
+    await quiet(copy);
+    await tick(20);
+    const now = seen(await serverSays(w, question));
+    expect((now as { rows: unknown[] }).rows.length).toBeGreaterThan(500);
+    expect(said.length).toBeGreaterThan(1);
+    for (const answer of said.filter(({ complete }) => complete)) expect([before, now]).toContainEqual(seen(answer.value));
+    expect({ fills: net.fills, cleared: window.cleared }).toEqual({ fills, cleared: 0 });
+    await expectSame(w, copy);
+    copy.stop();
+  }, 30_000);
+
+  test("answers that come again after newer ones change nothing", async () => {
+    const w = world(rng(60));
+    const { does, sent, chats } = life(w, rng(60));
+    await does.chat();
+    const net = w.connect();
+    const again: (() => void)[] = [];
+    const window = disk().open();
+    const copy = await start(w, window.storage, { ...net.server, watch: (name, args, onValue, onError) =>
+      net.server.watch(name, args, (value) => {
+        // An answer that says to fill again may be an old one too, and is asked about before anything is thrown away.
+        again.push(() => { onValue(value); }, () => { onValue({ ...value as object, refill: true }); });
+        onValue(value);
+      }, onError) });
+    await net.push();
+    await quiet(copy);
+    const next = async () => { await net.push(); await quiet(copy); };
+    // The same message gets a reaction, an edit and another edit, and then the reaction is taken back.
+    const react = async (removed: boolean, at: number) => await w.t.mutation(internal.comma.internal.upsertMessages, { messages: [{
+      guid: `reaction-${at}`, conversationId: chats[0]!.id, dateCreated: NOW + at, isFromMe: true, text: "", edited: false, retracted: false, isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 1,
+      imessage: { chatGuid: chats[0]!.guids[0]!, service: "iMessage" as const, error: 0, isAssociatedMessage: true, tapback: { targetGuid: sent[0]!.guid, reaction: "love", remove: removed } },
+    } as never] });
+    const question: Question = { ask: "messages", conversationId: chats[0]!.id, count: 100_000 };
+    const reactions = async () => ((await copy.ask(question)).value as { rows: { reactions: unknown[] }[] }).rows[0]!.reactions.length;
+    await react(false, 60_000);
+    await next();
+    expect(await reactions()).toBe(1);
+    for (let i = 0; i < 2; i++) { await does.edit(); await next(); }
+    await react(true, 70_000);
+    await next();
+    expect(await reactions()).toBe(0);
+    await expectSame(w, copy);
+    for (const deliver of again.splice(0)) {
+      deliver();
+      await copy.idle();
+      await expectSame(w, copy);
+    }
+    expect(window.cleared).toBe(0);
+    await tick(20);
+    copy.stop();
+  }, 30_000);
+
+  test("the list a window started with goes when it reads the disk again", async () => {
+    const w = world(rng(57));
+    const { does, chats } = life(w, rng(57));
+    for (let i = 0; i < 2; i++) await does.chat();
+    const stored = disk();
+    const net = w.connect();
+    const other = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(other);
+    for (let i = 0; i < 2_000 && !stored.data.has("meta\nviews"); i++) await tick(1);
+    const offline = w.connect();
+    offline.up = false;
+    const copy = await start(w, stored.open().storage, offline.server);
+    const question: Question = { ask: "conversations" };
+    const before = seen(await serverSays(w, question));
+    expect(await copy.ask(question).then((answer) => ({ ...answer, value: seen(answer.value) }))).toEqual({ complete: true, value: before });
+    await w.me.mutation(api.comma.triage.setPinned, { conversationId: chats[0]!.id, pinned: true });
+    await net.push();
+    await quiet(other);
+    // A conversation nobody opened has it read the disk again, where the other window has stored the pin.
+    await copy.ask({ ask: "messages", conversationId: chats[0]!.id, count: 5 });
+    const now = seen(await serverSays(w, question));
+    expect(now).not.toEqual(before);
+    expect(await copy.ask(question).then((answer) => ({ ...answer, value: seen(answer.value) }))).toEqual({ complete: true, value: now });
+    copy.stop();
+    other.stop();
+  }, 30_000);
+
+  test("a conversation that lost all its messages is no damage at the next start", async () => {
+    const w = world(rng(62));
+    const { does, chats } = life(w, rng(62));
+    for (let i = 0; i < 3; i++) await does.chat();
+    const stored = disk();
+    const net = w.connect();
+    const copy = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(copy);
+    const conversationId = chats[0]!.id;
+    await w.t.run(async (ctx) => {
+      const { db, flush } = loggedDb(ctx.db);
+      const messages = await db.query("comma_messages").filter((q) => q.eq(q.field("conversationId"), conversationId)).collect();
+      expect(messages.length).toBeGreaterThan(0);
+      for (const { _id } of messages) await db.delete(_id);
+      await flush();
+    });
+    await net.push();
+    await quiet(copy);
+    await expectSame(w, copy);
+    copy.stop();
+    const offline = w.connect();
+    offline.up = false;
+    const cold = await start(w, stored.open().storage, offline.server);
+    await cold.idle();
+    await expectSame(w, cold);
+    cold.stop();
+  }, 30_000);
+
+  test("a reaction stored as a message is not found by its text, however it is marked", async () => {
+    const w = world(rng(57));
+    const { does } = life(w, rng(57));
+    await does.chat();
+    // Older rows say it one way and newer ones the other.
+    await w.t.run(async (ctx) => {
+      const { _id, _creationTime, ...row } = (await ctx.db.query("comma_messages").first())!;
+      await ctx.db.insert("comma_messages", { ...row, guid: "old-reaction", text: "Loved one", isTapback: true });
+      await ctx.db.insert("comma_messages", { ...row, guid: "new-reaction", text: "Loved one", imessage: { ...row.imessage!, isAssociatedMessage: true } });
+    });
+    const net = w.connect();
+    const copy = await start(w, disk().open().storage, net.server);
+    await net.push();
+    await quiet(copy);
+    expect(((await copy.ask({ ask: "search", query: "loved", count: 5 })).value as { total: number }).total).toBe(0);
+    copy.stop();
+  }, 30_000);
+
+  test("however much changes, one live read is open, and none once the copy stops", async () => {
+    const w = world(rng(58));
+    const { does } = life(w, rng(58));
+    await does.chat();
+    const net = w.connect();
+    const copy = await start(w, disk().open().storage, net.server);
+    await net.push();
+    await quiet(copy);
+    for (let i = 0; i < 5; i++) {
+      await does.message();
+      await net.push();
+      await quiet(copy);
+    }
+    // Let what is on its way arrive, so nothing of this runs into the next test.
+    await tick(20);
+    expect(net.watching()).toBe(1);
+    copy.stop();
+    expect(net.watching()).toBe(0);
+  }, 30_000);
+
+  test("a copy that another window erased is filled again", async () => {
+    const w = world(rng(58));
+    const { does, chats } = life(w, rng(58));
+    await does.chat();
+    const stored = disk();
+    const net = w.connect();
+    const copy = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(copy);
+    stored.data.clear();
+    // A pin is stored without reading a conversation first, so only the write can find out.
+    await w.me.mutation(api.comma.triage.setPinned, { conversationId: chats[0]!.id, pinned: true });
+    await net.push();
+    await quiet(copy);
+    await expectSame(w, copy);
+    copy.stop();
+    const offline = w.connect();
+    offline.up = false;
+    const cold = await start(w, stored.open().storage, offline.server);
+    await expectSame(w, cold);
+    cold.stop();
+  }, 30_000);
+
+  test("values are in Convex's own order", () => {
+    const values = [undefined, null, -1, 0, 2.5, 10, false, true, "", "B", "a", "a b", "b", "é"];
+    for (const a of values) for (const b of values) expect({ a, b, order: Math.sign(compareValues(a, b)) }).toEqual({ a, b, order: Math.sign(convexOrder(a, b)) });
+  });
 
   test("a damaged copy that could not be erased at once is never built upon", async () => {
     const w = world(rng(47));

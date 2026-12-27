@@ -33,7 +33,8 @@ test("no explicit any in TypeScript sources", () => {
     return lines;
   });
   expect(found).toEqual([]);
-});
+  // It parses every source file, which takes longer than the usual 5 seconds on a busy machine.
+}, 30_000);
 
 test("type and lint suppressions stay at the allowed sites", () => {
   const directive = new RegExp(["@ts-(ignore|expect-error|nocheck)", "eslint-" + "disable"].join("|"), "g");
