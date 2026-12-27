@@ -344,7 +344,7 @@ describe("hooks reading from device copy", () => {
         await act(async () => { root.render(createElement(ConvexProvider, { client }, createElement(Probe))); });
         // The server has answered something else, the list for example.
         expect(runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] })).toBe(false);
-        await act(async () => { clock.advance(leftBehind ? LONG_DIFF_MS : LONG_DIFF_MS - 1); });
+        await act(async () => { for (let ms = 0; ms < (leftBehind ? LONG_DIFF_MS : LONG_DIFF_MS - 1_000); ms += 1_000) clock.advance(1_000); });
         expect(result?.messages, "what is on screen stays").toHaveLength(80);
         await act(async () => { result?.loadOlder(); });
         expect({ first: result?.messages[0]?.text, queried }).toEqual(leftBehind

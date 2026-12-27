@@ -580,7 +580,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     const realNow = Date.now;
     try {
       sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-      Date.now = () => now + 60_000;
+      Date.now = () => now + 11_000;
       sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
     } finally {
       Date.now = realNow;

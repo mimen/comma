@@ -10,6 +10,8 @@ import { VIEWS_VERSION } from "@shared/views-version";
 
 export const SIDE_BY_SIDE_KEY = "comma.sideBySide.v1";
 export const LONG_DIFF_MS = 10_000;
+/** How often a copy that is behind is looked at. */
+const LOOK_MS = 1_000;
 const KEEP_DAYS = 45;
 const MAX_CONVERSATIONS_PER_DAY = 5_000;
 const DEFAULT_FLUSH_MS = 2_000;
@@ -70,9 +72,9 @@ export interface SideBySide {
   clearKey(key: string): void;
   setReady(ready: boolean): void;
   /**
-   * The server has answered and the copy is behind it. If `still` holds ten seconds later, whatever the reason, the copy is
+   * The server has answered and the copy is behind it. If `still` holds for ten seconds, whatever the reason, the copy is
    * left behind until `caughtUp`. That is no difference and ends nothing for good: after a week asleep a copy can need
-   * longer than that.
+   * longer than that. Once `still` no longer holds, as when the connection is lost, the ten seconds are over.
    */
   behind(still: () => boolean): void;
   caughtUp(): void;
@@ -348,6 +350,23 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
     else notify();
   };
 
+  /**
+   * Timers stand still while the machine sleeps, and the copy with them. Much later than something was due, the time in
+   * between says nothing about the copy.
+   */
+  const isUnwatched = (since: number, due: number) => now() - since > 2 * due + LOOK_MS;
+
+  /** Starts anew when the machine has slept meanwhile, so that only a difference that really lasts ends the use of the copy. */
+  const startDiff = (key: string) => {
+    activeDiffs.get(key)?.cancel();
+    const startedAt = now();
+    const cancel = after(LONG_DIFF_MS + 1, () => {
+      if (isUnwatched(startedAt, LONG_DIFF_MS)) startDiff(key);
+      else tripLongDiff(key);
+    });
+    activeDiffs.set(key, { startedAt, cancel });
+  };
+
   const isPlanted = (key: string): boolean => {
     if (plantedKey !== null && (plantedKey === "*" || plantedKey === key)) return true;
     return deps.plantedDiff?.(key) ?? false;
@@ -355,18 +374,22 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
 
   const behind = (still: () => boolean) => {
     if (leftBehind || cancelBehind) return;
-    const since = now();
-    cancelBehind = after(LONG_DIFF_MS, () => {
-      cancelBehind = null;
-      if (!still()) return;
-      // Timers stand still while the machine sleeps, and the copy with them.
-      if (now() - since > 2 * LONG_DIFF_MS) return behind(still);
-      leftBehind = true;
-      const day = todayBucket();
-      day.gaveWay = (day.gaveWay ?? 0) + 1;
-      schedulePersist();
-      notify();
-    });
+    let seconds = 0;
+    const look = () => {
+      const before = now();
+      cancelBehind = after(LOOK_MS, () => {
+        cancelBehind = null;
+        if (!still()) return;
+        seconds = isUnwatched(before, LOOK_MS) ? 0 : seconds + 1;
+        if (seconds * LOOK_MS < LONG_DIFF_MS) return look();
+        leftBehind = true;
+        const day = todayBucket();
+        day.gaveWay = (day.gaveWay ?? 0) + 1;
+        schedulePersist();
+        notify();
+      });
+    };
+    look();
   };
 
   const cancelAllActive = () => {
@@ -413,7 +436,7 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
         if (active) {
           active.cancel();
           activeDiffs.delete(key);
-          if (now() - active.startedAt > LONG_DIFF_MS) {
+          if (now() - active.startedAt > LONG_DIFF_MS && !isUnwatched(active.startedAt, LONG_DIFF_MS)) {
             tripLongDiff(key, true);
             return { useCopy: false, differed: true, fallenBack: true };
           }
@@ -424,11 +447,8 @@ export function createSideBySide(deps: SideBySideDeps = {}): SideBySide {
       }
 
       const active = activeDiffs.get(key);
-      if (!active) {
-        const startedAt = now();
-        const cancel = after(LONG_DIFF_MS + 1, () => tripLongDiff(key));
-        activeDiffs.set(key, { startedAt, cancel });
-      } else if (now() - active.startedAt > LONG_DIFF_MS) {
+      if (!active || isUnwatched(active.startedAt, LONG_DIFF_MS)) startDiff(key);
+      else if (now() - active.startedAt > LONG_DIFF_MS) {
         tripLongDiff(key, true);
         return { useCopy: false, differed: true, fallenBack: true };
       }

@@ -31,6 +31,8 @@ function fakeClock(start = Date.UTC(2026, 11, 23, 18, 0, 0)) {
       timers.set(id, { at: time + ms, run });
       return () => { timers.delete(id); };
     },
+    /** Time goes by and the timers stand still. The ones that are due go off with the next `advance`. */
+    sleep(ms: number) { time += ms; },
     advance(ms: number) {
       time += ms;
       for (const [id, entry] of [...timers]) {
@@ -262,6 +264,49 @@ describe("side-by-side comparator", () => {
   });
 
   const differ = { key: "conversations", copyValue: [{ _id: "c1", unreadCount: 1 }], liveValue: [{ _id: "c1", unreadCount: 0 }], ready: true };
+
+  test("a machine that falls asleep between the server's answer and the copy's has found no lasting difference", () => {
+    for (const asleep of [30_000, 3_600_000]) {
+      const clock = fakeClock();
+      const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
+      const compare = (copyValue: string) => sbs.compare({ key: "conversations", copyValue: [copyValue], liveValue: ["new"], ready: true });
+      compare("old");
+      clock.sleep(asleep);
+      expect(compare("new")).toMatchObject({ useCopy: true });
+      expect(sbs.isFallenBack()).toBe(false);
+
+      // One that is still there after waking has its ten seconds from then on, whether a screen or the timer notices first.
+      for (const first of ["screen", "timer"]) {
+        sbs.clearFallback();
+        compare("old");
+        clock.sleep(asleep);
+        if (first === "screen") compare("old"); else clock.advance(0);
+        clock.advance(9_000);
+        expect(sbs.isFallenBack()).toBe(false);
+        clock.advance(1_100);
+        expect(sbs.isFallenBack()).toBe(true);
+      }
+    }
+  });
+
+  test("a copy is left behind after ten seconds with a connection, and not after two with a gap between them", () => {
+    const clock = fakeClock();
+    const sbs = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
+    let online = true;
+    const pass = (seconds: number) => { for (let i = 0; i < seconds; i++) clock.advance(1_000); };
+    sbs.behind(() => online);
+    pass(1);
+    online = false;
+    pass(8);
+    online = true;
+    sbs.behind(() => online);
+    pass(9);
+    expect(sbs.isLeftBehind()).toBe(false);
+    pass(1);
+    expect(sbs.isLeftBehind()).toBe(true);
+    sbs.caughtUp();
+    expect(sbs.isLeftBehind()).toBe(false);
+  });
 
   test("a server running other view code is corrected on screen but never counted or taken for a fault", () => {
     const store = memoryStore();
