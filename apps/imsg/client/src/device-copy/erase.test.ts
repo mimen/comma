@@ -10,9 +10,6 @@ import { startCopy } from "./link";
 import { openDatabase, webCipher, webSecrets, webStorage } from "./web-storage";
 import type { FromWorker, ToWorker } from "./wire";
 
-// Nothing left readable by an earlier version. Without this, the stand-in of whichever test file ran before is still here.
-mock.module("@react-native-async-storage/async-storage", () => ({ default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined, getAllKeys: async () => [] } }));
-
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 
 function fakeServer() {
@@ -49,88 +46,102 @@ const DRAFTS = "imsg.drafts.v2";
 const WAITING = "imsg.pendingSend.v1:key-1";
 const list = (name: string) => [{ displayName: name }] as unknown as ChatSummary[];
 
-test("raising the copy version erases the saved list with the messages, and keeps unsent drafts", async () => {
-  const { disk, api } = fakeIndexedDb();
-  replaceGlobal("indexedDB", api);
-  replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa(String.fromCharCode(...KEY)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
-  replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
+// The saved list's store is opened once per process, so a test file that opened it before would keep it from this disk.
+if (process.env.COMMA_ERASE_CHILD !== "1") {
+  test("the page, its worker and one disk", async () => {
+    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+      cwd: import.meta.dir, env: { ...process.env, COMMA_ERASE_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
+  }, 30_000);
+} else {
+  // Nothing left readable by an earlier version.
+  mock.module("@react-native-async-storage/async-storage", () => ({ default: { getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined, getAllKeys: async () => [] } }));
 
-  // The worker's own global, and the page's handle on it.
-  const scope: { onmessage: ((event: { data: ToWorker }) => void) | null; postMessage(message: FromWorker): void } = {
-    onmessage: null,
-    postMessage: (message) => { queueMicrotask(() => handle?.receive(message)); },
-  };
-  let handle: PageWorker | null = null;
-  const justBefore = list("just before");
-  let erasures = 0;
-  /** What the worker itself said, status by status. */
-  const statuses: boolean[] = [];
-  class PageWorker {
-    onmessage: ((event: { data: FromWorker }) => void) | null = null;
-    constructor() { handle = this; }
-    postMessage(message: ToWorker) { queueMicrotask(() => scope.onmessage?.({ data: message })); }
-    receive(message: FromWorker) {
-      if (message.type === "status") statuses.push(message.status.filled);
-      // The list changes on screen just before the page hears of the erase, and again just after.
-      if (message.type === "erased") saveChatSnapshot(justBefore);
-      this.onmessage?.({ data: message });
-      if (message.type !== "erased") return;
-      erasures++;
-      // From the moment it knows it has to go until it has filled again, the copy calls itself not filled.
-      this.onmessage?.({ data: { type: "status", status: { loaded: true, filled: false, caughtUp: false }, place: null } });
-      expect(statuses[statuses.length - 1]).toBe(false);
-      saveChatSnapshot(list("just after"));
+  test("raising the copy version erases the saved list with the messages, and keeps unsent drafts", async () => {
+    const { disk, api } = fakeIndexedDb();
+    replaceGlobal("indexedDB", api);
+    replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa(String.fromCharCode(...KEY)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
+    replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
+
+    // The worker's own global, and the page's handle on it.
+    const scope: { onmessage: ((event: { data: ToWorker }) => void) | null; postMessage(message: FromWorker): void } = {
+      onmessage: null,
+      postMessage: (message) => { queueMicrotask(() => handle?.receive(message)); },
+    };
+    let handle: PageWorker | null = null;
+    const justBefore = list("just before");
+    let erasures = 0;
+    /** What the worker itself said, status by status. */
+    const statuses: boolean[] = [];
+    class PageWorker {
+      onmessage: ((event: { data: FromWorker }) => void) | null = null;
+      constructor() { handle = this; }
+      postMessage(message: ToWorker) { queueMicrotask(() => scope.onmessage?.({ data: message })); }
+      receive(message: FromWorker) {
+        if (message.type === "status") statuses.push(message.status.filled);
+        // The list changes on screen just before the page hears of the erase, and again just after.
+        if (message.type === "erased") saveChatSnapshot(justBefore);
+        this.onmessage?.({ data: message });
+        if (message.type !== "erased") return;
+        erasures++;
+        // From the moment it knows it has to go until it has filled again, the copy calls itself not filled.
+        this.onmessage?.({ data: { type: "status", status: { loaded: true, filled: false, caughtUp: false }, place: null } });
+        expect(statuses[statuses.length - 1]).toBe(false);
+        saveChatSnapshot(list("just after"));
+      }
     }
-  }
-  const realSelf = globalThis.self;
-  replaceGlobal("self", scope);
-  await import("./worker");
-  replaceGlobal("self", realSelf);
+    const realSelf = globalThis.self;
+    replaceGlobal("self", scope);
+    await import("./worker");
+    replaceGlobal("self", realSelf);
 
-  const items = webSecrets(await openDatabase(), await webCipher(KEY));
-  await items.setItem(DRAFTS, "an unsent draft");
-  await items.setItem(WAITING, "a waiting send");
+    const items = webSecrets(await openDatabase(), await webCipher(KEY));
+    await items.setItem(DRAFTS, "an unsent draft");
+    await items.setItem(WAITING, "a waiting send");
 
-  const server = fakeServer();
-  const link = await startCopy(server.client, PageWorker as unknown as typeof Worker);
-  await until(() => link!.status().caughtUp);
-  const saved = disk.get("comma-copy")!.get("secrets")!;
-  saveChatSnapshot(list("as last shown"));
-  await until(() => saved.has(LIST));
-  const filled = disk.get("comma-copy")!.get("meta")!.get("meta");
+    const server = fakeServer();
+    const link = await startCopy(server.client, PageWorker as unknown as typeof Worker);
+    await until(() => link!.status().caughtUp);
+    const saved = disk.get("comma-copy")!.get("secrets")!;
+    saveChatSnapshot(list("as last shown"));
+    await until(() => saved.has(LIST));
+    const filled = disk.get("comma-copy")!.get("meta")!.get("meta");
 
-  server.raiseVersion();
-  await until(() => link!.status().caughtUp && disk.get("comma-copy")!.get("meta")!.get("meta") !== filled);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+    server.raiseVersion();
+    await until(() => link!.status().caughtUp && disk.get("comma-copy")!.get("meta")!.get("meta") !== filled);
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
-  expect(saved.has(LIST)).toBe(false);
-  expect(erasures).toBe(1);
-  expect(await items.getItem(DRAFTS)).toBe("an unsent draft");
-  expect(await items.getItem(WAITING)).toBe("a waiting send");
+    expect(saved.has(LIST)).toBe(false);
+    expect(erasures).toBe(1);
+    expect(await items.getItem(DRAFTS)).toBe("an unsent draft");
+    expect(await items.getItem(WAITING)).toBe("a waiting send");
 
-  // It has filled again, so the server still answers this device, and the next list is kept, though its rows are the last saved.
-  saveChatSnapshot(justBefore);
-  await until(() => saved.has(LIST));
-  expect(await items.getItem(LIST)).toContain("just before");
+    // It has filled again, so the server still answers this device, and the next list is kept, though its rows are the last saved.
+    saveChatSnapshot(justBefore);
+    await until(() => saved.has(LIST));
+    expect(await items.getItem(LIST)).toContain("just before");
 
-  // The same rows again write nothing, and a changed one does.
-  saved.delete(LIST);
-  saveChatSnapshot([...justBefore]);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(saved.has(LIST)).toBe(false);
-  saveChatSnapshot(list("after it filled again"));
-  await until(() => saved.has(LIST));
-  expect(JSON.parse((await items.getItem(LIST))!)).toMatchObject({ chats: [{ displayName: "after it filled again" }] });
-});
+    // The same rows again write nothing, and a changed one does.
+    saved.delete(LIST);
+    saveChatSnapshot([...justBefore]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(saved.has(LIST)).toBe(false);
+    saveChatSnapshot(list("after it filled again"));
+    await until(() => saved.has(LIST));
+    expect(JSON.parse((await items.getItem(LIST))!)).toMatchObject({ chats: [{ displayName: "after it filled again" }] });
+  });
 
-test("the saved list goes in the same write as the copy, so quitting in between can't leave it", async () => {
-  replaceGlobal("indexedDB", fakeIndexedDb().api);
-  const db = await openDatabase();
-  const items = webSecrets(db, await webCipher(KEY));
-  for (const name of [LIST, DRAFTS, WAITING]) await items.setItem(name, name);
-  const storage = webStorage(db);
-  await storage.commit([{ store: "messages", key: "a conversation", value: new Uint8Array([1]) }]);
-  await storage.clear();
-  expect(await storage.entries("messages")).toEqual([]);
-  expect((await items.getAllKeys()).sort()).toEqual([DRAFTS, WAITING]);
-});
+  test("the saved list goes in the same write as the copy, so quitting in between can't leave it", async () => {
+    replaceGlobal("indexedDB", fakeIndexedDb().api);
+    const db = await openDatabase();
+    const items = webSecrets(db, await webCipher(KEY));
+    for (const name of [LIST, DRAFTS, WAITING]) await items.setItem(name, name);
+    const storage = webStorage(db);
+    await storage.commit([{ store: "messages", key: "a conversation", value: new Uint8Array([1]) }]);
+    await storage.clear();
+    expect(await storage.entries("messages")).toEqual([]);
+    expect((await items.getAllKeys()).sort()).toEqual([DRAFTS, WAITING]);
+  });
+}

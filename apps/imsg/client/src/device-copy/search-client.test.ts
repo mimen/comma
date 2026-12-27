@@ -105,6 +105,8 @@ function makeIndexedCopy(
   let clock = 1_000;
   const timers: Array<() => void> = [];
   const sideBySide = createSideBySide({
+    // Its own, or a fall back planted here would last for every test file after this one.
+    store: null,
     now: () => clock,
     after: (_ms, run) => {
       timers.push(run);

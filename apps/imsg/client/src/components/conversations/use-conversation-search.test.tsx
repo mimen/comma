@@ -84,6 +84,8 @@ function installCopy(
     onStatus: () => () => undefined,
   };
   const sideBySide = createSideBySide({
+    // Its own, or a fall back planted here would last for every test file after this one.
+    store: null,
     now: () => 0,
     after: () => () => undefined,
   });
