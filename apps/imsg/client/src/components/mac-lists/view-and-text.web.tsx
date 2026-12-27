@@ -4,7 +4,7 @@ import { StyleSheet, unstable_createElement as styled } from "react-native-web";
 
 /**
  * The elements react-native-web's View and Text end up as, class for class, without a component around each. A message is
- * eight of them, and drawing those was most of the cost of scrolling. plain.test.tsx holds the two to the same HTML.
+ * eight of them, and drawing those was most of the cost of scrolling. view-and-text.test.tsx holds the two to the same HTML.
  */
 const base = StyleSheet.create({
   view$raw: {

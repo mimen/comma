@@ -52,7 +52,7 @@ import { BlurSwap } from "./motion/blur-swap";
 import { ThreadSkeleton } from "./thread-skeleton";
 import { MacMessageList, type MacMessageListHandle } from "./mac-lists/mac-message-list";
 import { NativeFlatList } from "./mac-lists/native-conversation-list";
-import { box, label } from "./mac-lists/plain";
+import { box, label } from "./mac-lists/view-and-text";
 import { FaceTimeButton } from "./facetime-button";
 import { IconButton } from "./ui/icon-button";
 import { SourceIcon } from "./service-label";

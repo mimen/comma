@@ -1,4 +1,4 @@
-/** The two parts of react-native-web that plain.web.tsx uses. The package ships no types. */
+/** The two parts of react-native-web that view-and-text.web.tsx uses. The package ships no types. */
 declare module "react-native-web" {
   import type { ReactElement } from "react";
 

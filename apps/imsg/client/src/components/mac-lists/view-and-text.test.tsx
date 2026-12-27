@@ -3,7 +3,7 @@ import { JSDOM } from "jsdom";
 import { createElement, type ComponentType, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as toolkit from "react-native-web";
-import { box, label } from "./plain.web";
+import { box, label } from "./view-and-text.web";
 
 const { View, Text, StyleSheet } = toolkit as unknown as Record<"View" | "Text", ComponentType<Record<string, unknown>>> & typeof toolkit;
 

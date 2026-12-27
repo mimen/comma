@@ -52,7 +52,7 @@ export interface DropdownProps<T extends string | number> {
   readonly renderOption?: (option: DropdownOption<T>, selected: boolean) => ReactNode;
 }
 
-/** What the open menu needs; dropdown-menu.tsx draws it as a sheet on a phone, dropdown-menu.web.tsx as a listbox. */
+/** What the open menu needs; dropdown-menu.tsx draws it as a sheet on a phone, dropdown-menu.web.ts as a listbox. */
 export interface DropdownMenuProps<T extends string | number> {
   readonly label: string;
   readonly anchor: Rect | null;

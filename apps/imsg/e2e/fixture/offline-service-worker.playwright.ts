@@ -219,7 +219,7 @@ test("cold offline launch opens Comma with its saved list and every screen never
     const alexRow = offlinePage.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first();
     await expect(alexRow).toBeVisible({ timeout: 15_000 });
 
-    // The list that only Mail, Contacts, Search, Forward and the contact picker draw is a file of its own (shared-list.web.tsx).
+    // The list that only Mail, Contacts, Search, Forward and the contact picker draw is a file of its own (shared-list.web.ts).
     const listFile = offlinePage.waitForResponse((response) => /\/toolkit-list-[0-9a-f]+\.js$/.test(response.url()));
 
     // 0. The contact picker (never opened online).

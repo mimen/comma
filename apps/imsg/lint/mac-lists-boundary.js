@@ -127,7 +127,7 @@ const oneSharedList = {
     const check = (node) => {
       const source = node.source?.value;
       if (typeof source !== "string" || node.importKind === "type" || node.exportKind === "type") return;
-      if (/(^|\/)toolkit-list(\.web)?$/.test(source) && !/(^|\/)shared-list\.web\.tsx$/.test(filename)) report(node, source);
+      if (/(^|\/)toolkit-list(\.web)?$/.test(source) && !/(^|\/)shared-list\.web\.ts$/.test(filename)) report(node, source);
       if (source !== "react-native" && source !== "react-native-web") return;
       for (const spec of node.specifiers ?? []) {
         const name = (spec.imported ?? spec.local)?.name;

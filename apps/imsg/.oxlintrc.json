@@ -19,7 +19,7 @@
     {
       "files": [
         "client/src/components/mac-lists/**",
-        "client/src/components/**/*.web.tsx",
+        "client/src/components/**/*.web.{ts,tsx}",
         "client/src/components/**/*.mac.tsx",
         "client/src/components/**/*.desktop.tsx"
       ],

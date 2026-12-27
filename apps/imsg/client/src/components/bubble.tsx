@@ -20,7 +20,7 @@ import { useWebContextMenu } from "@/lib/use-web-context-menu";
 import { LinkPreviewCard, firstUrl } from "./link-preview-card";
 import { receiptText } from "./message-meta";
 import { reactionGlyph, TAPBACK_EMOJI, TAPBACK_LABEL } from "@/lib/tapbacks";
-import { box, label } from "./mac-lists/plain";
+import { box, label } from "./mac-lists/view-and-text";
 
 const SPECIAL_META: Record<SpecialContent["kind"], { icon: keyof typeof Ionicons.glyphMap; label: string }> = {
   contact: { icon: "person-circle-outline", label: "Contact card" },
