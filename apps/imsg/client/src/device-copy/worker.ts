@@ -4,7 +4,8 @@
  */
 import { createDeviceCopy } from "./index";
 import { pageServer } from "./page-server";
-import { openDatabase, webCipher, webStorage, type Database } from "./web-storage";
+import type { Database } from "./reopening";
+import { openDatabase, webCipher, webStorage } from "./web-storage";
 import { rowsOf, type FromWorker, type ToWorker } from "./wire";
 
 const page = self as unknown as { postMessage(message: FromWorker): void; onmessage: ((event: MessageEvent<ToWorker>) => void) | null };
