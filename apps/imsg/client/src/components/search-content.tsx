@@ -10,7 +10,7 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-na
 
 import { ListRow } from "./list-row";
 
-import { localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { contactsStillMatching, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useOffline } from "@/hooks/use-offline";
@@ -96,7 +96,10 @@ export function SearchContent({
   const active = trimmed.length >= minLength;
   const wantsContacts = active && !scopeConversation && !platform && trimmed.length >= 2;
   const contactsAnswered = !wantsContacts || remote.query === trimmed;
-  const remoteContacts = wantsContacts && remote.query === trimmed ? remote.contacts : NO_CONTACTS;
+  const remoteContacts = useMemo(
+    () => (!wantsContacts ? NO_CONTACTS : contactsAnswered ? remote.contacts : contactsStillMatching(remote.contacts, trimmed)),
+    [wantsContacts, contactsAnswered, remote, trimmed],
+  );
   const contacts = useMemo(() => mergeContacts(localContacts, remoteContacts, 6), [localContacts, remoteContacts]);
   // The last answer stays on screen while newer words are searched.
   const cantSearch = active && (answer.key === searchKey ? !answer.searched : askedServer === searchKey && offline);

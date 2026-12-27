@@ -8,7 +8,7 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
-  });
+  }, 30_000);
 } else {
   const { JSDOM } = await import("jsdom");
   const { act, createElement, useSyncExternalStore } = await import("react");
@@ -107,6 +107,27 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
       expect(contactsAsked).toEqual(["lante"]);
     });
+  });
+
+  test("a contact only the server knows stays while more of the name is typed, and goes with the first letter that doesn't fit", async () => {
+    held = [];
+    known = [{ address: "+15551230001", name: "Zoë Lindqvist" }];
+    try {
+      await screen({ loaded: true, filled: true, caughtUp: true }, async (type, text) => {
+        await type("zo");
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)); });
+        expect(contactsAsked).toEqual(["zo"]);
+        for (const query of ["zoe", "zoe l", "zoe li"]) {
+          await type(query);
+          expect(text(), query).toContain("Zoë Lindqvist");
+        }
+        await type("zoe lo");
+        expect(text()).not.toContain("Zoë Lindqvist");
+        expect(contactsAsked).toEqual(["zo"]);
+      });
+    } finally {
+      known = [];
+    }
   });
 
   test("a search typed while the copy is catching up is answered again once it has", async () => {

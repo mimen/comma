@@ -107,21 +107,36 @@ export async function searchConversationIdsFromCopy(
   return (answer.value as RawCopySearchValue).conversationIds as ConversationId[];
 }
 
+/** Whether each word is somewhere in a name or an address. Null when there are no words. */
+function nameMatcher(query: string): ((name: string | null, address: string) => boolean) | null {
+  const words = searchWords(query);
+  if (words.length === 0) return null;
+  return (name, address) => {
+    const hay = fold(`${name ?? ""} ${address}`);
+    return words.every((word) => hay.includes(word));
+  };
+}
+
+/** Those the server found for earlier words that fit the new ones too, so they stay on screen until it has answered again. */
+export function contactsStillMatching(contacts: readonly Contact[], query: string): Contact[] {
+  const matches = nameMatcher(query);
+  return matches ? contacts.filter(({ name, address }) => matches(name, address)) : [];
+}
+
 /** Matches contacts locally from the loaded conversation directory so Contacts paint offline and immediately. */
 export function localDirectoryContacts(
   directory: readonly ChatSummary[] | null | undefined,
   query: string,
   limit = 6,
 ): Contact[] {
-  const words = searchWords(query);
-  if (words.length === 0 || !directory?.length) return [];
+  const matches = nameMatcher(query);
+  if (!matches || !directory?.length) return [];
   const out: Contact[] = [];
   for (const chat of directory) {
     for (const participant of chat.participants) {
       const name = participant.name ?? (!chat.isGroup && chat.known ? chat.displayName : null);
       const address = participant.address;
-      const hay = fold(`${name ?? ""} ${address}`);
-      if (!words.every((w) => hay.includes(w))) continue;
+      if (!matches(name, address)) continue;
       if (out.some((existing) => addressesMatch(existing.address, address))) continue;
       out.push({
         address,
