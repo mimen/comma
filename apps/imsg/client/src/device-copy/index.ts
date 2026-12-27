@@ -549,6 +549,11 @@ class Copy implements DeviceCopy {
         if (now.version === meta.version && !now.refill) return await this.receive(now, meta.place);
         this.need(ERASE);
         await this.putRight();
+        // Another window may have written a filled copy since we read the disk. Ask again from its place.
+        if (this.meta?.filled) {
+          const after = this.meta.place;
+          return await this.receive(await this.read<Followed>(FOLLOW, { after }), after);
+        }
         await this.fillAndWatch();
         return false;
       }

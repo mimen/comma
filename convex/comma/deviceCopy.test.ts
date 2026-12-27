@@ -1993,6 +1993,35 @@ describe("the device copy ends where the server is", () => {
     }
   }, 30_000);
 
+  test("marking unread waits for the new version when another window stored the old one", async () => {
+    const w = world(rng(46));
+    const { does, chats } = life(w, rng(46));
+    await does.chat();
+    const stored = disk();
+    const [net, slowNet] = [w.connect(), w.connect()];
+    const quick = await start(w, stored.open().storage, net.server);
+    await net.push();
+    await quiet(quick);
+    // Let catchUp see the new version before a live answer can process it.
+    const slow = await start(w, stored.open().storage, { ...slowNet.server,
+      mutate: async () => await w.me.mutation(api.comma.triage.markUnread, { conversationId: chats[0]!.id }),
+    });
+    await quiet(slow);
+    await does.message();
+    await net.push();
+    await quiet(quick);
+    quick.stop();
+    // The slow window will find the version raised, and on the disk a copy newer than its own and older than that.
+    await w.t.mutation(internal.comma.copy.raiseVersion, {});
+    const conversationId = chats[0]!.id;
+    await slow.act({ mutation: "comma/triage:markUnread", args: { conversationId } });
+    const answer = await slow.ask({ ask: "conversation", conversationId });
+    const expected = await serverSays(w, { ask: "conversation", conversationId });
+    await quiet(slow);
+    slow.stop();
+    expect({ ...answer, value: seen(answer.value) }).toEqual({ complete: true, value: seen(expected) });
+  }, 30_000);
+
   test("a damaged copy that could not be erased at once is never built upon", async () => {
     const w = world(rng(47));
     const { does, chats } = life(w, rng(47));
