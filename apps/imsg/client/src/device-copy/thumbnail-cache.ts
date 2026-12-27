@@ -10,6 +10,7 @@
  *   inside the AES-GCM payload, along with an encrypted eviction index.
  */
 import type { DeviceCipher } from "./port";
+import { reopening } from "./reopening";
 import { messageCopyKey } from "@/lib/desktop-shell";
 
 const IV_BYTES = 12;
@@ -186,26 +187,32 @@ const idbResult = <T>(req: IDBRequest<T>) => new Promise<T>((resolve, reject) =>
   req.onerror = () => reject(req.error ?? new Error("IndexedDB failed"));
 });
 
-async function openDefaultThumbStore(): Promise<RawThumbStore> {
+async function connect(): Promise<IDBDatabase> {
   const req = indexedDB.open(THUMBNAIL_DB_NAME, 1);
   req.onupgradeneeded = () => {
     if (!req.result.objectStoreNames.contains(THUMBNAIL_STORE_NAME)) {
       req.result.createObjectStore(THUMBNAIL_STORE_NAME);
     }
   };
-  const db = await idbResult(req);
-  const runWrite = (fn: (store: IDBObjectStore) => void) => new Promise<void>((resolve, reject) => {
+  return await idbResult(req);
+}
+
+async function openDefaultThumbStore(): Promise<RawThumbStore> {
+  const database = await reopening(connect, THUMBNAIL_STORE_NAME);
+  const runWrite = (fn: (store: IDBObjectStore) => void) => database((db) => new Promise<void>((resolve, reject) => {
     const tx = db.transaction(THUMBNAIL_STORE_NAME, "readwrite");
     fn(tx.objectStore(THUMBNAIL_STORE_NAME));
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("IndexedDB write aborted"));
-  });
+  }));
+  const read = <T>(fn: (store: IDBObjectStore) => IDBRequest<T>) =>
+    database((db) => idbResult(fn(db.transaction(THUMBNAIL_STORE_NAME, "readonly").objectStore(THUMBNAIL_STORE_NAME))));
   return {
-    get: async (id) => ((await idbResult(db.transaction(THUMBNAIL_STORE_NAME, "readonly").objectStore(THUMBNAIL_STORE_NAME).get(id))) as Uint8Array | undefined) ?? null,
+    get: async (id) => (await read((store) => store.get(id)) as Uint8Array | undefined) ?? null,
     put: (id, value) => runWrite((store) => { store.put(value, id); }),
     remove: (id) => runWrite((store) => { store.delete(id); }),
     clear: () => runWrite((store) => { store.clear(); }),
-    ids: async () => (await idbResult(db.transaction(THUMBNAIL_STORE_NAME, "readonly").objectStore(THUMBNAIL_STORE_NAME).getAllKeys())).map(String),
+    ids: async () => (await read((store) => store.getAllKeys())).map(String),
   };
 }
 
@@ -224,7 +231,8 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
   const maxConcurrent = deps.maxConcurrent ?? MAX_CONCURRENT_FETCHES;
 
   type DiskBackend = { mode: "disk"; store: RawThumbStore; cipher: DeviceCipher; index: Map<string, IndexItem> };
-  type MemoryBackend = { mode: "memory" };
+  /** `failed`: there is a disk, and it could not be opened just now. */
+  type MemoryBackend = { mode: "memory"; failed?: boolean };
   type Backend = DiskBackend | MemoryBackend;
 
   let backendPromise: Promise<Backend> | null = null;
@@ -282,7 +290,9 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
         await evictDisk(disk);
         return disk;
       } catch {
-        return { mode: "memory" };
+        // The next to ask tries again.
+        backendPromise = null;
+        return { mode: "memory", failed: true };
       }
     })();
     return backendPromise;
@@ -567,14 +577,22 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
         if (slot.refs === 0) slots.delete(rawId);
         emit(slot);
       }
-      const backend = await loadBackend();
-      if (backend.mode !== "disk") return;
-      await Promise.all(rawIds.map(async (rawId) => {
-        const hashed = await hashThumbnailId(rawId);
-        await backend.store.remove(hashed);
-        backend.index.delete(hashed);
-      }));
-      await persistIndex(backend);
+      const hashes = await Promise.all(rawIds.map(hashThumbnailId));
+      // The copy says only once that a photo is gone, so this doesn't give up while the page is open.
+      for (let wait = 1_000; ; wait = Math.min(wait * 2, 60_000)) {
+        const backend = await loadBackend();
+        try {
+          if (backend.mode === "disk") {
+            await Promise.all(hashes.map((hashed) => backend.store.remove(hashed)));
+            for (const hashed of hashes) backend.index.delete(hashed);
+            await persistIndex(backend);
+          }
+          if (backend.mode === "disk" || !backend.failed) return;
+        } catch {
+          // Tried again below.
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
     },
     async clear() {
       generation += 1;
