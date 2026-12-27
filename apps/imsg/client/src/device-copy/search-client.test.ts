@@ -7,6 +7,7 @@ import { SearchIndex, fold } from "./search";
 import {
   localDirectoryContacts,
   mergeContacts,
+  onSearchOutdated,
   searchConversationIdsFromCopy,
   searchMessagesFromCopy,
   type ServerSearchFallback,
@@ -301,6 +302,85 @@ describe("searchConversationIdsFromCopy", () => {
   test("returns null when copy is incomplete or unavailable", async () => {
     makeIndexedCopy([], { complete: false });
     expect(await searchConversationIdsFromCopy("invoice", { platform: "gmail" })).toBeNull();
+  });
+});
+
+describe("a search beside what the copy has yet to take in", () => {
+  /** A copy that holds one message, which the server then says is unsent. The test moves the clock of the comparison. */
+  function besideAChange() {
+    const listeners = new Set<() => void>();
+    const tell = () => { for (const run of [...listeners]) run(); };
+    let rows = [makeSearchRow("m-gone", "c-1", 1000, "lemon")];
+    let status: CopyStatus = { loaded: true, filled: true, caughtUp: true };
+    let [told, taken, arriving] = [0, 0, true];
+    let asked = 0;
+    const link: CopyLink = {
+      ask: async () => {
+        asked++;
+        return { value: { rows, total: rows.length, conversationIds: rows.map((row) => row.conversationId) }, complete: true };
+      },
+      act: async () => null, follow: () => () => undefined, status: () => status,
+      onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
+      told: () => [told], hasTaken: ([seq]) => taken >= seq!, isArriving: () => arriving && taken < told,
+    };
+    let time = 0;
+    const timers = new Map<() => void, number>();
+    const beside = createSideBySide({ store: null, flushAfterMs: 0, now: () => time, after: (ms, run) => { timers.set(run, time + ms); return () => { timers.delete(run); }; } });
+    const runtime = createCopyRuntime(link, beside, () => true);
+    setCopyRuntimeForTests(runtime);
+    const fromServer: string[] = [];
+    const server: ServerSearchFallback = async (query) => { fromServer.push(query); return []; };
+    return {
+      asked: () => asked, fromServer,
+      search: () => searchMessagesFromCopy("lemon", { count: 50 }, server),
+      unsend: () => { told++; },
+      takeIn: () => { taken = told; rows = []; tell(); },
+      refuse: () => { arriving = false; },
+      /** Behind for ten seconds while the server answers. */
+      leaveBehind: () => {
+        status = { ...status, caughtUp: false };
+        tell();
+        runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] });
+        for (let i = 0; i < 10; i++) {
+          time += 1_000;
+          for (const [run, at] of [...timers]) if (at <= time && timers.delete(run)) run();
+        }
+      },
+    };
+  }
+
+  test("a message unsent a moment ago is no hit: the search waits until the copy has heard of it", async () => {
+    const copy = besideAChange();
+    expect((await copy.search()).hits).toHaveLength(1);
+    copy.unsend();
+    const [found, ids] = [copy.search(), searchConversationIdsFromCopy("lemon")];
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(copy.asked()).toBe(1);
+    copy.takeIn();
+    expect(await found).toMatchObject({ hits: [], fromCopy: true });
+    expect(await ids).toEqual([]);
+    expect(copy.fromServer).toEqual([]);
+  });
+
+  test("a copy that doesn't take it in is not waited for: the server is asked", async () => {
+    const copy = besideAChange();
+    copy.unsend();
+    const found = copy.search();
+    copy.refuse();
+    expect(await found).toMatchObject({ fromCopy: false });
+    expect(await searchConversationIdsFromCopy("lemon")).toBeNull();
+    expect({ asked: copy.asked(), fromServer: copy.fromServer }).toEqual({ asked: 0, fromServer: ["lemon"] });
+  });
+
+  test("a copy left behind answers no search, and what it had found is searched again", async () => {
+    const copy = besideAChange();
+    let again = 0;
+    const stop = onSearchOutdated(() => { again++; });
+    copy.leaveBehind();
+    expect(again).toBe(1);
+    expect(await copy.search()).toMatchObject({ fromCopy: false });
+    expect({ asked: copy.asked(), fromServer: copy.fromServer }).toEqual({ asked: 0, fromServer: ["lemon"] });
+    stop();
   });
 });
 

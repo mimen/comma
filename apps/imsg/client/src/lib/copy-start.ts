@@ -36,7 +36,7 @@ export function startCopyNow(): void {
 
 export const getCopyLink = (): CopyLink | null => runtime?.getLink() ?? null;
 export const isCopyCaughtUp = (): boolean => runtime?.getStatus().caughtUp ?? false;
-export const isCopyReady = (): boolean => runtime !== null && runtime.getStatus().filled && !runtime.isFallenBack();
+export const isCopyReady = (): boolean => runtime !== null && runtime.getStatus().filled && !runtime.isSetAside();
 
 function subscribeState(listener: () => void): () => void {
   startCopyNow();
@@ -58,8 +58,16 @@ export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeSta
 export const useSideBySideFallenBack = (): boolean =>
   useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
-/** Whether the copy may be asked something that is not followed. If not, the server's answer should be waited for. */
-export const copyMayAnswer = async (): Promise<boolean> => await runtime?.mayAsk() ?? true;
+/**
+ * The one way to ask the copy something that is not followed. Null when the server is to be asked instead: the copy isn't
+ * ready, can't answer, or lacks something the server has told this page. A search `waits` for that, because the copy has it
+ * a moment later.
+ */
+export async function askCopy(question: Question, waits: boolean): Promise<Answer | null> {
+  const asked = runtime;
+  if (!asked || !isCopyReady() || !await asked.mayAsk(waits)) return null;
+  return await asked.getLink()?.ask(question).catch(() => null) ?? null;
+}
 
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;

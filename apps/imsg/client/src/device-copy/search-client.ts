@@ -2,7 +2,7 @@ import { addressesMatch } from "@shared/address";
 import type { ChatSummary, Contact, ConversationId, Platform } from "@shared/types";
 import type { SearchHit } from "@/lib/api";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
-import { getCopyLink, isCopyCaughtUp, isCopyReady, onCopyState } from "@/lib/copy-start";
+import { askCopy, isCopyCaughtUp, isCopyReady, onCopyState } from "@/lib/copy-start";
 import { fold, searchWords } from "@/lib/search-words";
 
 export interface CopySearchOpts {
@@ -43,34 +43,27 @@ export async function searchMessagesFromCopy(
   const trimmed = query.trim();
   if (!trimmed) return { hits: [], total: 0, conversationIds: [], fromCopy: false };
 
-  const link = isCopyReady() ? getCopyLink() : null;
-  if (link) {
-    try {
-      const answer = await link.ask({
-        ask: "search",
-        query: trimmed,
-        count: opts.count,
-        ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
-        ...(opts.from ? { from: opts.from } : {}),
-        ...(opts.platform ? { platform: opts.platform } : {}),
-        ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-      });
-      if (answer.complete && answer.value && typeof answer.value === "object") {
-        const value = answer.value as RawCopySearchValue;
-        const hits: SearchHit[] = value.rows.map((row) => ({
-          ...messageToMessage(row),
-          conversationId: row.conversationId,
-        }));
-        return {
-          hits,
-          total: value.total,
-          conversationIds: value.conversationIds as ConversationId[],
-          fromCopy: true,
-        };
-      }
-    } catch {
-      // Fall through to server search when copy worker errors or resets.
-    }
+  const answer = await askCopy({
+    ask: "search",
+    query: trimmed,
+    count: opts.count,
+    ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
+    ...(opts.from ? { from: opts.from } : {}),
+    ...(opts.platform ? { platform: opts.platform } : {}),
+    ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
+  }, true);
+  if (answer?.complete && answer.value && typeof answer.value === "object") {
+    const value = answer.value as RawCopySearchValue;
+    const hits: SearchHit[] = value.rows.map((row) => ({
+      ...messageToMessage(row),
+      conversationId: row.conversationId,
+    }));
+    return {
+      hits,
+      total: value.total,
+      conversationIds: value.conversationIds as ConversationId[],
+      fromCopy: true,
+    };
   }
 
   if (!serverSearch || trimmed.length < 2) {
@@ -96,21 +89,15 @@ export async function searchConversationIdsFromCopy(
   query: string,
   opts: { platform?: Platform; exceptPlatform?: Platform } = {},
 ): Promise<ConversationId[] | null> {
-  const link = isCopyReady() ? getCopyLink() : null;
-  if (!link) return null;
-  try {
-    const answer = await link.ask({
-      ask: "search",
-      query,
-      count: 1,
-      ...(opts.platform ? { platform: opts.platform } : {}),
-      ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-    });
-    if (!answer.complete || !answer.value || typeof answer.value !== "object") return null;
-    return (answer.value as RawCopySearchValue).conversationIds as ConversationId[];
-  } catch {
-    return null;
-  }
+  const answer = await askCopy({
+    ask: "search",
+    query,
+    count: 1,
+    ...(opts.platform ? { platform: opts.platform } : {}),
+    ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
+  }, true);
+  if (!answer?.complete || !answer.value || typeof answer.value !== "object") return null;
+  return (answer.value as RawCopySearchValue).conversationIds as ConversationId[];
 }
 
 /**

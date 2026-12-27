@@ -65,7 +65,32 @@ const noDirectConvexReads = {
   },
 };
 
+// The copy lags a moment behind what the server has told the page. Asked directly in that moment, it brings back what is
+// already gone. `askCopy` waits for it, or says that the server has to be asked.
+const MAY_ASK_SUFFIXES = ["/client/src/lib/copy-start.ts", "/client/src/device-copy/worker.ts"];
+
+const noDirectCopyAsks = {
+  meta: {
+    type: "problem",
+    messages: {
+      forbiddenAsk: "Do not call `ask` on the device copy directly. Use `askCopy` from lib/copy-start.ts, or follow the question with `useCopyFollow`.",
+    },
+  },
+  create(context) {
+    const normalized = String(context.filename ?? "").replaceAll("\\", "/");
+    if (/\.(test|spec)\.[cm]?[jt]sx?$/.test(normalized) || MAY_ASK_SUFFIXES.some((suffix) => normalized.endsWith(suffix))) return {};
+    return {
+      CallExpression(node) {
+        const { callee } = node;
+        const member = callee.type === "ChainExpression" ? callee.expression : callee;
+        if (member.type !== "MemberExpression" || member.computed || member.property.name !== "ask" || member.object.type === "ThisExpression") return;
+        context.report({ node: member.property, messageId: "forbiddenAsk" });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "device-copy-reads" },
-  rules: { "no-direct-convex-reads": noDirectConvexReads },
+  rules: { "no-direct-convex-reads": noDirectConvexReads, "no-direct-copy-asks": noDirectCopyAsks },
 };

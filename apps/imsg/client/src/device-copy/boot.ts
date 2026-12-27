@@ -11,9 +11,12 @@ export interface CopyRuntime {
   isFallenBack(): boolean;
   /**
    * Whether the copy may be asked something now. If not, because the server has answered with something it doesn't have yet,
-   * the server's answer is to be waited for. Without a connection this waits for what the copy is just taking in.
+   * the server's answer is to be waited for. Without a connection this waits for what the copy is just taking in, and with
+   * `waits` also with one: a search is asked at every key, and the copy has the change sooner than the server has searched.
    */
-  mayAsk(): Promise<boolean>;
+  mayAsk(waits?: boolean): Promise<boolean>;
+  /** Fallen back, or left behind for now. The server answers instead, with a connection and without. */
+  isSetAside(): boolean;
   subscribeState(listener: () => void): () => void;
   subscribeFollow(key: string, listener: () => void): () => void;
   getFollow(key: string): Answer | null;
@@ -28,6 +31,9 @@ interface Slot {
   listeners: Set<() => void>;
   stop: (() => void) | null;
 }
+
+/** The longest anything that isn't followed waits for the copy. */
+const WAIT_AT_MOST_MS = 2_000;
 
 const IDLE: CopyStatus = { loaded: false, filled: false, caughtUp: false };
 
@@ -136,17 +142,22 @@ export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null,
     getLink: () => link,
     getStatus: () => status,
     isFallenBack,
-    mayAsk: () => new Promise((resolve) => {
+    isSetAside,
+    mayAsk: (waits = false) => new Promise((resolve) => {
       const after = toldNow();
-      let stop = () => {};
-      const look = () => {
-        const may = mayAnswer(after);
-        if (!may && !connected() && !isSetAside()) return false;
+      const isWorthWaiting = () => !mayAnswer(after) && !isSetAside() && (waits || !connected()) && (link.isArriving?.() ?? false);
+      if (!isWorthWaiting()) return resolve(mayAnswer(after));
+      const end = () => {
         stop();
-        resolve(may);
-        return true;
+        clearInterval(looking);
+        clearTimeout(atMost);
+        resolve(mayAnswer(after));
       };
-      if (!look()) stop = link.onStatus(look);
+      const look = () => { if (!isWorthWaiting()) end(); };
+      const stop = link.onStatus(look);
+      // With a connection nothing says that the copy has had its time, and every new change would give it more.
+      const looking = setInterval(look, 100);
+      const atMost = setTimeout(end, WAIT_AT_MOST_MS);
     }),
     subscribeState(listener) {
       stateListeners.add(listener);

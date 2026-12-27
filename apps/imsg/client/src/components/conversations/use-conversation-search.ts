@@ -3,7 +3,7 @@ import type { ConversationId } from "@shared/types";
 
 import { api, type SearchHit } from "@/lib/api";
 import { onSearchOutdated } from "@/device-copy/search-client";
-import { getCopyLink, isCopyReady } from "@/lib/copy-start";
+import { askCopy, isCopyReady } from "@/lib/copy-start";
 import {
   conversationSearchReducer,
   hasEveryWord,
@@ -100,16 +100,15 @@ export function useConversationSearch(args: {
     };
     const ask = (landed: () => void, again: boolean) => {
       const seq = ++seqRef.current;
-      const link = isCopyReady() ? getCopyLink() : null;
-      if (!link) return runServer(landed, seq, again);
+      if (!isCopyReady()) return runServer(landed, seq, again);
       if (!again) dispatch({ type: "deep-pending", query: q });
       Promise.all([
-        link.ask({ ask: "search", query: q, count: 1, exceptPlatform: "gmail" }),
-        link.ask({ ask: "search", query: q, count: 1, platform: "gmail" }).catch(() => null),
+        askCopy({ ask: "search", query: q, count: 1, exceptPlatform: "gmail" }, true),
+        askCopy({ ask: "search", query: q, count: 1, platform: "gmail" }, true),
       ])
         .then(([nonMail, mail]) => {
           if (seq !== seqRef.current) return;
-          if (!nonMail.complete) {
+          if (!nonMail?.complete) {
             runServer(landed, seq, again);
             return;
           }
