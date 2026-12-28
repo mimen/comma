@@ -1263,6 +1263,74 @@ describe("the device copy ends where the server is", () => {
     copy.stop();
   }, 30_000);
 
+  test("a step that fails for want of a connection just as that comes back runs again at once", async () => {
+    const w = world(rng(42));
+    const { does } = life(w, rng(42));
+    await does.chat();
+    const net = w.connect();
+    net.up = false;
+    const clock = movedClock();
+    let comesBack = false;
+    const { server, storage, settled } = counted({ ...net.server, query: async (name, args) => {
+      if (!comesBack) return await net.server.query(name, args);
+      // The connection is there again before this step has heard that it failed.
+      comesBack = false;
+      await net.set(true);
+      throw new Error("no connection");
+    } }, disk().open().storage);
+    const copy = await start(w, storage, server, clock.after);
+    await settled();
+    await clock.pass(20_000, settled);
+    expect(clock.waits).toEqual([1_000, 2_000, 4_000, 8_000, 16_000]);
+    comesBack = true;
+    await clock.pass(15_000, settled);
+    expect(comesBack).toBe(false);
+    // Without waiting for the clock.
+    await quiet(copy);
+    await expectSame(w, copy);
+    copy.stop();
+  }, 30_000);
+
+  for (const held of ["reads what is left on the disk", "waits for the server", "seals what it stores"] as const) test(`a copy stopped while it ${held} writes nothing more and asks nothing more`, async () => {
+    const w = world(rng(43));
+    const { does } = life(w, rng(43));
+    await does.chat();
+    const net = w.connect();
+    const stored = disk();
+    // Left behind by an older format, so a first fill removes it.
+    stored.data.set("rows\nold", new Uint8Array([1]));
+    const { storage } = stored.open();
+    let [release, reached, stopped, late] = [() => {}, false, false, 0];
+    const hold = async (what: typeof held) => {
+      if (what !== held || reached) return;
+      reached = true;
+      await new Promise<void>((resolve) => { release = resolve; });
+    };
+    const count = () => { if (stopped) late++; };
+    const copy = createDeviceCopy({
+      server: { ...net.server, query: async (name, args) => { count(); await hold("waits for the server"); return await net.server.query(name, args); } },
+      storage: {
+        ...storage,
+        entries: async (store) => {
+          const found = await storage.entries(store);
+          if (store === "html") await hold("reads what is left on the disk");
+          return found;
+        },
+        commit: async (writes, only) => { count(); return await storage.commit(writes, only); },
+        clear: async () => { count(); await storage.clear(); },
+      },
+      cipher: { ...plain, seal: async (bytes) => { await hold("seals what it stores"); return await plain.seal(bytes); } },
+      now: () => Date.now(), after,
+    });
+    void copy.start();
+    await until(() => reached);
+    copy.stop();
+    stopped = true;
+    release();
+    await tick(50);
+    expect(late).toBe(0);
+  }, 30_000);
+
   test("a change that can't be taken in is tried less and less often, however many come after it, and at once with a new connection", async () => {
     const w = world(rng(42));
     const { does, chats } = life(w, rng(42));

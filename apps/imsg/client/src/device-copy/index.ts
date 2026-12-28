@@ -193,6 +193,8 @@ class Copy implements DeviceCopy {
   private readonly waiting = new Set<{ refused: boolean; run: () => void; cancel: () => void }>();
   /** How many commits have gone through. */
   private commits = 0;
+  /** How many times the connection has come back. */
+  private connections = 0;
   private stopWatch: (() => void) | null = null;
   private watches = 0;
   /** The newest answer of the live read that hasn't been taken in, and which live read it came from. */
@@ -214,6 +216,7 @@ class Copy implements DeviceCopy {
   async start(): Promise<void> {
     this.cleanups.push(this.deps.server.onConnection(() => {
       if (!this.deps.server.connected()) return this.setCaughtUp(false);
+      this.connections++;
       this.runNow(false);
       if (this.diskBehind) {
         this.saveAgainMs = RETRY_MS;
@@ -357,6 +360,11 @@ class Copy implements DeviceCopy {
     this.statusListeners.clear();
   }
 
+  /** Before each write and each read of the server: another copy may have begun since this one stopped, over the same disk. */
+  private goOn(): void {
+    if (this.stopped) throw new Error("This copy was stopped");
+  }
+
   /* ---------------------------------------------------------------- following the server */
 
   /**
@@ -371,6 +379,7 @@ class Copy implements DeviceCopy {
       const attempt = () => {
         this.queue = this.queue.then(async () => {
           while (!this.stopped) {
+            const { connections } = this;
             try {
               await this.putRight();
               await step();
@@ -379,6 +388,8 @@ class Copy implements DeviceCopy {
               if (this.stopped) break;
               if (error instanceof Replaced) this.need(READ);
               else if (error instanceof Damaged) this.need(DROP);
+              // The connection came back while this was failing for the lack of it, so nothing else will run it at once.
+              else if (connections !== this.connections) continue;
               else {
                 // A first fill stores as it goes, and what it has stored it doesn't read again.
                 if (commits !== this.commits) [wait, commits] = [RETRY_MS, this.commits];
@@ -455,6 +466,7 @@ class Copy implements DeviceCopy {
 
   /** One read. Refused, it counts like a refused live read: during a first fill there is no other. */
   private async read<T>(name: string, args: Record<string, unknown>): Promise<T> {
+    this.goOn();
     try {
       const value = await this.deps.server.query(name, args) as T;
       this.refusals = 0;
@@ -643,6 +655,7 @@ class Copy implements DeviceCopy {
   private async sweep(): Promise<void> {
     const left = await Promise.all(STORES.map(async (store) => (await this.deps.storage.entries(store)).map(([key]): StoredWrite => ({ store, key, value: null }))));
     if (left.every((some) => some.length === 0)) return;
+    this.goOn();
     // Another window may have begun a copy of its own meanwhile, and that one stays.
     if (!await this.deps.storage.commit(left.flat(), { store: "meta", key: "meta", value: this.metaBytes })) throw new Replaced();
     this.metaBytes = null;
@@ -656,6 +669,7 @@ class Copy implements DeviceCopy {
       if (this.needs === what) this.needs = READ;
       return;
     }
+    this.goOn();
     if (what === DROP) await this.sweep();
     else await this.deps.storage.clear();
     this.forget();
@@ -801,6 +815,7 @@ class Copy implements DeviceCopy {
     const all = new Map(this.unsaved);
     for (const write of writes) all.set(`${write.store}\n${write.key}`, write);
     const bytes = await this.encode(meta);
+    this.goOn();
     let done: boolean;
     try {
       done = await this.deps.storage.commit([...all.values(), { store: "meta", key: "meta", value: bytes }],
@@ -1139,6 +1154,7 @@ class Copy implements DeviceCopy {
     const [conversations, emailThreads] = [await this.list("conversations", generation), await this.list("emailThreads", generation)];
     if (!conversations || !emailThreads) return;
     const write = await this.write("meta", "views", { place, code: VIEWS_VERSION, conversations, emailThreads });
+    this.goOn();
     await this.deps.storage.commit([write], { store: "meta", key: "meta", value: this.metaBytes }).catch(() => false);
   }
 
