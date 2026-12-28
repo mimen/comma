@@ -284,13 +284,13 @@ describe("gmail", () => {
     const { call, conversationId, outbox, store } = await gmailThread();
     const storageId = await store("pdf");
     const { body } = await call("prepare", { to: conversationId, text: "8 works", attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf" }] });
-    expect(body).toMatchObject({ platform: "gmail", subject: "Re: Doors", recipient: { name: SAM, address: SAM } });
+    expect(body).toMatchObject({ platform: "gmail", subject: "Re: Doors", recipient: { name: SAM, address: `${SAM}, Cc: pat@agency.test` } });
     const prepared = body as unknown as Prepared;
     const sent = await call("send", { conversationId, draftId: prepared.draftId, text: "8 works", subject: "Re: Doors at 8", baseUpdatedAt: prepared.updatedAt, clientKey: "g" });
     expect(sent.body).toEqual({ status: "queued" });
     expect((await outbox())[0]?.payload).toEqual({
       kind: "send", text: "8 works", replyToGuid: "m1",
-      email: { to: ["Sam Lee <sam@venue.test>"], cc: [], subject: "Re: Doors at 8", attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf" }] },
+      email: { to: ["Sam Lee <sam@venue.test>"], cc: ["pat@agency.test"], subject: "Re: Doors at 8", attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf" }] },
     });
   });
 
@@ -310,6 +310,64 @@ describe("gmail", () => {
     await call("send", { conversationId, draftId: prepared.draftId, text: "Any news?", baseUpdatedAt: prepared.updatedAt, clientKey: "g" });
     expect((await outbox())[0]?.payload).toMatchObject({ email: { to: ["Sam Lee <sam@venue.test>", DANA], cc: [] } });
     expect(body.recipient).toMatchObject({ address: `${SAM}, ${DANA}` });
+  });
+
+  describe("a thread with several people", () => {
+    const PAT = "pat@agency.test";
+    const KIM = "kim@venue.test";
+    const OTHER_MAILBOX = "milad@work.test";
+    /** Sam writes to the user, the user's other mailbox and Kim, with Pat and an alias of the user's on Cc. */
+    async function busyThread() {
+      const ctx = await gmailThread();
+      await ctx.t.run(async (db) => {
+        await db.db.insert("comma_accounts", { platform: "gmail", externalId: OTHER_MAILBOX, label: OTHER_MAILBOX, selfHandles: [OTHER_MAILBOX, "hello@work.test"], health: "ok", createdAt: 1 });
+        const last = (await db.db.query("comma_messages").collect()).find(({ guid }) => guid === "m1")!;
+        await db.db.patch(last._id, { gmail: {
+          from: { address: SAM, name: "Sam Lee" }, bulk: false,
+          to: [{ address: MAILBOX, name: null }, { address: "Milad@Work.test", name: "Milad" }, { address: KIM, name: "Ortiz, Kim" }],
+          cc: [{ address: PAT, name: null }, { address: "hello@work.test", name: null }],
+        } });
+      });
+      const prepare = async () => (await ctx.call("prepare", { to: ctx.conversationId, text: "8 works" })).body as unknown as Prepared & { recipient: { address: string } };
+      const send = (prepared: Prepared, more: object = {}) => ctx.call("send", {
+        conversationId: ctx.conversationId, draftId: prepared.draftId, text: "8 works", baseUpdatedAt: prepared.updatedAt, clientKey: "g", ...more,
+      });
+      return { ...ctx, prepare, send };
+    }
+
+    test("the card shows everyone, the send goes to exactly them, and never to the user's own addresses", async () => {
+      const { prepare, send, outbox } = await busyThread();
+      const prepared = await prepare();
+      expect(prepared.recipient.address).toBe(`${SAM}, ${KIM}, Cc: ${PAT}`);
+      expect((await send(prepared, { recipientAddress: `${SAM}, Cc: ${PAT}` })).status).toBe(422);
+      expect(await outbox()).toEqual([]);
+      expect((await send(prepared, { recipientAddress: prepared.recipient.address })).body).toEqual({ status: "queued" });
+      expect((await outbox())[0]?.payload).toMatchObject({ email: { to: ["Sam Lee <sam@venue.test>", `"Ortiz, Kim" <${KIM}>`], cc: [PAT] } });
+    });
+
+    test("read takes the full list however it is written, and no shorter one", async () => {
+      const { prepare, call } = await busyThread();
+      const { conversationId, draftId, updatedAt, recipient } = await prepare();
+      const read = (recipientAddress: string) => call("read", { conversationId, draftId, updatedAt, recipientAddress });
+      for (const line of [recipient.address, `${PAT}, ${KIM}, Sam@Venue.test`])
+        expect((await read(line)).body).toMatchObject({ recipient: { address: line }, text: "8 works" });
+      for (const line of [SAM, `${SAM}, ${KIM}`, `${recipient.address}, new@venue.test`]) expect((await read(line)).status).toBe(412);
+    });
+
+    test("a draft pinned to the sender alone is not sent, keeps its words, and goes out once drafted again", async () => {
+      const { t, prepare, send, outbox, drafts } = await busyThread();
+      const prepared = await prepare();
+      await t.run((ctx) => ctx.db.patch(prepared.draftId, { gmailTarget: { replyToGuid: "m1", to: [`Sam Lee <${SAM}>`], cc: [] } }));
+      for (const more of [{}, { recipientAddress: SAM }]) {
+        const refused = await send(prepared, more);
+        expect(refused.status).toBe(422);
+        expect(refused.body.error).toContain(`leave out ${KIM}, ${PAT}`);
+      }
+      expect(await outbox()).toEqual([]);
+      expect(await drafts()).toMatchObject([{ text: "8 works" }]);
+      const again = await prepare();
+      expect((await send(again, { recipientAddress: again.recipient.address })).body).toEqual({ status: "queued" });
+    });
   });
 
   test("without an override the reply subject is Comma's", async () => {

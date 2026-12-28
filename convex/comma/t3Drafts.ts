@@ -3,7 +3,7 @@ import { parsePhoneNumberFromString } from "libphonenumber-js";
 
 import { formatPhone, normalizePhone, parseHandle } from "../../apps/imsg/shared/address";
 import { parseTarget } from "../../apps/imsg/shared/draft-target";
-import { mailboxSelf, mailboxText, replyRecipients, replySubject, replyTargetOf, type MailAddress } from "../../apps/imsg/shared/email-reply";
+import { mailboxSelf, mailboxText, replyRecipients, replySubject, replyTargetOf, type MailAddress, type ThreadMessage } from "../../apps/imsg/shared/email-reply";
 import { pendingGuid } from "../../apps/imsg/shared/pending-send";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -44,26 +44,48 @@ export function displayPhone(raw: string): string {
 
 const displayAddress = (address: string) => parseHandle(address)?.kind === "phone" ? displayPhone(parseHandle(address)!.address) : address;
 
-/** The reply Comma's Mail composer opens on this thread: its newest message, a plain Reply's recipients, and the subject. */
-async function gmailReply(ctx: QueryCtx, conversation: Conversation) {
+/** Every address that is the user's: each connected mailbox's, and any this thread was sent from. */
+async function ownAddresses(ctx: QueryCtx, messages: readonly ThreadMessage[]): Promise<Set<string>> {
+  const mailboxes = await ctx.db.query("comma_accounts").withIndex("by_platform_externalId", (q) => q.eq("platform", "gmail")).collect();
+  return new Set([...mailboxSelf(undefined, messages), ...mailboxes.flatMap((mailbox) => [...mailboxSelf(mailbox, [])])]);
+}
+
+/** A reply to everyone on this thread's newest message, or on `replyToGuid`, and the subject it starts with. */
+async function gmailReply(ctx: QueryCtx, conversation: Conversation, replyToGuid?: string) {
   const messages = (await ctx.db.query("comma_messages")
     .withIndex("by_conversation_date", (q) => q.eq("conversationId", conversation._id))
     .order("desc")
     .filter(shownInThread)
     .take(50)).reverse();
-  const mailbox = conversation.accountId ? await ctx.db.get(conversation.accountId) : null;
   const subject = replySubject(conversation.gmail?.subject ?? messages[0]?.subject ?? "");
-  const target = replyTargetOf(messages);
+  const target = replyToGuid === undefined ? replyTargetOf(messages) : await findMessage(ctx, scopeOf(conversation), replyToGuid);
   if (!target?.gmail) return { subject, to: [], cc: [] };
-  const { to, cc } = replyRecipients({ isFromMe: target.isFromMe, ...target.gmail }, "reply", mailboxSelf(mailbox ?? undefined, messages));
+  const { to, cc } = replyRecipients({ isFromMe: target.isFromMe, ...target.gmail }, "replyAll", await ownAddresses(ctx, messages));
   return { replyToGuid: target.guid, subject, to, cc };
 }
 
+type Recipients = { to: readonly string[]; cc: readonly string[] };
+const NOBODY: Recipients = { to: [], cc: [] };
+const bare = (entry: string) => (/<([^<>]+)>\s*$/.exec(entry)?.[1] ?? entry).trim();
+const addressesOf = ({ to, cc }: { to: readonly MailAddress[]; cc: readonly MailAddress[] }): Recipients => ({
+  to: to.map(({ address }) => address), cc: cc.map(({ address }) => address),
+});
+/** Everyone an email goes to, as its card shows them before Send. */
+const recipientLine = ({ to, cc }: Recipients) => [to.join(", "), cc.length ? `Cc: ${cc.join(", ")}` : ""].filter(Boolean).join(", ");
+const everyone = ({ to, cc }: Recipients) => new Set([...to, ...cc].map((address) => address.toLowerCase()));
+
+/** Whether a line names exactly these people, in any order, with or without its Cc label. */
+function namesEveryone(line: string, recipients: Recipients): boolean {
+  const named = new Set(line.split(",").map((part) => part.trim().replace(/^cc:\s*/i, "").toLowerCase()).filter(Boolean));
+  const expected = everyone(recipients);
+  return named.size === expected.size && [...expected].every((address) => named.has(address));
+}
+
 /** Who the draft goes to, as Comma names them, and the address beside the name: every one the send goes to. */
-async function recipientOf(ctx: QueryCtx, conversation: Conversation, replyTo: readonly MailAddress[] = []) {
+async function recipientOf(ctx: QueryCtx, conversation: Conversation, email: Recipients = NOBODY) {
   const people = (await conversationPeople(ctx, conversation)).map(({ person }) => person);
   const name = resolveConversationNames(conversation, people).displayName;
-  if (conversation.platform === "gmail") return { name, address: replyTo.map(({ address }) => address).join(", ") || (conversation.participants[0]?.address ?? "") };
+  if (conversation.platform === "gmail") return { name, address: recipientLine(email) || (conversation.participants[0]?.address ?? "") };
   if (conversation.platform === "slack") {
     // A channel, or a thread in one, goes by the channel's #name.
     if (conversation.kind === "channel" || conversation.slack?.inChannel) return { name, address: conversation.rawDisplayName || name };
@@ -104,12 +126,13 @@ export const read = internalQuery({
     const conversation = await ctx.db.get(conversationId);
     if (!conversation || !recipientAddress.trim()) return mismatch;
     const reply = conversation.platform === "gmail" ? await gmailReply(ctx, conversation) : null;
-    if (reply && (!reply.replyToGuid || reply.to.length !== 1 || reply.cc.length)) return mismatch;
-    const recipient = await recipientOf(ctx, conversation, reply?.to);
-    if (recipient.address !== recipientAddress) return mismatch;
+    if (reply && !reply.replyToGuid) return mismatch;
+    const recipient = await recipientOf(ctx, conversation, reply ? addressesOf(reply) : undefined);
+    if (reply ? !namesEveryone(recipientAddress, addressesOf(reply)) : recipient.address !== recipientAddress) return mismatch;
     return {
       conversationId, draftId, updatedAt, source: "agent" as const, text: draft.text,
-      platform: conversation.platform ?? "imessage", recipient,
+      // The caller compares this with what it asked for, so an email's line comes back as it was written.
+      platform: conversation.platform ?? "imessage", recipient: { name: recipient.name, address: recipientAddress },
       ...(reply ? { subject: reply.subject } : {}),
       attachments: (draft.attachments ?? []).map(({ filename }) => ({ filename })),
       path: `/c/${conversationId}`, baseline: await baselineOf(ctx, conversationId, draft.updatedAt), direct: isDirect(conversation),
@@ -196,7 +219,7 @@ export const prepare = internalMutation({
     }
     return {
       conversationId: conversation._id, draftId: draft._id, updatedAt: draft.updatedAt, platform: kind,
-      recipient: await recipientOf(ctx, conversation, reply?.to),
+      recipient: await recipientOf(ctx, conversation, reply ? addressesOf(reply) : undefined),
       ...(reply ? { subject: reply.subject } : {}),
       attachments: attachments.map(({ filename }) => ({ filename })),
       path: `/c/${conversation._id}`, baseline: await baselineOf(ctx, conversation._id), direct: isDirect(conversation),
@@ -251,13 +274,16 @@ async function composerPayloads(
     const cc = pinned?.cc ?? (reply?.cc.map(mailboxText) ?? []);
     if (!replyToGuid) throw new ConvexError("This thread has no message to reply to");
     if (to.length + cc.length === 0) throw new ConvexError("An email needs someone to send it to");
-    if (recipientAddress !== undefined) {
-      const actualAddress = pinned
-        ? to.map((entry) => /<([^>]+)>/.exec(entry)?.[1] ?? entry).join(", ")
-        : (reply?.to.map(({ address }) => address).join(", ") ?? "");
-      if (actualAddress !== recipientAddress) {
-        throw new ConvexError("The email recipients changed since this draft was prepared");
-      }
+    const recipients: Recipients = { to: to.map(bare), cc: cc.map(bare) };
+    if (recipientAddress !== undefined && !namesEveryone(recipientAddress, recipients)) {
+      throw new ConvexError("The email recipients changed since this draft was prepared");
+    }
+    if (pinned) {
+      // A draft pinned before cards replied to everyone would leave people out, and its card never said so.
+      const kept = everyone(recipients);
+      const all = everyone(addressesOf(await gmailReply(ctx, conversation, pinned.replyToGuid)));
+      const missing = [...all].filter((address) => !kept.has(address));
+      if (missing.length) throw new ConvexError(`Not sent, because it would leave out ${missing.join(", ")}. Ask for a new draft of this email`);
     }
     const defaultSubject = subject ?? reply?.subject ?? replySubject(conversation.gmail?.subject ?? "");
     const attachments = files.map(({ storageId, filename, mimeType }) => ({ storageId, filename, mimeType }));
