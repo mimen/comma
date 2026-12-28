@@ -448,15 +448,14 @@ async function openSeededThread(desk: Desk) {
   await page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first().click();
   const thread = page.getByTestId("thread-view");
   await expect(thread.getByText(`Seeded message ${SEEDED}`, { exact: true })).toBeVisible();
-  // The list mounts the page ten rows a batch after first paint, and a mount counts as a row render. On a slow
-  // runner the last batches landed inside the next measurement (PR #89: 20 of an arrival's 22 rows).
-  // The seeded run is unread, so the thread opens at its oldest unread message, near the oldest loaded one. Whether
-  // that asks for the next older page at once depends on the window's layout, so wait for whole pages to stop arriving.
-  let last = -1;
+  // A row that is still arriving or finding its height would land in the next measurement. Only the rows near the screen
+  // are drawn, so the loaded pages show in how far the list scrolls.
+  let last = "";
   await expect.poll(async () => {
-    const count = await thread.getByTestId("message-bubble").count();
-    const settled = count === last && count >= FIRST_PAGE && count % FIRST_PAGE === 0;
-    last = count;
+    const now = await page.getByTestId("thread-message-list").evaluate((list) =>
+      `${list.scrollHeight} tall, ${list.querySelectorAll('[data-testid="message-bubble"]').length} drawn`);
+    const settled = now === last;
+    last = now;
     return settled;
   }, { intervals: [600] }).toBe(true);
   await page.waitForTimeout(600);
@@ -524,7 +523,8 @@ async function landOlderPage(desk: Desk): Promise<{ renders: Renders; moved: num
   await page.evaluate(() => { (window as unknown as { __phase: string }).__phase = "page"; });
   released = true;
   release();
-  await expect(thread.getByText("Seeded message 101", { exact: true })).toBeAttached();
+  // The first page ends at 151, and only the rows nearest the reader are drawn of the one above it.
+  await expect(thread.getByText(`Seeded message ${SEEDED - FIRST_PAGE}`, { exact: true })).toBeAttached();
   await page.waitForTimeout(500);
   const after = (await anchor.boundingBox())!.y;
   const shifts = await page.evaluate(() => (window as unknown as { __shifts: Shift[] }).__shifts.filter((shift) => shift.phase === "page"));
@@ -567,7 +567,7 @@ test("ratchet: reading up a long thread at a steady pace never waits at the end 
   for (let step = 0; step < 120 && !(await thread.getByText("Seeded message 1", { exact: true }).isVisible()); step++) {
     const atEnd = await page.evaluate(() => {
       const node = document.querySelector('[data-testid="thread-message-list"]')!;
-      return node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+      return node.scrollTop <= 1;
     });
     if (atEnd) waits++;
     await page.mouse.wheel(0, -240);
@@ -587,6 +587,7 @@ test("ratchet: an older page renders the thread at most twice and does not mark 
   const { renders, reads } = await landOlderPage(desk);
   expect(renders.threadView).toBeLessThanOrEqual(THREAD_RENDERS_PER_PAGE);
   expect(reads, "older messages are not new messages").toBe(0);
+  expect({ composer: renders.composer, header: renders.header }, "neither shows older messages").toEqual({ composer: 0, header: 0 });
 });
 
 /** The arriving row, the neighbour whose grouping it changes, and their mount-time second pass, with slack. */
@@ -594,6 +595,10 @@ const ROW_RENDERS_PER_ARRIVAL = 6;
 
 test("ratchet: an arriving message renders only its row and its neighbour, not the thread", async ({ desk }) => {
   const thread = await openSeededThread(desk);
+  // The seeded run is unread, so the thread opens at its oldest unread message, and only rows near the screen are drawn.
+  await desk.page.getByTestId("thread-message-list").evaluate((list) => { list.scrollTop = list.scrollHeight; });
+  await expect(thread.getByText(`Seeded message ${SEEDED}`, { exact: true })).toBeInViewport();
+  await desk.page.waitForTimeout(600);
   await takeRenders(desk.page);
   await desk.receive(desk.chats.needs, "Arrived just now", desk.chats.needs.split(";").at(-1));
   await expect(thread.getByText("Arrived just now", { exact: true })).toBeVisible();

@@ -1,9 +1,9 @@
 import { runCommand } from "@/lib/convex-commands";
 import { messagingCommandError } from "@/lib/messaging-api";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentProps, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import Reanimated, { FadeInUp } from "react-native-reanimated";
 import {
-  FlatList,
+  type FlatList,
   Platform,
   Pressable,
   StyleSheet,
@@ -50,6 +50,9 @@ import { StateStrip } from "./state-strip";
 import { ErrorState } from "./empty-state";
 import { BlurSwap } from "./motion/blur-swap";
 import { ThreadSkeleton } from "./thread-skeleton";
+import { MacMessageList, type MacMessageListHandle } from "./mac-lists/mac-message-list";
+import { NativeFlatList } from "./mac-lists/native-conversation-list";
+import { box, label } from "./mac-lists/view-and-text";
 import { FaceTimeButton } from "./facetime-button";
 import { IconButton } from "./ui/icon-button";
 import { SourceIcon } from "./service-label";
@@ -68,6 +71,8 @@ import { isShown, registerEscapeCloser, requestFocus } from "@/lib/keyboard/cont
 const GROUP_GAP_MS = 10 * 60 * 1000;
 const COLUMN_PAD = 32;
 const PHONE_PAD = 12;
+/** How wide the last thread was. Every conversation gets a pane of its own, nearly always as wide as the one before. */
+let lastPaneW = 0;
 
 function formatWindowRemaining(windowMs: number, ageMs: number): string | undefined {
   if (!Number.isFinite(windowMs)) return undefined;
@@ -203,7 +208,7 @@ const ThreadBody = memo(function ThreadBody({
     if (scrollingEndTimer.current) clearTimeout(scrollingEndTimer.current);
     scrollingEndTimer.current = setTimeout(() => { scrollingRef.current = false; }, 180);
   }, []);
-  const listRef = useRef<FlatList<Row>>(null);
+  const listRef = useRef<FlatList<Row> | MacMessageListHandle | null>(null);
 
   /**
    * Follow an outbound message down to the newest row. maintainVisibleContentPosition
@@ -269,15 +274,23 @@ const ThreadBody = memo(function ThreadBody({
   // Web: RNW's inverted-list wheel handling is broken (reversed / inert), so
   // drive the scroll ourselves. Inverted container ⇒ wheel-up must increase
   // scrollTop (toward older messages).
-  const [paneW, setPaneW] = useState(0);
+  const [paneW, setPaneW] = useState(lastPaneW);
   // The reading column the bubbles size against: 760 max on desk, the pane less its gutters on phone.
   const columnW = headerChat
     ? Math.max(0, Math.min(TriageGeometry.threadMaxWidth, paneW - 2 * COLUMN_PAD))
     : Math.max(0, paneW - 2 * PHONE_PAD);
   const onPaneLayout = useCallback((width: number): void => {
     const next = Math.round(width);
+    if (next > 0) lastPaneW = next;
     setPaneW((current) => (current === next ? current : next));
   }, []);
+  // On the web the pane is measured before it is painted. onLayout tells its width a frame or more later, and until then
+  // the messages stood at a width that was not theirs, so the long ones wrapped anew in front of the reader.
+  const assignPaneRef = useCallback((node: View | null): void => {
+    paneRef.current = node;
+    const width = Platform.OS === "web" ? (node as unknown as HTMLElement | null)?.offsetWidth : undefined;
+    if (width) onPaneLayout(width);
+  }, [onPaneLayout]);
   // Stable ref cleanup callback: binds web inverted-list wheel handling directly when FlatList mounts.
   const assignListRef = useCallback((node: FlatList<Row> | null) => {
     (listRef as React.MutableRefObject<FlatList<Row> | null>).current = node;
@@ -559,6 +572,16 @@ const ThreadBody = memo(function ThreadBody({
     [can, cancelSend, conversationId, isGroup, pend, scrollToLatest, showSheet],
   );
 
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const clearReply = useCallback(() => setReplyTo(null), []);
+  const clearEditing = useCallback(() => setEditing(null), []);
+  const showSent = useCallback((message: Message) => {
+    upsert(message);
+    followSend();
+  }, [followSend, upsert]);
+  const strip = useMemo(() => <LoadedStateStrip conversationId={conversationId} />, [conversationId]);
+  const loaded = useMemo(() => ({ messages, complete: !hasMore }), [messages, hasMore]);
+
   const desk = headerChat !== null;
   const unreadCount = opened?.unreadCount || 1;
   const renderItem = useCallback(({ item }: { item: Row }) => (
@@ -583,82 +606,31 @@ const ThreadBody = memo(function ThreadBody({
   // Keyboard height only. The safe-area strip belongs to the composer, whose
   // background fills it; lifting the whole thread by the inset left a dead gap under the bar.
   const bottomInset = useKeyboardHeight();
+  const listContentStyle = headerChat
+    ? { paddingVertical: 16, paddingHorizontal: Math.max(COLUMN_PAD, (paneW - TriageGeometry.threadMaxWidth) / 2) }
+    : { paddingVertical: 10, paddingHorizontal: PHONE_PAD };
+  const listTypingHeader = <PeerTyping conversationId={conversationId} />;
+  const rowKeyExtractor = useCallback((row: Row) => row.message.clientKey ?? row.message.guid, []);
 
   return (
     <View
-      ref={paneRef}
+      ref={assignPaneRef}
       testID="thread-view"
       onLayout={(e) => onPaneLayout(e.nativeEvent.layout.width)}
       style={{ flex: 1, backgroundColor: headerChat ? theme.thread : theme.background, paddingBottom: bottomInset }}
     >
       {headerChat && (
-        <View style={[styles.paneHeader, { borderBottomColor: theme.divider }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={headerChat.isGroup ? `Group details for ${headerChat.displayName}` : `Contact details for ${headerChat.displayName}`}
-            style={styles.paneIdentity}
-            onPress={() => {
-              if (headerChat.isGroup) {
-                openChatInfo(conversationId);
-              } else {
-                const p = headerChat.participants[0];
-                if (p) openPersonPane({ address: p.address, name: headerChat.displayName, backConversation: conversationId });
-              }
-            }}
-          >
-            {lensLabel ? (
-              <>
-                <Text numberOfLines={1} style={[styles.crumb, { color: theme.textSecondary }]}>{lensLabel}</Text>
-                <Text aria-hidden style={[styles.crumbSlash, { color: theme.textTertiary }]}>/</Text>
-              </>
-            ) : null}
-            <ThreadTitle name={headerChat.displayName} from={advancedFrom} color={theme.text} />
-            <View style={styles.titleSource}>
-              <SourceIcon badge={platformBadge(conversationRoute(headerChat))} size={15} />
-            </View>
-            {headerChat.isGroup && headerChat.participants.length > 0 && !onClose && (
-              <Text numberOfLines={1} style={[styles.peopleCount, { color: theme.textTertiary }]}>
-                {headerChat.participants.length + 1} people
-              </Text>
-            )}
-          </Pressable>
-          <View style={styles.paneHeaderActions}>
-            {onClose ? (
-              <>
-                <IconButton label="Search conversation" onPress={() => setSearchOpen(true)} style={styles.headerIconButton}>
-                  {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-                </IconButton>
-                <IconButton label="Close thread" onPress={onClose} style={styles.headerIconButton}>
-                  {({ active }) => <Ionicons name="close" size={18} color={active ? theme.text : theme.icon} />}
-                </IconButton>
-              </>
-            ) : <>
-            <QueuePosition />
-            <View style={[styles.vsep, { backgroundColor: theme.divider }]} />
-            <FaceTimeButton
-              conversationId={conversationId}
-              isGroup={isGroup}
-              address={isGroup ? null : (participants[0]?.address ?? null)}
-              color={theme.icon}
-              compact
-              onSent={(message) => {
-                upsert(message);
-              }}
-            />
-            <IconButton label="Search conversation" onPress={() => setSearchOpen(true)} style={styles.headerIconButton}>
-              {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-            </IconButton>
-            {agentEnabled ? (
-              <IconButton label="Ask the agent (⌘J)" onPress={() => openAgentPane(conversationId)} style={styles.headerIconButton}>
-                {({ active }) => <HugeiconsIcon icon={SparklesIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-              </IconButton>
-            ) : null}
-            <IconButton label="Conversation info" onPress={() => openChatInfo(conversationId)} style={styles.headerIconButton}>
-              {({ active }) => <HugeiconsIcon icon={SidebarRightIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
-            </IconButton>
-            </>}
-          </View>
-        </View>
+        <ThreadHeader
+          chat={headerChat}
+          conversationId={conversationId}
+          isGroup={isGroup}
+          lensLabel={lensLabel}
+          advancedFrom={advancedFrom}
+          agentEnabled={agentEnabled}
+          onSearch={openSearch}
+          onSent={upsert}
+          onClose={onClose}
+        />
       )}
       {searchOpen && (
         <View style={[styles.searchShelf, { backgroundColor: theme.backgroundElement, borderBottomColor: theme.divider }]}>
@@ -727,14 +699,37 @@ const ThreadBody = memo(function ThreadBody({
           message="The Mac mini didn't answer. Check that it's awake, then try again."
           onRetry={retryLoad}
         />
+      ) : Platform.OS === "web" ? (
+        <MacMessageList
+          testID="thread-message-list"
+          ref={listRef as React.RefObject<MacMessageListHandle | null>}
+          // Leaving a jump starts the list over at its newest end.
+          resetKey={jumpTarget && !target ? `${conversationId}:latest` : conversationId}
+          data={rows}
+          keyExtractor={rowKeyExtractor}
+          onEndReached={() => {
+            if (hasMore && !loading) loadOlder();
+          }}
+          onEndReachedThreshold={1}
+          onStartReached={() => {
+            if (hasNewer && !loading) loadNewer();
+          }}
+          onStartReachedThreshold={0.2}
+          onScrollBeginDrag={beginDayChipScroll}
+          onScrollEndDrag={endDayChipScroll}
+          onViewableItemsChanged={onViewableItemsChanged}
+          contentContainerStyle={listContentStyle}
+          ListHeaderComponent={listTypingHeader}
+          renderItem={renderItem}
+        />
       ) : (
-        <FlatList
+        <NativeFlatList
           testID="thread-message-list"
           ref={assignListRef}
           data={rows}
           inverted
           // A sent message keeps its optimistic row's key, so settling never remounts it.
-          keyExtractor={(row) => row.message.clientKey ?? row.message.guid}
+          keyExtractor={rowKeyExtractor}
           onEndReached={() => {
             if (hasMore && !loading) loadOlder();
           }}
@@ -753,7 +748,7 @@ const ThreadBody = memo(function ThreadBody({
           // on keyboardWillChangeFrame/WillHide, so it desyncs mid-gesture and
           // strands the composer above a gap. Interactive needs the composer on
           // react-native-keyboard-controller first.
-          keyboardDismissMode={Platform.OS === "web" ? "none" : "on-drag"}
+          keyboardDismissMode="on-drag"
           keyboardShouldPersistTaps="handled"
           onScrollToIndexFailed={({ index, averageItemLength }) => {
             listRef.current?.scrollToOffset({ offset: index * averageItemLength, animated: false });
@@ -765,10 +760,8 @@ const ThreadBody = memo(function ThreadBody({
           onMomentumScrollEnd={endDayChipScroll}
           onViewableItemsChanged={onViewableItemsChanged}
           viewabilityConfig={viewabilityConfig}
-          contentContainerStyle={headerChat
-            ? { paddingVertical: 16, paddingHorizontal: Math.max(COLUMN_PAD, (paneW - TriageGeometry.threadMaxWidth) / 2) }
-            : { paddingVertical: 10, paddingHorizontal: PHONE_PAD }}
-          ListHeaderComponent={<PeerTyping conversationId={conversationId} />}
+          contentContainerStyle={listContentStyle}
+          ListHeaderComponent={listTypingHeader}
           renderItem={renderItem}
         />
       )}
@@ -785,33 +778,27 @@ const ThreadBody = memo(function ThreadBody({
         </View>
       )}
       <ToastAnchor active={toastActive}>
-        {conversation ? <Composer
-          key={conversationId}
-          strip={besideThread ? undefined : <StateStrip conversationId={conversationId} messages={messages} historyComplete={!hasMore} />}
-          chat={conversation}
-          isGroup={isGroup}
-          participants={participants}
-          replyTo={replyTo}
-          editing={editing}
-          onClearReply={() => setReplyTo(null)}
-          onClearEditing={() => setEditing(null)}
-          onEdit={pend}
-          onOptimistic={(message) => {
-            upsert(message);
-            followSend();
-          }}
-          onSettled={(tempGuid, message) => {
-            replaceTemp(tempGuid, message);
-          }}
-          onSending={followSend}
-          onWithdraw={remove}
-          onSent={(message) => {
-            upsert(message);
-            followSend();
-          }}
-          dropTargetRef={paneRef}
-          onDragActiveChange={setFileDragActive}
-        /> : null}
+        <LoadedMessages.Provider value={loaded}>
+          {conversation ? <SteadyComposer
+            key={conversationId}
+            strip={besideThread ? undefined : strip}
+            chat={conversation}
+            isGroup={isGroup}
+            participants={participants}
+            replyTo={replyTo}
+            editing={editing}
+            onClearReply={clearReply}
+            onClearEditing={clearEditing}
+            onEdit={pend}
+            onOptimistic={showSent}
+            onSettled={replaceTemp}
+            onSending={followSend}
+            onWithdraw={remove}
+            onSent={showSent}
+            dropTargetRef={paneRef}
+            onDragActiveChange={setFileDragActive}
+          /> : null}
+        </LoadedMessages.Provider>
       </ToastAnchor>
       {fileDragActive && (
         <View
@@ -833,6 +820,107 @@ const ThreadBody = memo(function ThreadBody({
 /** Its own component, because the server answers whether somebody types on every open, and mostly says no. */
 function PeerTyping({ conversationId }: { conversationId: ConversationId }) {
   return usePeerTyping(conversationId) ? <View style={styles.typingRow}><TypingIndicator /></View> : null;
+}
+
+interface ThreadHeaderProps {
+  chat: NonNullable<ReturnType<typeof useThread>["headerChat"]>;
+  conversationId: ConversationId;
+  isGroup: boolean;
+  lensLabel: string | undefined;
+  advancedFrom: string | undefined;
+  agentEnabled: boolean;
+  onSearch: () => void;
+  onSent: (message: Message) => void;
+  onClose: (() => void) | undefined;
+}
+
+/** The desk pane's header. Memoized, so an older page of messages does not draw it again. */
+const ThreadHeader = memo(function ThreadHeader({ chat, conversationId, isGroup, lensLabel, advancedFrom, agentEnabled, onSearch, onSent, onClose }: ThreadHeaderProps) {
+  const theme = useTheme();
+  return (
+    <View style={[styles.paneHeader, { borderBottomColor: theme.divider }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={chat.isGroup ? `Group details for ${chat.displayName}` : `Contact details for ${chat.displayName}`}
+        style={styles.paneIdentity}
+        onPress={() => {
+          if (chat.isGroup) {
+            openChatInfo(conversationId);
+          } else {
+            const p = chat.participants[0];
+            if (p) openPersonPane({ address: p.address, name: chat.displayName, backConversation: conversationId });
+          }
+        }}
+      >
+        {lensLabel ? (
+          <>
+            <Text numberOfLines={1} style={[styles.crumb, { color: theme.textSecondary }]}>{lensLabel}</Text>
+            <Text aria-hidden style={[styles.crumbSlash, { color: theme.textTertiary }]}>/</Text>
+          </>
+        ) : null}
+        <ThreadTitle name={chat.displayName} from={advancedFrom} color={theme.text} />
+        <View style={styles.titleSource}>
+          <SourceIcon badge={platformBadge(conversationRoute(chat))} size={15} />
+        </View>
+        {chat.isGroup && chat.participants.length > 0 && !onClose && (
+          <Text numberOfLines={1} style={[styles.peopleCount, { color: theme.textTertiary }]}>
+            {chat.participants.length + 1} people
+          </Text>
+        )}
+      </Pressable>
+      <View style={styles.paneHeaderActions}>
+        {onClose ? (
+          <>
+            <IconButton label="Search conversation" onPress={onSearch} style={styles.headerIconButton}>
+              {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+            </IconButton>
+            <IconButton label="Close thread" onPress={onClose} style={styles.headerIconButton}>
+              {({ active }) => <Ionicons name="close" size={18} color={active ? theme.text : theme.icon} />}
+            </IconButton>
+          </>
+        ) : <>
+        <QueuePosition />
+        <View style={[styles.vsep, { backgroundColor: theme.divider }]} />
+        <FaceTimeButton
+          conversationId={conversationId}
+          isGroup={isGroup}
+          address={isGroup ? null : (chat.participants[0]?.address ?? null)}
+          color={theme.icon}
+          compact
+          onSent={onSent}
+        />
+        <IconButton label="Search conversation" onPress={onSearch} style={styles.headerIconButton}>
+          {({ active }) => <HugeiconsIcon icon={Search01Icon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+        </IconButton>
+        {agentEnabled ? (
+          <IconButton label="Ask the agent (⌘J)" onPress={() => openAgentPane(conversationId)} style={styles.headerIconButton}>
+            {({ active }) => <HugeiconsIcon icon={SparklesIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+          </IconButton>
+        ) : null}
+        <IconButton label="Conversation info" onPress={() => openChatInfo(conversationId)} style={styles.headerIconButton}>
+          {({ active }) => <HugeiconsIcon icon={SidebarRightIcon} size={18} color={active ? theme.text : theme.icon} strokeWidth={1.6} />}
+        </IconButton>
+        </>}
+      </View>
+    </View>
+  );
+});
+
+/**
+ * Everything it is given stays the same while pages load, so it is drawn again only when something in it changes. The
+ * composer stays a plain component inside, because React never updates an effect event that `memo` holds directly
+ * (lib/effect-event-memo.test.ts).
+ */
+const SteadyComposer = memo(function SteadyComposer(props: ComponentProps<typeof Composer>) {
+  return <Composer {...props} />;
+});
+
+/** The loaded messages, for the one line in the composer that reads them. Handed down as a prop they drew all of it again. */
+const LoadedMessages = createContext<{ messages: readonly Message[]; complete: boolean }>({ messages: [], complete: false });
+
+function LoadedStateStrip({ conversationId }: { conversationId: ConversationId }) {
+  const { messages, complete } = useContext(LoadedMessages);
+  return <StateStrip conversationId={conversationId} messages={messages} historyComplete={complete} />;
 }
 
 interface ThreadRowProps {
@@ -908,16 +996,10 @@ const ThreadRow = memo(function ThreadRow({
       </Pressable>
     </View>
   ) : body;
-  return (
-    <Reanimated.View
-      entering={
-        // FadeInUp, not Down: the list is inverted, so each cell carries
-        // scaleY:-1 and a downward animation renders as an upward one.
-        Date.now() - message.dateCreated < 4000
-          ? FadeInUp.springify().damping(22)
-          : undefined
-      }
-    >
+  // Answered once: a row that stopped being new would get another element around it, and its bubble would be built again.
+  const [entering] = useState(() => Date.now() - message.dateCreated < 4000 ? FadeInUp.springify().damping(22) : undefined);
+  const content = (
+    <>
       {row.unreadBoundary && !sinceStart && (
         <View style={styles.unreadDivider}>
           <View style={[styles.unreadLine, { backgroundColor: theme.accent }]} />
@@ -928,19 +1010,16 @@ const ThreadRow = memo(function ThreadRow({
         </View>
       )}
       {row.newDay && !sinceStart && (
-        <Text style={[styles.dayDivider, !desk && styles.dayDividerPhone, { color: theme.textTertiary }]}>
-          {formatThreadTime(message.dateCreated)}
-        </Text>
+        label([styles.dayDivider, !desk && styles.dayDividerPhone, { color: theme.textTertiary }], formatThreadTime(message.dateCreated))
       )}
       {row.since ? (
-        <View
-          style={[
+        box(
+          [
             desk ? styles.sinceRunDesk : styles.sinceRunPhone,
             sinceStart && (desk ? styles.sinceStartDesk : styles.sinceStartPhone),
             { borderLeftColor: theme.turnMark },
-          ]}
-        >
-          {sinceStart && (
+          ],
+          sinceStart && (
             <View style={[styles.sinceLabel, desk ? styles.sinceLabelDesk : styles.sinceLabelPhone]}>
               <Text style={[styles.sinceCount, { color: theme.turn, fontSize: desk ? 11.5 : 13 }]}>
                 {row.since.count} since your reply
@@ -949,12 +1028,15 @@ const ThreadRow = memo(function ThreadRow({
                 {formatThreadTime(message.dateCreated)}
               </Text>
             </View>
-          )}
-          {withThread}
-        </View>
+          ),
+          withThread,
+        )
       ) : withThread}
-    </Reanimated.View>
+    </>
   );
+  // Desktop/web skips empty Reanimated.View wrappers when a message was not fresh as it was first drawn.
+  if (Platform.OS === "web" && !entering) return box(undefined, content);
+  return <Reanimated.View entering={entering}>{content}</Reanimated.View>;
 });
 
 const replies = (count: number) => `${count} ${count === 1 ? "reply" : "replies"}`;

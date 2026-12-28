@@ -20,6 +20,7 @@ import { useWebContextMenu } from "@/lib/use-web-context-menu";
 import { LinkPreviewCard, firstUrl } from "./link-preview-card";
 import { receiptText } from "./message-meta";
 import { reactionGlyph, TAPBACK_EMOJI, TAPBACK_LABEL } from "@/lib/tapbacks";
+import { box, label } from "./mac-lists/view-and-text";
 
 const SPECIAL_META: Record<SpecialContent["kind"], { icon: keyof typeof Ionicons.glyphMap; label: string }> = {
   contact: { icon: "person-circle-outline", label: "Contact card" },
@@ -294,161 +295,142 @@ export const Bubble = memo(function Bubble({
     }, {}),
   );
 
-  return (
-    <View
-      style={{
-        // Tapback chips overhang the bubble top; reserve that headroom so they never slide under the neighbor.
-        marginTop: tapbacks.length > 0 ? 22 : groupStart ? (wide ? 10 : 9) : 3,
-      }}
-    >
-      {groupGutter && groupStart && senderName !== "" && (
-        <Text style={[styles.senderName, { fontSize: wide ? 11.5 : 13, color: theme.textTertiary }]}>{senderName}</Text>
-      )}
+  const receipt = receiptText({ message, isLatestOutgoing, slowSend, showTime });
+  const words = message.text === "" ? null : renderMessageText(
+    message.text,
+    message.mentions ?? [],
+    mine ? theme.onAccent : theme.bubbleTheirsText,
+    mine ? theme.onAccent : theme.accent,
+  );
+  const wordsStyle = {
+    fontSize: wide ? 14 : 17,
+    lineHeight: wide ? 19 : 22,
+    color: mine ? theme.onAccent : theme.bubbleTheirsText,
+    // Break long unbroken strings (URLs) so they never overflow.
+    ...(Platform.OS === "web"
+      ? ({ overflowWrap: "anywhere", wordBreak: "break-word" } as object)
+      : {}),
+  };
 
-      {message.replyToPreview !== null && (
-        <View
-          style={[
-            styles.quote,
-            {
-              borderLeftColor: theme.dividerStrong,
-              alignSelf: mine ? "flex-end" : "flex-start",
-              marginLeft: groupGutter ? AVATAR + GUTTER_GAP : 0,
-            },
-          ]}
-        >
-          <Text numberOfLines={2} style={{ fontSize: wide ? 12.5 : 15, color: theme.textSecondary }}>
-            {message.replyToFromMe && <Text style={{ fontWeight: "600", color: theme.text }}>You </Text>}
-            {message.replyToPreview || "Original message"}
-          </Text>
-        </View>
-      )}
+  return box(
+    {
+      // Tapback chips overhang the bubble top; reserve that headroom so they never slide under the neighbor.
+      marginTop: tapbacks.length > 0 ? 22 : groupStart ? (wide ? 10 : 9) : 3,
+    },
+    groupGutter && groupStart && senderName !== ""
+      ? label([styles.senderName, { fontSize: wide ? 11.5 : 13, color: theme.textTertiary }], senderName) : null,
 
-      <View
-        style={{
-          flexDirection: "row",
-          justifyContent: mine ? "flex-end" : "flex-start",
-          alignItems: "flex-end",
-          gap: GUTTER_GAP,
-        }}
-      >
-        {/* Avatar gutter only in group threads; Apple shows none in 1:1 DMs. */}
-        {groupGutter && (
-          <View style={{ width: AVATAR }}>
-            {groupEnd && (
-              <PersonAvatar address={message.sender?.address ?? null} name={senderName} size={AVATAR} />
-            )}
-          </View>
-        )}
+    message.replyToPreview !== null ? box(
+      [
+        styles.quote,
+        {
+          borderLeftColor: theme.dividerStrong,
+          alignSelf: mine ? "flex-end" : "flex-start",
+          marginLeft: groupGutter ? AVATAR + GUTTER_GAP : 0,
+        },
+      ],
+      <Text numberOfLines={2} style={{ fontSize: wide ? 12.5 : 15, color: theme.textSecondary }}>
+        {message.replyToFromMe && <Text style={{ fontWeight: "600", color: theme.text }}>You </Text>}
+        {message.replyToPreview || "Original message"}
+      </Text>,
+    ) : null,
 
-        <View style={{ maxWidth: bubbleMaxWidth, alignItems: mine ? "flex-end" : "flex-start", gap: 4 }}>
-          {/* Media and link cards render bare, no colored bubble around them. */}
-          {message.attachments.length > 0 && (
-            <Attachments message={message} conversationId={conversationId} mine={mine} paneWidth={paneWidth} />
-          )}
-          {url && <LinkPreviewCard url={url} mine={mine} />}
+    box(
+      {
+        flexDirection: "row",
+        justifyContent: mine ? "flex-end" : "flex-start",
+        alignItems: "flex-end",
+        gap: GUTTER_GAP,
+      },
+      // Avatar gutter only in group threads; Apple shows none in 1:1 DMs.
+      groupGutter ? box({ width: AVATAR }, groupEnd ? <PersonAvatar address={message.sender?.address ?? null} name={senderName} size={AVATAR} /> : null) : null,
 
-          <View>
-            {(message.text !== "" || special) && (
-              <Pressable
-                ref={contextRef as never}
-                testID="message-bubble"
-                role="button"
-                aria-label={`${mine ? "You" : senderName || "Them"}: ${message.text || "attachment"}`}
-                onPress={() => setShowTime((v) => !v)}
-                onLongPress={() => onLongPress(message)}
-                delayLongPress={280}
-                style={[
-                  styles.bubble,
-                  wide ? styles.bubbleDesk : styles.bubblePhone,
-                  mine
-                    ? { backgroundColor: mineColor, borderColor: mineColor }
-                    : { backgroundColor: theme.bubbleTheirs, borderColor: theme.bubbleTheirsBorder },
-                  !groupEnd && (mine ? styles.runBelowMine : styles.runBelowTheirs),
-                  !groupStart && (mine ? styles.runAboveMine : styles.runAboveTheirs),
-                  highlighted && { borderWidth: 2, borderColor: theme.accent },
-                ]}
-              >
-                {special && <SpecialCard special={special} mine={mine} />}
-                {message.text !== "" && (
-                  <Text
-                    selectable
-                    style={{
-                      fontSize: wide ? 14 : 17,
-                      lineHeight: wide ? 19 : 22,
-                      color: mine ? theme.onAccent : theme.bubbleTheirsText,
-                      // Break long unbroken strings (URLs) so they never overflow.
-                      ...(Platform.OS === "web"
-                        ? ({ overflowWrap: "anywhere", wordBreak: "break-word" } as object)
-                        : {}),
-                    }}
-                  >
-                    {renderMessageText(
-                      message.text,
-                      message.mentions ?? [],
-                      mine ? theme.onAccent : theme.bubbleTheirsText,
-                      mine ? theme.onAccent : theme.accent,
-                    )}
-                  </Text>
-                )}
-              </Pressable>
-            )}
-          </View>
+      box(
+        { maxWidth: bubbleMaxWidth, alignItems: mine ? "flex-end" : "flex-start", gap: 4 },
+        // Media and link cards render bare, no colored bubble around them.
+        message.attachments.length > 0 ? <Attachments message={message} conversationId={conversationId} mine={mine} paneWidth={paneWidth} /> : null,
+        url ? <LinkPreviewCard url={url} mine={mine} /> : null,
 
-          {notDelivered ? (
-            <View style={styles.failedRow}>
-              <Text style={[styles.failedLabel, { color: theme.destructive }]}>{delivery === "notSent" ? "Not sent" : "Not delivered"}</Text>
+        box(
+          undefined,
+          message.text !== "" || special ? (
+            <Pressable
+              ref={contextRef as never}
+              testID="message-bubble"
+              role="button"
+              aria-label={`${mine ? "You" : senderName || "Them"}: ${message.text || "attachment"}`}
+              onPress={() => setShowTime((v) => !v)}
+              onLongPress={() => onLongPress(message)}
+              delayLongPress={280}
+              style={[
+                styles.bubble,
+                wide ? styles.bubbleDesk : styles.bubblePhone,
+                mine
+                  ? { backgroundColor: mineColor, borderColor: mineColor }
+                  : { backgroundColor: theme.bubbleTheirs, borderColor: theme.bubbleTheirsBorder },
+                !groupEnd && (mine ? styles.runBelowMine : styles.runBelowTheirs),
+                !groupStart && (mine ? styles.runAboveMine : styles.runAboveTheirs),
+                highlighted && { borderWidth: 2, borderColor: theme.accent },
+              ]}
+            >
+              {special && <SpecialCard special={special} mine={mine} />}
+              {typeof words === "string"
+                ? label(wordsStyle, words, true)
+                : words && <Text selectable style={wordsStyle}>{words}</Text>}
+            </Pressable>
+          ) : null,
+        ),
+
+        notDelivered ? (
+          <View style={styles.failedRow}>
+            <Text style={[styles.failedLabel, { color: theme.destructive }]}>{delivery === "notSent" ? "Not sent" : "Not delivered"}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Retry sending"
+              onPress={() => onRetry(message)}
+              hitSlop={6}
+              style={({ hovered, pressed }) => [(hovered || pressed) && { opacity: HOVER_DIM }]}
+            >
+              <Text style={[styles.failedAction, { color: theme.text }]}>Retry</Text>
+            </Pressable>
+            {onSendAsText && delivery === "failed" && (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Retry sending"
-                onPress={() => onRetry(message)}
+                onPress={() => onSendAsText(message)}
                 hitSlop={6}
                 style={({ hovered, pressed }) => [(hovered || pressed) && { opacity: HOVER_DIM }]}
               >
-                <Text style={[styles.failedAction, { color: theme.text }]}>Retry</Text>
+                <Text style={[styles.failedAction, { color: theme.text }]}>Send as text</Text>
               </Pressable>
-              {onSendAsText && delivery === "failed" && (
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={() => onSendAsText(message)}
-                  hitSlop={6}
-                  style={({ hovered, pressed }) => [(hovered || pressed) && { opacity: HOVER_DIM }]}
-                >
-                  <Text style={[styles.failedAction, { color: theme.text }]}>Send as text</Text>
-                </Pressable>
-              )}
-            </View>
-          ) : delivery === "uncertain" ? (
-            <Text style={[styles.meta, caption]}>May not have delivered</Text>
-          ) : message.sendState === "queued" ? (
-            <QueuedReceipt message={message} onCancel={onCancel} onWaiting={setWaited} style={[styles.meta, caption]}
-              text={receiptText({ message, isLatestOutgoing, slowSend, showTime })} />
-          ) : (
-            <Receipt style={[styles.meta, caption]} text={receiptText({ message, isLatestOutgoing, slowSend, showTime })} />
-          )}
-          {/* Anchored to the whole message, so a media-only message still wears its tapbacks on top. */}
-          {tapbacks.length > 0 && (
-            <View style={[styles.reactionRow, mine ? { left: -18 } : { right: -14 }]}>
-              {tapbacks.map(([glyph, count]) => (
-                <Pressable
-                  key={glyph}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${TAPBACK_LABEL_BY_GLYPH.get(glyph) ?? glyph}${count > 1 ? `, ${count}` : ""}`}
-                  onPress={() => onShowReactions(message)}
-                  style={[styles.reactionChip, { backgroundColor: theme.tapbackBg, borderColor: theme.tapbackBorder }]}
-                >
-                  <Text style={{ fontSize: 12 }}>{glyph}</Text>
-                  {count > 1 && <Text style={[styles.reactionCount, { color: theme.textSecondary }]}>{count}</Text>}
-                </Pressable>
-              ))}
-            </View>
-          )}
-        </View>
+            )}
+          </View>
+        ) : delivery === "uncertain" ? (
+          label([styles.meta, caption], "May not have delivered")
+        ) : message.sendState === "queued" ? (
+          <QueuedReceipt message={message} onCancel={onCancel} onWaiting={setWaited} style={[styles.meta, caption]}
+            text={receipt} />
+        ) : receipt === null ? null : label([styles.meta, caption], receipt),
+        // Anchored to the whole message, so a media-only message still wears its tapbacks on top.
+        tapbacks.length > 0 ? box(
+          [styles.reactionRow, mine ? { left: -18 } : { right: -14 }],
+          ...tapbacks.map(([glyph, count]) => (
+            <Pressable
+              key={glyph}
+              accessibilityRole="button"
+              accessibilityLabel={`${TAPBACK_LABEL_BY_GLYPH.get(glyph) ?? glyph}${count > 1 ? `, ${count}` : ""}`}
+              onPress={() => onShowReactions(message)}
+              style={[styles.reactionChip, { backgroundColor: theme.tapbackBg, borderColor: theme.tapbackBorder }]}
+            >
+              <Text style={{ fontSize: 12 }}>{glyph}</Text>
+              {count > 1 && <Text style={[styles.reactionCount, { color: theme.textSecondary }]}>{count}</Text>}
+            </Pressable>
+          )),
+        ) : null,
+      ),
 
-        {notDelivered && (
-          <Ionicons name="alert-circle-outline" size={20} color={theme.destructive} style={styles.failedIcon} accessibilityElementsHidden />
-        )}
-      </View>
-    </View>
+      notDelivered
+        ? <Ionicons name="alert-circle-outline" size={20} color={theme.destructive} style={styles.failedIcon} accessibilityElementsHidden /> : null,
+    ),
   );
 });
 

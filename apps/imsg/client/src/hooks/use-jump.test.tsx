@@ -1,16 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
-import { act, createElement } from "react";
+import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { ConversationId, Message } from "@shared/types";
+import { pendingGuid } from "@shared/pending-send";
+import type { ChatSummary, ConversationId, Message } from "@shared/types";
 import { createCopyRuntime } from "@/device-copy/boot";
 import type { Answer, Question } from "@/device-copy/port";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
-import { pendingSends } from "@/lib/pending-sends";
+import { pendingSends, useDirectoryWithPendingSends } from "@/lib/pending-sends";
 import { ChatDirectoryContext } from "./use-chat-directory";
 import { useJump } from "./use-jump";
-import { useMessages, type JumpTarget } from "./use-messages";
+import { useMessages, type JumpTarget, type ThreadMessages } from "./use-messages";
 
 const CONVERSATION = "conv-jump" as ConversationId;
 const row = (at: number) => ({
@@ -78,3 +80,74 @@ test("a message sent from an old search hit shows under the newest ones, and the
     dom.window.close();
   }
 });
+
+const listed: ChatSummary = {
+  conversationId: CONVERSATION, route: { platform: "imessage", accountId: null, imessage: { chatGuid: "chat" } }, displayName: "Listed",
+  kind: "dm", isGroup: false, known: true, isSpam: false, participants: [], unreadCount: 0, firstUnreadAt: null,
+  lastMessage: { guid: "m-300", text: "m-300", dateCreated: 300, isFromMe: false, senderName: null, hasAttachments: false },
+  flags: { unresponded: true, waiting: false, unread: false, mutedUnresponded: false, pinned: false },
+};
+const chats = [listed];
+
+for (const kind of ["file", "text"] as const) {
+  test(`a ${kind} sent from a search hit shows at once under the newest messages, with the server still to answer`, async () => {
+    const dom = new JSDOM("<div id='root'></div>");
+    const before = { window: globalThis.window, document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
+    Object.assign(globalThis, { window: dom.window, document: dom.window.document, requestAnimationFrame: (run: FrameRequestCallback) => { run(0); return 1; } });
+    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+    const pageAround = newestFirst.slice(0, 71).reverse();
+    const newestPage = newestFirst.slice(0, 40).reverse();
+    // The server has answered for the page around the hit and for the newest page, and says nothing more.
+    const held = (ref: FunctionReference<"query">, args: { around?: number; before?: number }) => {
+      if (getFunctionName(ref) !== "comma/history:messageWindow") return undefined;
+      if (args.around === 270) return pageAround;
+      return args.before === 301 ? newestPage : undefined;
+    };
+    const client = { watchQuery: (ref: FunctionReference<"query">, args: { around?: number; before?: number }) =>
+      ({ onUpdate: () => () => undefined, localQueryResult: () => held(ref, args), journal: () => undefined }) } as unknown as ConvexReactClient;
+    let thread!: ThreadMessages;
+    let leave!: () => void;
+    /** What was on screen after each draw since the hit was left. */
+    const drawn: string[][] = [];
+    const opened = { guid: "m-270", dateCreated: 270 };
+    function Thread() {
+      const jump = useJump(opened);
+      thread = useMessages(CONVERSATION, jump.target);
+      leave = jump.leave;
+      useEffect(() => { if (!jump.target) drawn.push(thread.messages.map((message) => message.guid)); });
+      return null;
+    }
+    const Directory = ({ children }: { children?: ReactNode }) =>
+      createElement(ChatDirectoryContext.Provider, { value: useDirectoryWithPendingSends(chats) }, children);
+    const root = createRoot(dom.window.document.getElementById("root")!);
+    const bubble = (key: string): Message => ({ ...(thread.messages[0] as Message), guid: pendingGuid(key), clientKey: key, text: "", isFromMe: true, dateCreated: 9_000, sendState: "sending" });
+    try {
+      await act(async () => { root.render(createElement(ConvexProvider, { client }, createElement(Directory, null, createElement(Thread)))); });
+      expect(thread.messages.some((message) => message.guid === "m-270")).toBe(true);
+      // The composer holds on to these while it uploads, through the draw that leaves the hit.
+      const { upsert, replaceTemp, remove } = thread;
+      const sent = bubble("one");
+      await act(async () => {
+        if (kind === "file") upsert(sent);
+        else pendingSends.upsert(CONVERSATION, sent);
+        leave();
+      });
+      expect(drawn.length).toBeGreaterThan(0);
+      for (const guids of drawn) expect(guids.slice(-2)).toEqual(["m-300", sent.guid]);
+      if (kind === "text") return;
+
+      const landed = { ...sent, guid: "real-one", sendState: undefined, dateCreated: 9_001 };
+      await act(async () => { replaceTemp(sent.guid, landed); });
+      expect(thread.messages.slice(-2).map((message) => message.guid)).toEqual(["m-300", "real-one"]);
+      const failed = bubble("two");
+      await act(async () => { upsert(failed); });
+      expect(thread.messages.at(-1)?.guid).toBe(failed.guid);
+      await act(async () => { remove(failed.guid); });
+      expect(thread.messages.slice(-2).map((message) => message.guid)).toEqual(["m-300", "real-one"]);
+    } finally {
+      await act(async () => { root.unmount(); });
+      Object.assign(globalThis, before);
+      dom.window.close();
+    }
+  });
+}

@@ -14,6 +14,11 @@ import { join } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
 
 /**
+ * 2026-12-24, the Mac's own lists (rung 9): the toolkit's list left the first visit, because a conversation and the
+ * conversation list no longer draw it. 202,696 bytes brotli, plus about 1%. It has a file of its own, toolkit-list
+ * (13,865 bytes), which Mail, Contacts, Search and Forward load along with themselves, and the contact picker with its
+ * menu. __common is 31,563.
+ *
  * 2026-12-11, NBR H7 (defer Metro's async-only __common chunk via post-export.ts + async-require.web.ts,
  * splitting UnknownSenderBanner behind its own lazy chunk so entry has zero static deps on __common):
  * 209,974 bytes brotli (-56.5% vs 483,164 baseline), plus ~1%.
@@ -45,7 +50,7 @@ import { brotliCompressSync, constants } from "node:zlib";
  * new email landed: Mail's agent pane wiring and the new-email command sit in the shell. Milad judged the
  * ceiling arbitrary next to feature work and approved raising it; the composer's picker and uploader stay lazy.
  */
-const CEILING_BYTES = 212_500;
+const CEILING_BYTES = 204_800;
 const DEFERRED_COMMON_CEILING_BYTES = 32_000;
 
 const exportDirectory = process.env.IMSG_BUNDLE_DIR ?? join(import.meta.dir, "../e2e/fixture/dist");

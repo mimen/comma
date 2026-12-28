@@ -9,11 +9,11 @@ import { messageToMessage, type ConvexMessage } from "@/lib/convex-adapters";
 import { askCopy, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
 import { messageWindow, type MessageWindowArgs } from "@/lib/history-api";
 import { mergeWindow, reconcileWindow } from "@/lib/message-window";
-import { settleTemp, upsertMessage } from "@/lib/thread-order";
+import { upsertMessage } from "@/lib/thread-order";
 import { afterPaint } from "@/lib/after-paint";
 import { markOpenRendered, markOpenStart } from "@/lib/open-timing";
 
-export function useMessageWindow(conversationId: ConversationId | null, target: JumpTarget | null): UseMessagesResult {
+export function useMessageWindow(conversationId: ConversationId | null, target: JumpTarget | null): UseMessagesResult & { upsert: (message: Message) => void } {
   const convexClient = useConvex();
   const link = useCopyLink();
   const copyStatus = useCopyStatus();
@@ -164,12 +164,10 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
   const loadOlder = useCallback(() => load("before"), [load]);
   const loadNewer = useCallback(() => load("after"), [load]);
   const upsert = useCallback((message: Message) => setMessages((current) => upsertMessage(current, message)), []);
-  const replaceTemp = useCallback((tempGuid: string, message: Message) => setMessages((current) => settleTemp(current, tempGuid, message)), []);
-  const remove = useCallback((guid: string) => setMessages((current) => current.filter((message) => message.guid !== guid)), []);
   const noop = useCallback(() => undefined, []);
   return {
     messages, loading: conversationId !== null && batch === undefined, failed: false,
-    retry: noop, hasMore, hasNewer, loadOlder, loadNewer, upsert, replaceTemp, remove,
+    retry: noop, hasMore, hasNewer, loadOlder, loadNewer, upsert,
     newestMessages: [],
   };
 }

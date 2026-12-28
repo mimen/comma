@@ -53,6 +53,12 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     return context.resolveRequest(context, path.resolve(__dirname, "src/lib/convex.fixture.ts"), platform);
   }
   const resolved = context.resolveRequest(context, moduleName, platform);
+  // The gesture library imports the list only to ask "is this a FlatList?". That would pull the list out of its own file
+  // (components/shared-list.web.ts) into the script every conversation waits for.
+  if (platform === "web" && /\/react-native-gesture-handler\/.+\/findNodeHandle\.web\.[jt]s$/.test(context.originModulePath) &&
+      resolved.type === "sourceFile" && resolved.filePath.endsWith("/react-native-web/dist/exports/FlatList/index.js")) {
+    return context.resolveRequest(context, path.resolve(__dirname, "src/lib/web-shims/flat-list-check.web.ts"), platform);
+  }
   if (fixtures && resolved.type === "sourceFile" && Object.hasOwn(fixtures, resolved.filePath)) {
     return context.resolveRequest(context, fixtures[resolved.filePath], platform);
   }

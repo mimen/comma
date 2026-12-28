@@ -219,8 +219,21 @@ test("cold offline launch opens Comma with its saved list and every screen never
     const alexRow = offlinePage.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first();
     await expect(alexRow).toBeVisible({ timeout: 15_000 });
 
-    // 1. Details (never visited online).
+    // The list that only Mail, Contacts, Search, Forward and the contact picker draw is a file of its own (shared-list.web.ts).
+    const listFile = offlinePage.waitForResponse((response) => /\/toolkit-list-[0-9a-f]+\.js$/.test(response.url()));
+
+    // 0. The contact picker (never opened online).
     await alexRow.click();
+    await offlinePage.getByRole("button", { name: "Add attachment" }).click();
+    expect((await listFile).fromServiceWorker(), "the list's file was saved with the rest of the app").toBe(true);
+    await offlinePage.getByText("Contact", { exact: true }).click();
+    const picker = offlinePage.getByText("Send Contact", { exact: true }).locator("..");
+    await expect(picker).toBeVisible();
+    await expect.poll(() => picker.evaluate((card) => [...card.children].some((child) => getComputedStyle(child).overflowY === "auto")), "the picker has its list").toBe(true);
+    await offlinePage.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+
+    // 1. Details (never visited online).
     await offlinePage.getByRole("button", { name: "Conversation info" }).click();
     await expect(offlinePage.getByText("Details", { exact: true }).first()).toBeVisible();
 

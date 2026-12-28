@@ -87,3 +87,132 @@ test("Convex updates edit and retract a confirmed send without reviving its opti
   await expect(thread.getByText("Edited in Convex", { exact: true })).toHaveCount(0);
   await expect(thread.getByText("A live query send", { exact: true })).toHaveCount(0);
 });
+
+interface RowsSeen {
+  /** Frames in which a message was new or had changed its height. */
+  looks: number;
+  /** The widest gap or overlap between two messages, in pixels. */
+  worst: number;
+  /** Draws the list made before the paint, to put a height right. */
+  draws: number;
+  /** How often the browser put off a size change to the next frame. */
+  loops: number;
+  /** Every width the messages were shown at. */
+  widths: number[];
+}
+
+/**
+ * Watches the messages of the open thread at the moment before each paint. Size observers run after the layout, in the
+ * order they were made, and then the frame is painted. The list's own came first, so a later one sees the messages where
+ * the reader does. Call it before the page loads.
+ */
+async function watchMessages(page: Page): Promise<{ seen(): Promise<RowsSeen>; reset(): Promise<void> }> {
+  await page.addInitScript(() => {
+    const seen = { looks: 0, worst: 0, draws: 0, loops: 0, widths: [] as number[] };
+    (window as unknown as { __rows: typeof seen }).__rows = seen;
+    const LIST = '[data-testid="thread-message-list"]';
+    const Real = window.ResizeObserver;
+    const changes = new MutationObserver(() => undefined);
+    window.ResizeObserver = class extends Real {
+      constructor(run: ResizeObserverCallback) {
+        super((entries, self) => {
+          const list = entries.map(({ target }) => target.matches("[data-mac-row-key]") ? target.closest(LIST) : null).find(Boolean);
+          if (!list) return run(entries, self);
+          // What the list draws before this callback returns is a draw that the reader's frame waits for.
+          changes.observe(list, { childList: true, subtree: true, attributes: true });
+          run(entries, self);
+          if (changes.takeRecords().length > 0) seen.draws++;
+          changes.disconnect();
+        });
+      }
+    };
+    window.addEventListener("error", (event) => { if (event.message.includes("ResizeObserver loop")) seen.loops++; });
+
+    const look = (): void => {
+      const rows = [...document.querySelectorAll(`${LIST} [data-mac-row-key]`)].map((row) => row.getBoundingClientRect()).sort((x, y) => x.top - y.top);
+      seen.looks++;
+      for (const { width } of rows) if (width > 0 && !seen.widths.includes(Math.round(width))) seen.widths.push(Math.round(width));
+      for (let i = 1; i < rows.length; i++) seen.worst = Math.max(seen.worst, Math.abs(Math.round(rows[i]!.top - rows[i - 1]!.bottom)));
+    };
+    // One for each list, made with its first message, which is after the list made its own.
+    const last = new WeakMap<Element, ResizeObserver>();
+    const known = new WeakSet<Element>();
+    new MutationObserver(() => {
+      for (const row of document.querySelectorAll(`${LIST} [data-mac-row-key]`)) {
+        if (known.has(row)) continue;
+        known.add(row);
+        const list = row.closest(LIST)!;
+        if (!last.has(list)) last.set(list, new Real(look));
+        last.get(list)!.observe(row);
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+  return {
+    seen: () => page.evaluate(() => ({ ...(window as unknown as { __rows: RowsSeen }).__rows })),
+    reset: () => page.evaluate(() => { Object.assign((window as unknown as { __rows: RowsSeen }).__rows, { looks: 0, worst: 0, draws: 0, loops: 0, widths: [] }); }),
+  };
+}
+
+const long = (i: number) => `Long ${i}. ${"Made-up words that wrap over several lines. ".repeat(8)}`;
+
+test("the next conversation opens without a second draw for a message's height, and a send leaves no gap in any frame", async ({ desk }) => {
+  const page = desk.page;
+  for (let i = 1; i <= 8; i++) await desk.receive(desk.chats.needs, i % 4 === 0 ? long(i) : `Short ${i}`, "+16195550101");
+  await desk.receive(NINA, long(1), NINA_ADDRESS);
+  const rows = await watchMessages(page);
+  await page.goto(`/c/${fixtureConversationId(NINA)}`, { waitUntil: "domcontentloaded" });
+  const list = page.getByTestId("thread-message-list");
+  await expect(list.getByText(/^Long 1\./)).toBeInViewport();
+  await openView(page, "All");
+  await page.waitForTimeout(500);
+  const first = await rows.seen();
+  expect(first.worst, "pixels between two messages as the first conversation opened").toBe(0);
+  expect(first.widths, "widths its messages were shown at").toHaveLength(1);
+
+  await rows.reset();
+  await page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).click();
+  await expect(list.getByText(/^Long 8\./)).toBeInViewport();
+  // The line above the first message not answered yet. It goes with the send, and every message below it moves up.
+  await expect(list.getByText("9 since your reply", { exact: true })).toBeAttached();
+  await page.waitForTimeout(500);
+  const opened = await rows.seen();
+  expect(opened.looks).toBeGreaterThan(0);
+  expect(opened.worst, "pixels between two messages while it opened").toBe(0);
+  expect(opened.widths, "widths its messages were shown at").toHaveLength(1);
+  expect(opened.draws, "draws made to put a height right while it opened").toBe(0);
+
+  await rows.reset();
+  const composer = page.getByPlaceholder("iMessage");
+  await composer.fill("On my way");
+  await composer.press("Enter");
+  await expect(list.getByText("On my way", { exact: true })).toBeInViewport();
+  await expect(list.getByText("Sent", { exact: true })).toBeInViewport();
+  await expect(list.getByText(/since your reply$/)).toHaveCount(0);
+  const sent = await rows.seen();
+  expect(sent.looks, "times a message changed its height").toBeGreaterThan(1);
+  expect(sent.worst, "pixels between two messages, in the worst frame of the send").toBe(0);
+});
+
+test("messages that all change height together, as the window gets narrower and wider, show no gap either", async ({ desk }) => {
+  const page = desk.page;
+  for (let i = 1; i <= 24; i++) await desk.receive(desk.chats.needs, long(i), "+16195550101");
+  const rows = await watchMessages(page);
+  await page.goto(`/c/${fixtureConversationId(desk.chats.needs)}`, { waitUntil: "domcontentloaded" });
+  const list = page.getByTestId("thread-message-list");
+  await expect(list.getByText(/^Long 24\./)).toBeInViewport();
+  // It moves on to the oldest unread message by itself.
+  const message = list.getByText(/^Long 3\./);
+  await expect(message).toBeInViewport();
+  await page.waitForTimeout(500);
+  const height = () => message.evaluate((text) => text.getBoundingClientRect().height);
+  const wide = await height();
+  await rows.reset();
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect.poll(height).toBeGreaterThan(wide);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(height).toBe(wide);
+  await page.waitForTimeout(200);
+  const seen = await rows.seen();
+  expect(seen.looks).toBeGreaterThan(1);
+  expect(seen.worst, "pixels between two messages, in the worst frame").toBe(0);
+});

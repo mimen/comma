@@ -1,5 +1,5 @@
 /** Waiting sends on the device when its database fails: WebKit closes it, and can end it again while it is opened anew. */
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import type { ConversationId } from "@shared/types";
 import { fakeClock } from "@/device-copy/clock.fixture";
@@ -15,13 +15,19 @@ mock.module("@react-native-async-storage/async-storage", () => ({ default: {
   removeItem: async (name: string) => { plain.delete(name); }, getAllKeys: async () => [...plain.keys()],
 } }));
 
+/** Starts of Comma whose sending code is still loading the store it keeps sends in. That is real time too. */
+let loading = 0;
+const sealedItems = await import("./sealed-items");
+const { sealedItems: open } = sealedItems;
+mock.module("./sealed-items", () => ({ ...sealedItems, sealedItems: (...args: Parameters<typeof open>) => { loading--; return open(...args); } }));
+
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 const ALEX = "conv-alex" as ConversationId;
 const alex = { conversationId: ALEX, isGroup: false, route: { platform: "imessage" as const, accountId: null, imessage: { chatGuid: "iMessage;-;+16195550101" } } };
 const before = new Map(["indexedDB", "window", "document", "navigator", "setTimeout", "clearTimeout"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
 const setGlobal = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
-const { setTimeout: realTimeout } = globalThis;
+const { setTimeout: realTimeout, clearTimeout: realClear } = globalThis;
 const { now: realNow } = Date;
 /** Not Bun's: 1.3 fakes a `setTimeout` kept from before too, and one moved on by more than the machine has been running, as on GitHub, never rests again. */
 let clock = fakeClock();
@@ -31,9 +37,11 @@ beforeEach(() => {
   clock = fakeClock();
   Date.now = () => clock.now();
   setGlobal("setTimeout", (run: () => void, ms = 0) => clock.after(ms, run));
-  setGlobal("clearTimeout", (clear?: () => void) => clear?.());
+  // Another file can have left a Convex client running, which clears timers it set before this clock was there.
+  setGlobal("clearTimeout", (timer?: (() => void) | ReturnType<typeof setTimeout>) => { if (typeof timer === "function") timer(); else realClear(timer); });
   idb = fakeIndexedDb();
   sent = [];
+  loading = 0;
   plain.clear();
   plainIsFull = false;
   setGlobal("indexedDB", idb.api);
@@ -46,22 +54,36 @@ afterEach(() => {
 });
 
 let starts = 0;
+/** Another window beside the ones there are. Every test has it keep or restore a send, which is when it loads its store. */
+async function openWindow() {
+  loading++;
+  return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+}
 /** Comma as it starts. Whatever an earlier one still had to do is gone with it. */
 async function start() {
   clock = fakeClock(clock.now());
-  return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+  return openWindow();
 }
 const client = (isWebSocketConnected: boolean) => ({
   connectionState: () => ({ isWebSocketConnected }), subscribeToConnectionState: () => () => undefined,
   mutation: async (ref: FunctionReference<"mutation">, args: { payload?: { text: string } }) => { sent.push(`${getFunctionName(ref)} ${args.payload?.text}`); return "a command"; },
   watchQuery: () => ({ localQueryResult: () => null, onUpdate: () => () => undefined }),
 }) as unknown as SendClient;
-/** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
+/** Sealing takes the engine real time, and on a busy machine more than any pause here allows for, so what is under way is counted. */
+let sealing = 0;
+const { subtle } = crypto;
+const sealers = ["encrypt", "decrypt", "importKey"] as const;
+for (const name of sealers) {
+  const run = subtle[name].bind(subtle) as (...args: unknown[]) => Promise<unknown>;
+  Object.defineProperty(subtle, name, { configurable: true, value: (...args: unknown[]) => { sealing++; return run(...args).finally(() => { sealing--; }); } });
+}
+afterAll(() => { for (const name of sealers) Reflect.deleteProperty(subtle, name); });
+/** Until everything has run that waits for no clock. */
 const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), clock.waiting()]);
   for (let before = seen(), still = 0; still < 20; still++) {
     await new Promise((resolve) => realTimeout(resolve, 2));
-    if (before !== seen()) [before, still] = [seen(), 0];
+    if (loading > 0 || sealing > 0 || before !== seen()) [before, still] = [seen(), 0];
   }
 };
 const pass = async (ms: number) => { clock.advance(ms); await settled(); };
@@ -123,7 +145,7 @@ test("a window that waited behind the one that cancelled doesn't send either, wh
   } } });
   const first = await start();
   await waits(first, "taken back");
-  const second = (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+  const second = await openWindow();
   await second.restore(client(true));
   await settled();
   expect(waiting).toHaveLength(1);

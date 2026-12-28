@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "oxc"],
-  "jsPlugins": ["./lint/design-tokens.js", "./lint/device-copy-reads.js"],
+  "jsPlugins": ["./lint/design-tokens.js", "./lint/device-copy-reads.js", "./lint/mac-lists-boundary.js"],
   "rules": {
     "react/rules-of-hooks": "error",
     "react/only-export-components": ["warn", { "allowConstantExport": true }],
@@ -14,7 +14,16 @@
     },
     {
       "files": ["client/src/**"],
-      "rules": { "device-copy-reads/no-direct-convex-reads": "error", "device-copy-reads/no-direct-copy-asks": "error" }
+      "rules": { "device-copy-reads/no-direct-convex-reads": "error", "device-copy-reads/no-direct-copy-asks": "error", "mac-lists-boundary/only-two-lists": "error", "mac-lists-boundary/one-shared-list": "error" }
+    },
+    {
+      "files": [
+        "client/src/components/mac-lists/**",
+        "client/src/components/**/*.web.{ts,tsx}",
+        "client/src/components/**/*.mac.tsx",
+        "client/src/components/**/*.desktop.tsx"
+      ],
+      "rules": { "mac-lists-boundary/no-business-logic": "error" }
     }
   ]
 }
