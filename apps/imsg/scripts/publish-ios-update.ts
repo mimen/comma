@@ -13,7 +13,7 @@ export type IosReleasePlan =
   | { readonly kind: "publish"; readonly buildId: string; readonly expiresAt: string | null }
   | { readonly kind: "publish-expired"; readonly buildId: string; readonly expiredAt: string }
   | { readonly kind: "wait"; readonly buildId: string }
-  | { readonly kind: "build" };
+  | { readonly kind: "needs-build" };
 
 const IN_FLIGHT = new Set(["NEW", "IN_QUEUE", "IN_PROGRESS", "PENDING"]);
 
@@ -44,7 +44,7 @@ export function planIosRelease(
   if (expiredFinished?.expirationDate) {
     return { kind: "publish-expired", buildId: expiredFinished.id, expiredAt: expiredFinished.expirationDate };
   }
-  return { kind: "build" };
+  return { kind: "needs-build" };
 }
 
 const PROFILE = "production";
@@ -80,7 +80,10 @@ function eas(args: readonly string[], env: Record<string, string>): string {
   return result.stdout.toString().trim();
 }
 
-function main(sourceSha: string): void {
+/** Asks for the build that `needs-build` calls for. Only a person passes it: an iPhone build is never a side effect of a merge. */
+const START_BUILD = "--start-build";
+
+function main(sourceSha: string, mayBuild: boolean): void {
   const token = process.env.EXPO_TOKEN ?? readFileSync(join(homedir(), ".config/comma/expo-token"), "utf8").trim();
   const easJson = JSON.parse(readFileSync(join(import.meta.dir, "../client/eas.json"), "utf8")) as {
     build: Record<string, { env: Record<string, string> }>;
@@ -119,6 +122,12 @@ function main(sourceSha: string): void {
     console.log(`iOS build ${plan.buildId} for runtime ${hash.slice(0, 12)} is still running; the next deploy publishes OTA`);
     return;
   }
+  if (!mayBuild) {
+    throw new Error(
+      `The iPhone app needs a new build: no finished or running one has runtime ${hash.slice(0, 12)}. None was started, and iPhones get no updates until there is one. ` +
+      `Start it by hand: bun apps/imsg/scripts/publish-ios-update.ts ${sourceSha} ${START_BUILD}`,
+    );
+  }
   const started = JSON.parse(
     eas(["build", "--platform", "ios", "--profile", PROFILE, "--no-wait", "--json"], env),
   ) as { id: string }[];
@@ -130,6 +139,9 @@ function main(sourceSha: string): void {
 
 if (import.meta.main) {
   const sha = process.argv[2] ?? "";
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("usage: publish-ios-update.ts <full source sha>");
-  main(sha);
+  const flags = process.argv.slice(3);
+  if (!/^[0-9a-f]{40}$/.test(sha) || flags.some((flag) => flag !== START_BUILD)) {
+    throw new Error(`usage: publish-ios-update.ts <full source sha> [${START_BUILD}]`);
+  }
+  main(sha, flags.length > 0);
 }
