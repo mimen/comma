@@ -59,7 +59,7 @@ test("edit rereads a sparse PUT and keeps the scheduled row's original sibling c
   const requests: string[] = [];
   const persisted = { id: 7, type: "send-message", payload: { chatGuid: SIBLING, message: "edited", method: "private-api" },
     scheduledFor: sendAt, schedule: { type: "once" }, status: "error", error: "expired", sentAt: null };
-  const server = Bun.serve({ port: 0, fetch: async (request) => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     requests.push(request.method);
     if (request.method === "PUT") {
       expect(await request.json()).toMatchObject({ payload: { chatGuid: SIBLING, message: "edited" } });

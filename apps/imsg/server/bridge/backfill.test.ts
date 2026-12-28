@@ -41,7 +41,7 @@ async function fixture() {
   const calls: { kind: string; body: { messages?: MessageRow[]; attachments?: AttachmentRow[]; cursor?: string } }[] = [];
   let failAttachments = false;
   const id = "test-conversation" as MessageRow["conversationId"];
-  const server = Bun.serve({ port: 0, fetch: async (request) => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
     const kind = new URL(request.url).pathname.split("/").at(-1)!;
     const body = await request.json() as (typeof calls)[number]["body"];
     calls.push({ kind, body });
