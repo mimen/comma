@@ -467,7 +467,7 @@ describe("thumbnail-cache", () => {
     expect(cache.getCachedUrl("att-1")).toBeNull();
   });
 
-  test("useCachedThumbnail serves cached 30-day photo offline with zero fetches and keeps >30d as null placeholder", async () => {
+  test("useCachedThumbnail serves a kept photo offline with zero fetches, and gives one that isn't kept its own address, so that the bubble can say it is unavailable", async () => {
     const fake = makeFakeStore();
     const key = makeKey(45);
     const urls = makeFakeUrls();
@@ -513,8 +513,10 @@ describe("thumbnail-cache", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { value: true, configurable: true, writable: true });
 
     const seen: Record<string, string | null> = {};
+    const shown: Record<string, (string | null)[]> = { recent: [], older: [] };
     function Probe({ id, att, date }: { id: string; att: Parameters<typeof useCachedThumbnail>[0]; date: number }) {
       seen[id] = useCachedThumbnail(att, date);
+      shown[id]!.push(seen[id]);
       return null;
     }
 
@@ -543,7 +545,11 @@ describe("thumbnail-cache", () => {
 
       expect(networkCalls).toBe(0);
       expect(seen.recent).toBe("blob:comma-test-1");
-      expect(seen.older).toBeNull();
+      expect(seen.older).toBe("https://convex.test/old.jpg");
+      // Nothing shows until the device has been looked through, so a kept photo is never called unavailable first.
+      expect(shown.recent![0]).toBeNull();
+      expect(shown.recent).not.toContain("https://convex.test/recent.jpg");
+      expect(shown.older![0]).toBeNull();
 
       // Unmount revokes the blob URL via ref-counting.
       await act(async () => {

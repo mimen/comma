@@ -49,6 +49,8 @@ export interface ThumbnailCacheDeps {
 export interface ThumbnailCache {
   /** Synchronous read of an already-decoded object URL for `rawId`. */
   getCachedUrl(rawId: string): string | null;
+  /** This photo was looked for on the device and isn't kept there. */
+  lacks(rawId: string): boolean;
   /** Retains a thumbnail slot (reads encrypted store on miss, warms in background if online + <= 30d). */
   retain(rawId: string, remoteUrl: string, messageDateCreated: number | undefined, listener: () => void): void;
   /** Releases one viewer reference; revokes the object URL once unreferenced and not pinned. */
@@ -92,6 +94,8 @@ interface MemorySlot {
   cachedAt: number;
   objectUrl: string | null;
   refs: number;
+  /** Looked for on the disk, and not there. */
+  isMissing?: boolean;
   listeners: Set<() => void>;
 }
 
@@ -487,6 +491,7 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
       if (!isWithinThumbnailWindow(slot.messageDateCreated, now(), maxAgeMs)) return null;
       return ensureObjectUrl(slot);
     },
+    lacks: (rawId) => slots.get(rawId)?.isMissing === true,
     retain(rawId, remoteUrl, messageDateCreated, listener) {
       let slot = slots.get(rawId);
       if (!slot) {
@@ -511,9 +516,11 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
         const runGen = generation;
         const p = track(
           readEntry(rawId)
+            .catch(() => null)
             .then((found) => {
               if (runGen !== generation) return;
               const target = slots.get(rawId);
+              if (target) target.isMissing = !found;
               if (found) {
                 if (target) {
                   target.bytes = found.bytes;
@@ -523,11 +530,11 @@ export function createThumbnailCache(deps: ThumbnailCacheDeps = {}): ThumbnailCa
                   if (target.refs > 0) ensureObjectUrl(target);
                   emit(target);
                 }
-              } else if (messageDateCreated !== undefined) {
-                enqueueWarm(rawId, remoteUrl, messageDateCreated);
+              } else {
+                emit(target);
+                if (messageDateCreated !== undefined) enqueueWarm(rawId, remoteUrl, messageDateCreated);
               }
             })
-            .catch(() => undefined)
             .finally(() => { pendingReads.delete(rawId); }),
         );
         pendingReads.set(rawId, p);
