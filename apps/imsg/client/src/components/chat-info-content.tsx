@@ -10,7 +10,6 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Image } from "expo-image";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { api } from "@/lib/api";
@@ -31,7 +30,6 @@ import type { ChatSummary, Contact, ConversationId } from "@shared/types";
 import type { Support } from "@shared/platform-profile";
 import { formatAddress, parseHandle } from "@shared/address";
 import { useTypeRamp } from "@/hooks/use-type";
-import { useCachedThumbnail } from "@/hooks/use-cached-thumbnail";
 import { useChatDirectory, useConversation } from "@/hooks/use-chat-directory";
 import { useRouteSupport } from "@/hooks/use-route-support";
 import { gated, reasonOf } from "@/lib/route-support";
@@ -41,8 +39,8 @@ import { ChatCrmSection } from "./chat-crm-section";
 import { useGuestLists } from "@/hooks/use-guest-lists";
 import { GuestListRows } from "./guest-list-quick-add";
 import { useQuery } from "convex/react";
-import { mediaApi, type GalleryAttachment } from "@/lib/media-api";
-import { MediaUnavailable } from "./media";
+import { mediaApi } from "@/lib/media-api";
+import { GalleryTile } from "./gallery-tile";
 import { CenteredSpinner } from "./empty-state";
 import { ListRow } from "./list-row";
 import { SourceIcon } from "./service-label";
@@ -53,37 +51,6 @@ import { Toggle } from "@/components/ui/toggle";
 
 const GRID_GAP = 4;
 const GRID_MAX = 6;
-
-function GalleryTile({
-  item,
-  index,
-  tile,
-  onPress,
-}: {
-  readonly item: GalleryAttachment;
-  readonly index: number;
-  readonly tile: number;
-  readonly onPress: () => void;
-}) {
-  const thumbnail = useCachedThumbnail(item, item.dateCreated);
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={item.isVideo ? `Open video ${index + 1}` : `Open photo ${index + 1}`}
-      style={[styles.tile, { width: tile, height: tile }]}
-      onPress={onPress}
-    >
-      {thumbnail ? <Image source={{ uri: thumbnail }} style={styles.tileImg} contentFit="cover" /> : <MediaUnavailable />}
-      {item.isVideo && (
-        // Play badge sits on a fixed dark scrim over media thumbnails:
-        // theme-invariant by design.
-        <View style={styles.playBadge}>
-          <Ionicons name="play" size={14} color="#fff" />
-        </View>
-      )}
-    </Pressable>
-  );
-}
 
 export interface ChatInfoContentProps {
   conversationId: ConversationId;
@@ -699,17 +666,4 @@ const styles = StyleSheet.create({
   dangerText: { fontWeight: "500" },
   dangerNote: { marginBottom: 6, marginLeft: 25 },
   grid: { columnGap: GRID_GAP, flexDirection: "row", flexWrap: "wrap", rowGap: GRID_GAP },
-  tile: { borderRadius: 8, overflow: "hidden" },
-  tileImg: { height: "100%", width: "100%" },
-  playBadge: {
-    alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.5)",
-    borderRadius: 11,
-    bottom: 4,
-    height: 22,
-    justifyContent: "center",
-    position: "absolute",
-    right: 4,
-    width: 22,
-  },
 });
