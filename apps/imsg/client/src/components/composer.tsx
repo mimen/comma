@@ -10,7 +10,6 @@ import {
   View,
 } from "react-native";
 import { Image } from "expo-image";
-import Reanimated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { deleteAsync } from "expo-file-system/legacy";
 import * as Location from "expo-location";
@@ -31,13 +30,11 @@ import { uploadAndSendAttachment } from "@/lib/attachment-upload";
 import { setTyping as sendTyping } from "@/lib/presence-api";
 import { messagingCommandError } from "@/lib/messaging-api";
 import { UnknownCommandError } from "@/lib/command-results";
-import { sendWithSuggestionFeedback } from "@/lib/ai-api";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { checkConnection, draftBubble, pendingSends, SendCancelledError } from "@/lib/pending-sends";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { formatAddress } from "@shared/address";
 import { registerFocusTarget, setListMode } from "@/lib/keyboard/controller";
-import { onFillComposer, type SuggestionAttribution } from "@/lib/composer-fill";
 import type { GenericId } from "convex/values";
 import type { ChatSummary, Contact, Message, Participant } from "@shared/types";
 import type { PendingEdit } from "@/lib/pending-edits";
@@ -69,8 +66,6 @@ import { OverlayShell } from "./overlay-shell";
 import { MorphSendButton, type SendStatus } from "./motion/morph-send-button";
 import { ScheduleEditor } from "./schedule-editor";
 import { scheduleOptions } from "@/lib/schedule-options";
-import { SuggestionAlternates, type SuggestionSource, useReplySuggestions } from "./suggestion-shelf";
-import { useSpring } from "@/constants/springs";
 
 interface ComposerProps {
   chat: Pick<ChatSummary, "conversationId" | "route" | "displayName">;
@@ -91,10 +86,8 @@ interface ComposerProps {
   /** Web: the pane that accepts dropped files into this composer. */
   dropTargetRef: RefObject<View | null>;
   onDragActiveChange: (active: boolean) => void;
-  /** Reply suggestions: the top one is the field's ghost text, the rest are the alternates under it. */
-  suggestions: SuggestionSource;
-  /** The state strip, which sits directly on the field and carries the reply alternates it is handed. */
-  strip?: (shelf: ReactNode) => ReactNode;
+  /** The state strip, which sits directly on the field. */
+  strip?: ReactNode;
 }
 
 interface PendingAttachment extends PendingAttachmentAsset {
@@ -134,43 +127,6 @@ const CARD_PAD_TOP = 14;
 const CARD_PAD_BOTTOM = 24;
 const CARD_MIN_HEIGHT = CARD_PAD_TOP + CARD_LINE_HEIGHT + CARD_PAD_BOTTOM;
 const CARD_MAX_HEIGHT = CARD_LINE_HEIGHT * 6 + CARD_PAD_TOP + CARD_PAD_BOTTOM;
-/** Phone: room on the field's right for the Use key while the ghost shows. */
-const USE_KEY_INSET = 64;
-
-/**
- * The top reply suggestion, drawn in the empty field in tertiary italic so it never reads as the placeholder; on
- * desktop a ⇥ after it says Tab takes it. It fades on snappy as typing starts and returns when the field empties;
- * Reduce Motion makes it instant.
- */
-function GhostText({ text, shown, card, fontSize, color, onHeight }: {
-  text: string;
-  shown: boolean;
-  card: boolean;
-  fontSize: number;
-  color: string;
-  onHeight: (height: number) => void;
-}): React.JSX.Element {
-  const spring = useSpring("snappy");
-  const opacity = useSharedValue(0);
-  useEffect(() => {
-    opacity.value = withSpring(shown ? 1 : 0, spring);
-  }, [opacity, shown, spring]);
-  const fade = useAnimatedStyle(() => ({ opacity: opacity.value }));
-  return (
-    <Reanimated.View testID="composer-ghost-layer" pointerEvents="none" aria-hidden style={[card ? styles.cardGhost : styles.phoneGhost, fade]}>
-      <Text
-        // The field stops growing at six lines, so the ghost does too; accepting it inserts the whole text.
-        numberOfLines={6}
-        onLayout={(event) => onHeight(event.nativeEvent.layout.height)}
-        style={{ color, fontSize, fontStyle: "italic", lineHeight: card ? CARD_LINE_HEIGHT : IOS_INPUT_LINE_HEIGHT }}
-      >
-        <Text testID="composer-ghost">{text}</Text>
-        {card ? <Text testID="composer-ghost-tab" style={styles.ghostTab}>{"  ⇥"}</Text> : null}
-      </Text>
-    </Reanimated.View>
-  );
-}
-
 
 /** An attachment on its way: its bubble draws now. A voice memo's plays once the recorder hands over its file. */
 function tempAttachmentMessage(
@@ -284,7 +240,6 @@ export function Composer({
   onSending,
   dropTargetRef,
   onDragActiveChange,
-  suggestions,
   strip,
 }: ComposerProps) {
   const { conversationId } = chat;
@@ -328,7 +283,6 @@ export function Composer({
   const leftRef = useRef(false);
   const [pending, setPending] = useState<PendingAttachment[]>([]);
   const pendingRef = useRef<PendingAttachment[]>([]);
-  const suggestionAttribution = useRef<SuggestionAttribution | null>(null);
   const [contactPickerOpen, setContactPickerOpen] = useState(false);
   const [contactQuery, setContactQuery] = useState("");
   const [contactResults, setContactResults] = useState<Contact[]>([]);
@@ -388,17 +342,9 @@ export function Composer({
     setText(draft);
     setSelection({ start: draft.length, end: draft.length });
     setMentions([]);
-    suggestionAttribution.current = null;
     setInputHeight(IOS_INPUT_MIN_HEIGHT);
   }, []);
   const draftSync = useComposerDraft(conversationId, editing !== null, loadRemoteDraft, stageRemoteAttachments);
-  const replySuggestions = useReplySuggestions(conversationId, { ...suggestions, enabled: suggestions.enabled && !sendBlocked, pend: onEdit });
-  const ghost = replySuggestions.slots.kind === "ready" ? replySuggestions.slots.ghost : null;
-  // Picking an alternate replaces the field, so they stand aside while it holds text.
-  const shelfKind = replySuggestions.slots.kind;
-  const shelf = text.length === 0 && shelfKind !== "hidden" && shelfKind !== "pending"
-    ? <SuggestionAlternates state={replySuggestions} wide={card} /> : null;
-  const [ghostTextHeight, setGhostHeight] = useState(0);
 
   const [busy, setBusy] = useState(false);
   // Drives the send button's arrow, ring and check. "sent" holds the check, then returns to idle.
@@ -419,7 +365,6 @@ export function Composer({
   };
   const inputRef = useRef<TextInput>(null);
   const acceptMentionRef = useRef<() => boolean>(() => false);
-  const acceptGhostRef = useRef<() => boolean>(() => false);
   const typingActive = useRef(false);
   const typingSentAt = useRef(0);
   const typingIdle = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -480,21 +425,6 @@ export function Composer({
     [],
   );
 
-  // Suggestion shelf drops text in here for editing; never auto-sends.
-  useEffect(
-    () =>
-      onFillComposer(conversationId, (fill) => {
-        textRef.current = fill.text;
-        setText(fill.text);
-        setSelection({ start: fill.text.length, end: fill.text.length });
-        setMentions([]);
-        suggestionAttribution.current = fill.attribution;
-        setDraft(conversationId, fill.text);
-        inputRef.current?.focus();
-      }),
-    [conversationId],
-  );
-
   // The composer is a focus target (desktop reply-intent selections and the empty lens's Nudge
   // request it) and on desktop web handles Enter/Tab directly on the mounted textarea node.
   const attachInputRef = useCallback((node: TextInput | null) => {
@@ -510,10 +440,6 @@ export function Composer({
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) && acceptMentionRef.current()) {
-        event.preventDefault();
-        return;
-      }
-      if (event.key === "Tab" && !event.shiftKey && acceptGhostRef.current()) {
         event.preventDefault();
         return;
       }
@@ -554,7 +480,6 @@ export function Composer({
     // Web: take the caret with the text, so the select event that follows finds it equal and skips a render.
     const node = Platform.OS === "web" ? (inputRef.current as unknown as HTMLTextAreaElement | null) : null;
     if (node) onSelection({ start: node.selectionStart, end: node.selectionEnd });
-    if (value.trim().length === 0) suggestionAttribution.current = null;
     if (!editing) {
       setDraft(conversationId, value);
       setTyping(value.length > 0);
@@ -581,7 +506,6 @@ export function Composer({
     setText("");
     setSelection({ start: 0, end: 0 });
     setMentions([]);
-    suggestionAttribution.current = null;
     setInputHeight(IOS_INPUT_MIN_HEIGHT);
   };
 
@@ -698,7 +622,6 @@ export function Composer({
       return;
     }
 
-    const attribution = suggestionAttribution.current;
     const landed = pendingSends.send({ ...chat, isGroup }, { text: trimmed, replyTo, mentions: outgoingMentions });
     clearText();
     setDraft(conversationId, "");
@@ -708,12 +631,7 @@ export function Composer({
     hapticSend();
     setStatus("sending");
     try {
-      await sendWithSuggestionFeedback(
-        () => landed,
-        () => attribution
-          ? api.recordSuggestionFeedback(conversationId, { ...attribution, finalText: trimmed })
-          : Promise.resolve(),
-      );
+      await landed;
       setStatus("sent");
     } catch (error) {
       setStatus("idle");
@@ -1118,14 +1036,6 @@ ${url}` : url;
   const sendColor = theme[config.badge.color];
   const serviceLabel = config.badge.label;
   const switchable = config.serviceOptions.length > 1;
-  const ghostShown = ghost !== null && text.length === 0 && !editing && pending.length === 0 && !recording;
-  const ghostPadV = card ? CARD_PAD_TOP + CARD_PAD_BOTTOM : IOS_INPUT_CHROME_V;
-  const ghostHeight = Math.min(ghostTextHeight + ghostPadV, card ? CARD_MAX_HEIGHT : IOS_INPUT_MAX_HEIGHT);
-  acceptGhostRef.current = (): boolean => {
-    if (!ghostShown || !ghost) return false;
-    replySuggestions.apply(ghost);
-    return true;
-  };
 
   // The conversation's service follows its chat: an SMS or RCS chat sends green. The outbox has no
   // per-message service yet, so the other services show but cannot be picked.
@@ -1247,8 +1157,7 @@ ${url}` : url;
         onChangeText={onChangeText}
         editable={!sendBlocked}
         placeholder={sendBlocked ?? (editing ? "Edit message" : pending.length > 0 ? "Add a comment or Send" : config.placeholder)}
-        // The ghost suggestion takes the placeholder's place; the attribute stays for assistive tech.
-        placeholderTextColor={ghostShown ? "transparent" : theme.textSecondary}
+        placeholderTextColor={theme.textSecondary}
         multiline
         scrollEnabled={Platform.OS === "ios" ? inputHeight >= IOS_INPUT_MAX_HEIGHT : undefined}
         // Desktop: Enter sends where the platform does (handled by the keydown listener above).
@@ -1265,31 +1174,8 @@ ${url}` : url;
           Platform.OS === "web" && styles.webInput,
           { color: theme.text, borderColor: theme.dividerStrong, backgroundColor: theme.surface, fontSize: type.body },
           card && [styles.cardInput, { backgroundColor: "transparent" }],
-          ghostShown && { minHeight: ghostHeight, paddingRight: card ? styles.cardInput.paddingHorizontal : USE_KEY_INSET },
         ]}
       />
-      {ghost && (
-        <GhostText
-          text={ghost.text}
-          shown={ghostShown}
-          card={card}
-          fontSize={card ? CARD_FONT : type.body}
-          color={theme.textTertiary}
-          onHeight={setGhostHeight}
-        />
-      )}
-      {!card && ghostShown && ghost && (
-        <Pressable
-          testID="composer-use-ghost"
-          accessibilityRole="button"
-          accessibilityLabel={`Use suggestion: ${ghost.text}`}
-          onPress={() => replySuggestions.apply(ghost)}
-          hitSlop={6}
-          style={({ pressed }) => [styles.useKey, { borderColor: theme.dividerStrong }, pressed && { backgroundColor: theme.rowSelected }]}
-        >
-          <Text style={[styles.useKeyText, { color: theme.textSecondary }]}>Use</Text>
-        </Pressable>
-      )}
     </View>
   );
 
@@ -1441,7 +1327,7 @@ ${url}` : url;
           ))}
         </View>
       )}
-      {strip ? <View style={card ? styles.deskStrip : null}>{strip(shelf)}</View> : shelf}
+      {strip ? <View style={card ? styles.deskStrip : null}>{strip}</View> : null}
       {card ? (
         <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.dividerStrong }]}>
           {field}
@@ -1611,20 +1497,6 @@ const styles = StyleSheet.create({
   toolSep: { height: 16, marginHorizontal: 2, width: 1 },
   toolSpacer: { flex: 1 },
   serviceDot: { borderRadius: 4, height: 8, width: 8 },
-  // The ghost's own size: a smaller run would stretch the line box and grow the field by a pixel.
-  ghostTab: { fontStyle: "normal", fontWeight: "600" },
-  cardGhost: { left: 16, position: "absolute", right: 16, top: CARD_PAD_TOP },
-  phoneGhost: { left: MIRROR_INSET_H, position: "absolute", right: USE_KEY_INSET, top: (Platform.OS === "web" ? 7 : 8) + INPUT_BORDER_W },
-  useKey: {
-    borderRadius: 6,
-    borderWidth: 1,
-    bottom: 8,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    position: "absolute",
-    right: 10,
-  },
-  useKeyText: { fontSize: 12, fontWeight: "600" },
   cardRecording: { borderWidth: 0, marginHorizontal: 8, marginTop: 8 },
   cardHost: {
     alignSelf: "center",

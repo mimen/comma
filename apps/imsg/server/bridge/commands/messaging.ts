@@ -76,7 +76,6 @@ export const messagingHandlers = {
     // An interrupted delete leaves the chat gone in BlueBubbles while still mirrored in Convex; allow finishing the mirror cleanup.
     if (!deleted.ok && !deleted.error.includes("Failed to delete chat! Chat not found")) accept(deleted);
     await mirrorAfterEffect(() => ctx.writer.exclusive(async () => {
-      ctx.writer.deps.db.deleteSuggestionLearningFor([ctx.row.conversationId!, payload.chatGuid]);
       await deleteMirroredChat(ctx.writer.deps.ingest, payload.chatGuid, ctx.signal);
       ctx.writer.conversationIds.delete(payload.chatGuid);
       await ctx.writer.refreshChats();

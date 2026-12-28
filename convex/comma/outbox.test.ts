@@ -5,7 +5,7 @@ import { api, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
-import { aiPayload, coreMessagingPayload, gmailPayload, imessagePayload, legacyTriagePayload, outboxPayload, type CommaOutboxPayload } from "../schema/comma/validators";
+import { aiPayload, coreMessagingPayload, gmailPayload, imessagePayload, legacyAiPayload, legacyTriagePayload, outboxPayload, type CommaOutboxPayload } from "../schema/comma/validators";
 import { normalizeModules } from "../test-utils.vitest";
 
 import { laneOf } from "./lanes";
@@ -128,7 +128,7 @@ describe("the route's profile", () => {
 
   test("model work and triage never consult the route", async () => {
     const { as, c } = await onSms();
-    await enqueue(as, c, { kind: "identify" }, "k1");
+    await enqueue(as, c, { kind: "transcribe", attachmentGuid: "att-1" }, "k1");
     await enqueue(as, c, { kind: "markRead" }, "k2");
     await enqueue(as, c, { kind: "pin", value: true }, "k3");
   });
@@ -297,13 +297,13 @@ describe("claim and complete", () => {
 });
 
 describe("lanes", () => {
-  const suggestions = { kind: "suggestions" as const, model: "opus" as const, refresh: false };
+  const transcribe = { kind: "transcribe" as const, attachmentGuid: "att" };
   const claim = (t: T, now: number, lane: "imessage" | "ai", limit = 10) =>
     t.mutation(internal.comma.outbox.claimOutbox, { now, leaseMs: 100, limit, lane });
 
   test("the kind groups partition every payload kind, and only model work leaves the iMessage lane", () => {
     const kinds = (union: { members: { fields: { kind: { value: string } } }[] }) => union.members.map((m) => m.fields.kind.value);
-    const groups = [coreMessagingPayload, imessagePayload, gmailPayload, aiPayload, legacyTriagePayload].flatMap(kinds);
+    const groups = [coreMessagingPayload, imessagePayload, gmailPayload, aiPayload, legacyAiPayload, legacyTriagePayload].flatMap(kinds);
     expect(groups.sort()).toEqual(kinds(outboxPayload).sort());
     expect(new Set(groups).size).toBe(groups.length);
     expect(kinds(outboxPayload).filter((kind) => laneOf("imessage", { kind } as CommaOutboxPayload).lane === "ai").sort())
@@ -314,16 +314,31 @@ describe("lanes", () => {
     const { t, as, c } = await setup();
     await as.mutation(api.comma.outbox.enqueue, { clientKey: "s", conversationId: c, payload: send });
     await as.mutation(api.comma.outbox.enqueue, { clientKey: "f", conversationId: c, payload: { kind: "createFaceTimeLink" } });
-    await as.mutation(api.comma.outbox.enqueue, { clientKey: "a", conversationId: c, payload: suggestions });
-    await as.mutation(api.comma.outbox.enqueue, { clientKey: "x", conversationId: c, payload: { kind: "transcribe", attachmentGuid: "att" } });
+    await as.mutation(api.comma.outbox.enqueue, { clientKey: "x", conversationId: c, payload: transcribe });
     const rows = await t.run((ctx) => ctx.db.query("comma_outbox").collect());
-    expect(Object.fromEntries(rows.map((r) => [r.clientKey, r.lane]))).toEqual({ s: "imessage", f: "imessage", a: "ai", x: "ai" });
+    expect(Object.fromEntries(rows.map((r) => [r.clientKey, r.lane]))).toEqual({ s: "imessage", f: "imessage", x: "ai" });
+  });
+
+  test("retired suggestion and identify commands are refused on enqueue and failed inline on claim", async () => {
+    const { t, as, c } = await setup();
+    await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "s1", conversationId: c, payload: { kind: "suggestions", model: "opus", refresh: false } }))
+      .rejects.toThrow("Reply suggestions were removed");
+    await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "s2", conversationId: c, payload: { kind: "identify" } }))
+      .rejects.toThrow("Reply suggestions were removed");
+    await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "s3", payload: { kind: "clearSuggestionLearning" } }))
+      .rejects.toThrow("Reply suggestions were removed");
+    const legacyId = await t.run((ctx) => ctx.db.insert("comma_outbox", {
+      clientKey: "legacy-pending", conversationId: c, payload: { kind: "suggestions", model: "opus", refresh: false },
+      lane: "ai", status: "pending", attempts: 0, createdAt: 1, updatedAt: 1,
+    }));
+    expect(await claim(t, 1000, "ai", 10)).toEqual([]);
+    expect(await t.run((ctx) => ctx.db.get(legacyId))).toMatchObject({ status: "failed", error: "Reply suggestions were removed" });
   });
 
   test("a lane claims only its own rows, so a claimed AI command never holds back a send", async () => {
     const { t, as, c } = await setup();
     await as.mutation(api.comma.outbox.enqueue, { clientKey: "s", conversationId: c, payload: send });
-    await as.mutation(api.comma.outbox.enqueue, { clientKey: "a", conversationId: c, payload: suggestions });
+    await as.mutation(api.comma.outbox.enqueue, { clientKey: "a", conversationId: c, payload: transcribe });
     expect((await t.query(api.comma.outbox.pendingOutbox, { bridgeKey: SECRET, lane: "ai" })).map((r) => r.clientKey)).toEqual(["a"]);
     expect((await claim(t, 1000, "ai", 1)).map((r) => r.clientKey)).toEqual(["a"]);
     expect((await claim(t, 1001, "imessage", 1)).map((r) => r.clientKey)).toEqual(["s"]);
@@ -332,7 +347,7 @@ describe("lanes", () => {
 
   test("a lane expires only its own leases", async () => {
     const { t, as, c } = await setup();
-    await as.mutation(api.comma.outbox.enqueue, { clientKey: "a", conversationId: c, payload: suggestions });
+    await as.mutation(api.comma.outbox.enqueue, { clientKey: "a", conversationId: c, payload: transcribe });
     await as.mutation(api.comma.outbox.enqueue, { clientKey: "s", conversationId: c, payload: send });
     await claim(t, 1000, "ai");
     await claim(t, 1000, "imessage");
@@ -372,11 +387,10 @@ describe("routes", () => {
 
 test("global/new-chat commands enqueue without a conversation; other kinds require an existing one", async () => {
   const { t, as, c } = await setup();
-  for (const payload of [{ kind: "createChat" as const, addresses: ["one"], text: "hi" }, { kind: "clearSuggestionLearning" as const }]) {
-    const id = await as.mutation(api.comma.outbox.enqueue, { clientKey: payload.kind, payload });
-    expect((await t.run((ctx) => ctx.db.get(id)))?.conversationId).toBeUndefined();
-    expect(await as.mutation(api.comma.outbox.enqueue, { clientKey: payload.kind, payload })).toBe(id);
-  }
+  const payload = { kind: "createChat" as const, addresses: ["one"], text: "hi" };
+  const id = await as.mutation(api.comma.outbox.enqueue, { clientKey: payload.kind, payload });
+  expect((await t.run((ctx) => ctx.db.get(id)))?.conversationId).toBeUndefined();
+  expect(await as.mutation(api.comma.outbox.enqueue, { clientKey: payload.kind, payload })).toBe(id);
   await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "bad", payload: send })).rejects.toThrow("conversationId is required");
   await t.run((ctx) => ctx.db.delete(c));
   await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "missing", conversationId: c, payload: send })).rejects.toThrow("Conversation not found");
@@ -505,7 +519,7 @@ test("getCommand authenticates and returns only the receipt, including validated
 
 test("renewal is fenced, cannot resurrect an expired lease, and prevents expiry while live", async () => {
   const { t, as, c } = await setup();
-  const commandId = await as.mutation(api.comma.outbox.enqueue, { clientKey: "lease", conversationId: c, payload: { kind: "identify" } });
+  const commandId = await as.mutation(api.comma.outbox.enqueue, { clientKey: "lease", conversationId: c, payload: { kind: "transcribe", attachmentGuid: "att-1" } });
   const [first] = await t.mutation(internal.comma.outbox.claimOutbox, { now: 1000, leaseMs: 100, limit: 1, lane: "ai" });
   const renew = { clientKey: "lease", now: 1050, leaseMs: 100, claimToken: first.claimToken! };
   expect(await t.mutation(internal.comma.outbox.renewOutbox, { ...renew, claimToken: "stale" })).toBe(false);
@@ -518,7 +532,7 @@ test("renewal is fenced, cannot resurrect an expired lease, and prevents expiry 
   expect(await t.mutation(internal.comma.outbox.completeOutbox, { clientKey: "lease", claimToken: first.claimToken!, status: "failed", error: "late" })).toBe(false);
   expect(await t.mutation(internal.comma.outbox.renewOutbox, { ...renew, now: 1250 })).toBe(false);
   expect(await t.run((ctx) => ctx.db.get(commandId))).toEqual(before);
-  expect(await t.mutation(internal.comma.outbox.completeOutbox, { clientKey: "lease", claimToken: second.claimToken!, status: "sent", result: { kind: "identify", contact: { name: null, confidence: "low", reasoning: "test" } } })).toBe(true);
+  expect(await t.mutation(internal.comma.outbox.completeOutbox, { clientKey: "lease", claimToken: second.claimToken!, status: "sent", result: { kind: "transcribe", transcript: { state: "ready", text: "test" } } })).toBe(true);
   const terminal = await t.run((ctx) => ctx.db.get(commandId));
   // Duplicate receipts are acknowledged without rewriting terminal data.
   expect(await t.mutation(internal.comma.outbox.completeOutbox, { clientKey: "lease", claimToken: second.claimToken!, status: "sent" })).toBe(true);

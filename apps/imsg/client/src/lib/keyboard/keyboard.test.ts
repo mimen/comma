@@ -174,7 +174,7 @@ describe("registry", () => {
     // ⌘N and ⌘W fire only in the desktop shell, but help lists every key, theirs and the surfaces' own.
     expect(entries.find((e) => e.title === "Close panel / window")?.keys).toEqual(["⌘W"]);
     expect(entries.find((e) => e.title === "New message")?.keys).toEqual(["⌘N"]);
-    expect(entries.map((e) => e.keys.join(" "))).toEqual(expect.arrayContaining(["⌥1–⌥3", "Tab", "⌘↵"]));
+    expect(entries.map((e) => e.keys.join(" "))).toEqual(expect.arrayContaining(["⌘↵"]));
   });
 
   test("help lists each view's chord in the views' order", () => {

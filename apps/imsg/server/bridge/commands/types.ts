@@ -1,5 +1,5 @@
 import type {
-  AiKind, CommandResult, CommaOutboxPayload, CoreMessagingKind, GmailOnlyKind, IMessageOnlyKind, LegacyTriageKind,
+  AiKind, CommandResult, CommaOutboxPayload, CoreMessagingKind, GmailOnlyKind, IMessageOnlyKind, LegacyAiKind, LegacyTriageKind,
 } from "../../../../../convex/schema/comma/validators";
 import { UnknownSendError, type ChatCommands } from "../../commands";
 import type { ConvexIngest } from "../convex-ingest";
@@ -25,7 +25,6 @@ export interface IMessageContext extends LaneContext {
 }
 /** Model work reads and writes Convex by conversation and never reaches BlueBubbles. */
 export interface AiContext extends LaneContext {
-  /** Null only for clearSuggestionLearning. */
   conversationId: OutboxRow["conversationId"] | null;
   ingest: Pick<ConvexIngest, "post">;
 }
@@ -36,8 +35,8 @@ export interface CommandHandler<K extends CommandKind, C = K extends AiKind ? Ai
 }
 export type IMessageHandlers = { [K in IMessageKind]: CommandHandler<K> };
 export type AiHandlers = { [K in AiKind]: CommandHandler<K> };
-/** Gmail's own kinds run in Convex's Gmail lane, so the Mini has no handler for them. */
-export type HandlerMap = IMessageHandlers & AiHandlers & { [K in GmailOnlyKind]?: never };
+/** Gmail's own kinds run in Convex's Gmail lane, and retired AI kinds fail in claimOutbox, so the Mini has no handler for them. */
+export type HandlerMap = IMessageHandlers & AiHandlers & { [K in GmailOnlyKind | LegacyAiKind]?: never };
 
 export function requireChat(context: IMessageContext): string {
   if (!context.chatGuid) throw new Error("Command requires a conversation");

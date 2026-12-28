@@ -66,6 +66,6 @@ test("a Mini from before per-executor status lands in its iMessage account's row
     { key: "ai", connected: true, lastSeenAt: 2000, capabilities: { executor: "ai", suggestions: true, whisperAvailable: false, whisperDetail: "missing binary" } },
   ]);
   expect(await t.run((ctx) => ctx.db.query("comma_bridge_state").withIndex("by_key", (q) => q.eq("key", "mini")).collect())).toEqual([]);
-  // A client from before per-executor status still reads its one row.
-  expect(await as.query(bridgeState, {})).toEqual(legacy);
+  // A client from before per-executor status still reads its one row, with retired suggestions disabled.
+  expect(await as.query(bridgeState, {})).toEqual({ ...legacy, suggestions: false, reactionSuggestions: false });
 });

@@ -922,7 +922,7 @@ describe("Slack's connection status", () => {
 });
 
 describe("a Slack conversation on the per-conversation reads", () => {
-  test("details and the AI thread answer for it rather than throw", async () => {
+  test("details answer for a Slack conversation rather than throw", async () => {
     const { t, as } = await connected();
     slack.channel({ id: "D1", type: "im", user: SAM });
     await post(t, eventCallback("Ev1", messageEvent("D1", "im", { user: SAM, text: "hi", ts: ago(1) })));
@@ -930,8 +930,6 @@ describe("a Slack conversation on the per-conversation reads", () => {
     const [conversation] = await conversations(t);
     expect(await as.query(api.comma.conversationInfo.chatInfo, { conversationId: conversation!._id }))
       .toMatchObject({ guid: conversation!._id, isGroup: false, participants: [{ address: `slack:${SAM}`, name: "Sam Lee" }] });
-    expect(await t.mutation(internal.comma.agentContext.aiThread, { conversationId: conversation!._id }))
-      .toMatchObject({ route: { platform: "slack", channel: "D1" }, messages: [{ text: "hi", chatGuid: "" }] });
   });
 
   test("a DM thread with only Milad's reply inherits the parent DM's participants", async () => {

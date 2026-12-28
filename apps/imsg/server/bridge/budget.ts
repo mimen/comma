@@ -1,26 +1,10 @@
 import type { OverlayDb } from "../db";
-import type { ReplySuggestions, SuggestionModel } from "../../shared/types";
-import type { ConvexIngest, MessageRow } from "./convex-ingest";
-
-export type ShelfUpdate =
-  | { kind: "publish"; conversationId: MessageRow["conversationId"]; model: SuggestionModel; suggestions: ReplySuggestions; startedAt: number }
-  | { kind: "clear"; clientKey: string; clearedAt: number };
-
-export async function publishShelf(ingest: Pick<ConvexIngest, "post">, update: ShelfUpdate): Promise<boolean> {
-  // The shared transport's kind map is owned by the composition workstream.
-  const post = ingest.post as unknown as (kind: "suggestionShelves", body: { update: ShelfUpdate }) => Promise<boolean>;
-  return post.call(ingest, "suggestionShelves", { update });
-}
-
-/** Convex queues a precompute on each fresh inbound DM (comma/suggestions:precompute); this caps the model calls a day. */
-export const PRECOMPUTE_DAILY_CAP = 150;
-const BUDGET_KEY = "suggestion_precompute_budget";
 
 /** Person summaries Convex queues a day; each is one cheap-model call. */
 export const PERSON_SUMMARY_DAILY_CAP = 100;
 export const PERSON_SUMMARY_BUDGET = { key: "person_summary_budget", cap: PERSON_SUMMARY_DAILY_CAP } as const;
 
-/** The day's count of model calls nobody asked for, kept in the Overlay so a restart does not reset it. */
+/** The day's count of background model calls, kept in the Overlay so a restart does not reset it. */
 export class PrecomputeBudget {
   private day = "";
   private generatedToday = 0;
@@ -31,7 +15,7 @@ export class PrecomputeBudget {
   constructor(
     private db: Pick<OverlayDb, "getAiMeta" | "setAiMeta">,
     private now: () => number = Date.now,
-    { key, cap }: { key: string; cap: number } = { key: BUDGET_KEY, cap: PRECOMPUTE_DAILY_CAP },
+    { key, cap }: { key: string; cap: number } = PERSON_SUMMARY_BUDGET,
   ) {
     this.key = key;
     this.cap = cap;
@@ -44,7 +28,7 @@ export class PrecomputeBudget {
         this.day = budget.day;
         this.generatedToday = budget.generatedToday;
         if ("lastAt" in budget && typeof budget.lastAt === "number") this.lastAt = budget.lastAt;
-      } else throw new Error("invalid suggestion budget");
+      } else throw new Error("invalid budget");
     } catch (error) {
       // An unreadable budget spends nothing more today rather than risk a second day's worth.
       console.error(`comma ai ${key}: ${String(error)}`);
@@ -53,7 +37,7 @@ export class PrecomputeBudget {
     }
   }
 
-  /** Spends one precompute; false once today's cap is spent. */
+  /** Spends one call; false once today's cap is spent. */
   take(): boolean {
     this.resetDay();
     if (this.generatedToday >= this.cap) return false;

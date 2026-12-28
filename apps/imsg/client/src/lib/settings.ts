@@ -1,14 +1,13 @@
 import { useSyncExternalStore } from "react";
 import { Appearance, Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { SuggestionModel } from "@shared/types";
 
 /**
  * App-wide user preferences. Same shape as drafts.ts — an in-memory value
  * mirrored to AsyncStorage — but reactive, so a change in the settings picker
- * updates every reader (the suggestion shelf) immediately.
+ * updates every reader immediately.
  */
-export type { Settings, SuggestionMode, NameOrder, ThemePreference, GroupConversationsBy, AgentModel } from "./settings-values";
+export type { Settings, NameOrder, ThemePreference, GroupConversationsBy, AgentModel } from "./settings-values";
 import type { AgentEffort } from "./agent-api";
 import {
   DEFAULT,
@@ -17,7 +16,6 @@ import {
   type GroupConversationsBy,
   type NameOrder,
   type Settings,
-  type SuggestionMode,
   type ThemePreference,
 } from "./settings-values";
 
@@ -47,20 +45,6 @@ export async function hydrateSettings(): Promise<void> {
 
 function persist(): void {
   void AsyncStorage.setItem(KEY, JSON.stringify(state)).catch(() => undefined);
-}
-
-export function setSuggestionMode(mode: SuggestionMode): void {
-  if (state.suggestionMode === mode) return;
-  state = { ...state, suggestionMode: mode };
-  emit();
-  persist();
-}
-
-export function setSuggestionModel(model: SuggestionModel): void {
-  if (state.suggestionModel === model) return;
-  state = { ...state, suggestionModel: model };
-  emit();
-  persist();
 }
 
 export function setNameOrder(order: NameOrder): void {
@@ -100,22 +84,6 @@ export function setAgentSettings(next: Partial<Pick<Settings, "agentPane" | "age
 function subscribe(callback: () => void): () => void {
   listeners.add(callback);
   return () => listeners.delete(callback);
-}
-
-export function useSuggestionMode(): SuggestionMode {
-  return useSyncExternalStore(
-    subscribe,
-    () => state.suggestionMode,
-    () => state.suggestionMode,
-  );
-}
-
-export function useSuggestionModel(): SuggestionModel {
-  return useSyncExternalStore(
-    subscribe,
-    () => state.suggestionModel,
-    () => state.suggestionModel,
-  );
 }
 
 export function useNameOrder(): NameOrder {

@@ -83,7 +83,7 @@ schedules and sends attachments; mentions grey with "Not in Comma's Slack yet". 
 screening says bulk for mail sent to a list (a List-Unsubscribe or List-Id header, `Precedence: bulk`, `Auto-Submitted`,
 a Promotions, Social, Updates or Forums label, or a no-reply sender), which stays out of People and Today. On Gmail,
 Comma sends, replies, forwards, archives and schedules, and an email carries attachments; an email send carries its To, Cc
-and subject (`email` on the send), and Convex refuses one with no recipients. Reply suggestions stay off for email. For routes,
+and subject (`email` on the send), and Convex refuses one with no recipients. For routes,
 each feature (reactions and which
 tapbacks, reply, edit, unsend, typing, mentions, scheduling, calls, attachments, FaceTime links, group management,
 deleting) lists the services that carry it, whether it exists only in a group, and whether BlueBubbles needs its
@@ -198,8 +198,8 @@ The executor a queued command waits for, stamped on its `comma_outbox` row at en
 platform and the command's kind: one lane per messaging platform (`imessage`; `slack`, a convex lane that
 calls Slack's Web API as Milad, `convex/comma/slackLane.ts`; `gmail`, a convex lane that sends, archives and unarchives
 through the Gmail API, `convex/comma/gmailLane.ts`), an `ai` lane
-for suggestions, identify, suggestion feedback, clearing learning and transcription, and an `aiBackground`
-lane for suggestion precompute and person summaries, which nobody waits on. The lane registry
+for transcription, and an `aiBackground`
+lane for person summaries, which nobody waits on. The lane registry
 (`convex/comma/laneRegistry.ts`) says who runs each: a **pull** lane waits for an outside executor to
 claim it (the Mini's `comma:server` for `imessage`, its `comma:ai` for both model lanes); a **convex** lane runs in a
 Convex action that enqueue schedules, which claims under the same lease and whose lease expiry schedules
@@ -221,16 +221,14 @@ with clientKey `scheduled-<row id>`, so it goes out with no client open and then
 send. Edit and cancel change the row; the job reads the row in the same mutation that queues the send, so a cancel or
 an edit that committed first always wins. A send refused when it comes due leaves the row Not sent with the reason.
 What a confirmed command changes in Convex beyond its receipt is the lane's `onResult`. AI work reads the
-conversation from Convex by conversation id, never from BlueBubbles. Convex queues a reply-suggestion
-precompute on a fresh inbound message in a known DM while the AI process's heartbeat is fresh; the AI process
-drops one that waited more than two minutes and caps them at 150 a day. The lease, claim token, retry policy and receipts are
+conversation from Convex by conversation id, never from BlueBubbles. The lease, claim token, retry policy and receipts are
 shared by every lane.
 _Avoid_: queue (when meaning one lane), worker
 
 **Executor status**:
 Each executor's connection in `comma_bridge_state`, keyed `<platform>:<accountId>` (the Mini's bridge
 for the iMessage account) or `ai` (the AI process): `connected`, `lastSeenAt`, an optional `detail`, and
-its own capabilities (BlueBubbles' Private API and emoji reactions; suggestions and Whisper). A client
+its own capabilities (BlueBubbles' Private API and emoji reactions; Whisper). A client
 reads the row for the conversation's route (`shared/executors.ts`), so a conversation greys controls and
 waits on the heartbeat of the executor that runs its commands, and names it ("Check the Mac mini
 connection"). The single `mini` row from before is retired: a publish in that shape lands in both rows.
@@ -259,7 +257,7 @@ _Avoid_: aliases (Convex's table name for the same mapping), duplicates
 **Identity Mirror**:
 The Mini's in-memory read replica of the Convex identity graph's name directory
 (`nameDirectory`), refreshed on an interval. It names people only for work the Mini
-still does itself: reply-suggestion and identify prompts, and the scheduled-message name.
+still does itself: the scheduled-message name.
 It is not on the bridge's ingest path. The bridge posts raw addresses, and Convex names
 them (see Name Resolution).
 _Avoid_: contact cache (when meaning this), name cache

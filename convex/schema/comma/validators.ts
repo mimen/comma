@@ -578,14 +578,17 @@ export const gmailPayload = v.union(
 
 /** Model work. It reads the conversation from Convex and never touches a messaging platform. */
 export const aiPayload = v.union(
-  /** `precompute` is Convex's own, queued on an inbound message; it counts against the AI process's daily cap. */
+  v.object({ kind: v.literal("transcribe"), attachmentGuid: v.string() }),
+  /** Convex's own, queued once a person's messages go quiet; it counts against the AI process's daily cap. */
+  v.object({ kind: v.literal("personSummary"), personId: v.id("people") }),
+);
+
+/** Retired reply-suggestion and contact-identify commands kept so historical outbox rows still validate. */
+export const legacyAiPayload = v.union(
   v.object({ kind: v.literal("suggestions"), model: suggestionModel, refresh: v.boolean(), precompute: v.optional(v.boolean()) }),
   v.object({ kind: v.literal("suggestionFeedback"), feedback: suggestionFeedback }),
   v.object({ kind: v.literal("clearSuggestionLearning") }),
   v.object({ kind: v.literal("identify") }),
-  v.object({ kind: v.literal("transcribe"), attachmentGuid: v.string() }),
-  /** Convex's own, queued once a person's messages go quiet; it counts against the AI process's daily cap. */
-  v.object({ kind: v.literal("personSummary"), personId: v.id("people") }),
 );
 
 /** Triage kinds from clients older than comma/triage. Convex applies them; no lane executes them. */
@@ -602,16 +605,20 @@ export const outboxPayload = v.union(
   ...imessagePayload.members,
   ...gmailPayload.members,
   ...aiPayload.members,
+  ...legacyAiPayload.members,
   ...legacyTriagePayload.members,
 );
 
 /**
  * The executor a command waits for. One lane per messaging platform, one for model work someone asked for, and
- * `aiBackground` for model work nobody waits on (suggestion precompute, person summaries), so it never holds back a user's command.
+ * `aiBackground` for model work nobody waits on (person summaries), so it never holds back a user's command.
  */
 export const outboxLane = v.union(v.literal("imessage"), v.literal("slack"), v.literal("gmail"), v.literal("ai"), v.literal("aiBackground"));
 
-const AI_KINDS: ReadonlySet<string> = new Set(aiPayload.members.map((member) => member.fields.kind.value));
+const AI_KINDS: ReadonlySet<string> = new Set([
+  ...aiPayload.members.map((member) => member.fields.kind.value),
+  ...legacyAiPayload.members.map((member) => member.fields.kind.value),
+]);
 /** Model work, which waits in the ai lane whatever the conversation's platform. */
 export const isAiKind = (kind: Infer<typeof outboxPayload>["kind"]): boolean => AI_KINDS.has(kind);
 
@@ -886,6 +893,7 @@ export type CoreMessagingKind = Infer<typeof coreMessagingPayload>["kind"];
 export type IMessageOnlyKind = Infer<typeof imessagePayload>["kind"];
 export type GmailOnlyKind = Infer<typeof gmailPayload>["kind"];
 export type AiKind = Infer<typeof aiPayload>["kind"];
+export type LegacyAiKind = Infer<typeof legacyAiPayload>["kind"];
 export type LegacyTriageKind = Infer<typeof legacyTriagePayload>["kind"];
 export type CommaAccountDoc = Infer<typeof accountDoc>;
 export type CommaConversationDoc = Infer<typeof conversationDoc>;

@@ -5,7 +5,7 @@ import { NOT_SENT_AFTER_MS, NOT_SENT_ERROR, pendingGuid } from "../../apps/imsg/
 import { messageService } from "../../apps/imsg/shared/platform-profile";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
-import type { CommaOutboxPayload, CommaRoute } from "../schema/comma/validators";
+import { legacyAiPayload, type CommaOutboxPayload, type CommaRoute } from "../schema/comma/validators";
 
 import { sendRoute } from "./conversationIdentity";
 import { laneOf, laneOfRow, wakeLane } from "./lanes";
@@ -18,7 +18,8 @@ import { profileRoute, unsupportedReason } from "./routeSupport";
 
 type SendPayload = Extract<CommaOutboxPayload, { kind: "send" }>;
 
-const GLOBAL_KINDS = new Set<CommaOutboxPayload["kind"]>(["createChat", "clearSuggestionLearning", "sendEmail"]);
+const GLOBAL_KINDS = new Set<CommaOutboxPayload["kind"]>(["createChat", "sendEmail"]);
+const LEGACY_AI_KINDS = new Set<CommaOutboxPayload["kind"]>(legacyAiPayload.members.map((member) => member.fields.kind.value));
 const expireRef = makeFunctionReference<"mutation", { clientKey: string }, null>("comma/pendingSends:expire");
 
 /** What the user sends: nothing goes out after NOT_SENT_AFTER_MS, so an executor that comes back hours later never sends it. */
@@ -86,6 +87,7 @@ export async function enqueueCommand(ctx: MutationCtx, { clientKey, conversation
     .unique();
   if (existing) return { id: existing._id, created: false };
   const now = Date.now();
+  if (LEGACY_AI_KINDS.has(payload.kind)) throw new ConvexError("Reply suggestions were removed");
   // A send caught on a dead socket replays when the device reconnects; refuse it if the user's deadline already passed.
   if (EXPIRING_KINDS.has(payload.kind) && clientSentAt !== undefined && now - clientSentAt >= NOT_SENT_AFTER_MS) {
     throw new ConvexError(NOT_SENT_ERROR);

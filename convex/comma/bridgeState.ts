@@ -80,7 +80,7 @@ export const bridgeState = query({
     if (mini?.capabilities.executor !== "imessage") return null;
     const { privateApi, emojiReactions } = mini.capabilities;
     return { key: "mini" as const, privateApi, emojiReactions, lastSeenAt: mini.lastSeenAt,
-      suggestions: ai?.capabilities.suggestions ?? false, reactionSuggestions: privateApi,
+      suggestions: false, reactionSuggestions: false,
       whisperAvailable: ai?.capabilities.whisperAvailable ?? false,
       ...(ai?.capabilities.whisperDetail !== undefined ? { whisperDetail: ai.capabilities.whisperDetail } : {}) };
   },

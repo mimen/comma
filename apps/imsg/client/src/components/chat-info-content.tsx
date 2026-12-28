@@ -2,7 +2,6 @@ import { runCommand } from "@/lib/convex-commands";
 import { messagingCommandError } from "@/lib/messaging-api";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import {
-  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
@@ -27,11 +26,10 @@ import { contactService } from "@/lib/contact-service";
 import { useAddChatTag, useWhoIs } from "@/lib/identity";
 import { useLightbox } from "@/lib/lightbox";
 import { showToast } from "@/lib/toast";
-import type { ChatSummary, Contact, ContactSuggestion, ConversationId } from "@shared/types";
+import type { ChatSummary, Contact, ConversationId } from "@shared/types";
 import type { Support } from "@shared/platform-profile";
 import { formatAddress, parseHandle } from "@shared/address";
 import { useTypeRamp } from "@/hooks/use-type";
-import { useAiStatus } from "@/hooks/use-ai";
 import { useChatDirectory, useConversation } from "@/hooks/use-chat-directory";
 import { useRouteSupport } from "@/hooks/use-route-support";
 import { gated, reasonOf } from "@/lib/route-support";
@@ -103,23 +101,11 @@ export function ChatInfoContent({
   }, []);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
-  const aiStatus = useAiStatus();
-  const [identity, setIdentity] = useState<ContactSuggestion | null>(null);
-  const [identifying, setIdentifying] = useState(false);
   const [addingParticipant, setAddingParticipant] = useState(false);
   const [participantAddress, setParticipantAddress] = useState("");
   const [tagging, setTagging] = useState(false);
   const [tagInput, setTagInput] = useState("");
   const addChatTag = useAddChatTag();
-
-  const identify = () => {
-    setIdentifying(true);
-    api
-      .aiIdentify(conversationId)
-      .then(setIdentity)
-      .catch(() => showToast("Couldn't look up this contact. Try again."))
-      .finally(() => setIdentifying(false));
-  };
 
   const load = useCallback(() => {
     refreshChatInfo(conversationId);
@@ -290,28 +276,6 @@ export function ChatInfoContent({
           <Text style={[styles.subtitle, { color: theme.textSecondary, fontSize: type.secondary }]}>
             {`You and ${info.participants.length} ${info.participants.length === 1 ? "other" : "others"}`}
           </Text>
-        ) : aiStatus?.suggestions && !peer?.name ? (
-          <View style={styles.identifyBlock}>
-            {identity ? (
-              <View style={[styles.identityCard, { backgroundColor: theme.field }]}>
-                <View style={styles.identityHead}>
-                  <Ionicons name="sparkles" size={13} color={theme.icon} />
-                  <Text style={{ color: theme.text, fontSize: type.body, fontWeight: "600", flex: 1 }}>
-                    {identity.name ?? "Couldn't place them"}
-                  </Text>
-                  <Text style={[styles.confidence, { color: theme.textTertiary }]}>{identity.confidence}</Text>
-                </View>
-                <Text style={{ color: theme.textSecondary, fontSize: type.secondary, lineHeight: 18 }}>{identity.reasoning}</Text>
-              </View>
-            ) : (
-              <Pressable onPress={identify} disabled={identifying} style={styles.suggestTrigger} hitSlop={6}>
-                {identifying ? <ActivityIndicator size="small" /> : <Ionicons name="help-circle-outline" size={15} color={theme.textSecondary} />}
-                <Text style={{ color: theme.textSecondary, fontSize: type.secondary, fontWeight: "500" }}>
-                  {identifying ? "Looking…" : "Who is this?"}
-                </Text>
-              </Pressable>
-            )}
-          </View>
         ) : null}
 
         {(tags.length > 0 || info.isGroup) && (
@@ -694,11 +658,6 @@ const styles = StyleSheet.create({
   subtitle: { marginTop: 2, textAlign: "center" },
   renameRow: { alignItems: "center", flexDirection: "row", gap: 10 },
   renameInput: { borderRadius: 8, borderWidth: 1, flex: 1, fontSize: 15, paddingHorizontal: 10, paddingVertical: 6 },
-  suggestTrigger: { alignItems: "center", alignSelf: "center", flexDirection: "row", gap: 6 },
-  identifyBlock: { marginTop: 8 },
-  identityCard: { borderRadius: 10, gap: 5, padding: 12 },
-  identityHead: { alignItems: "center", flexDirection: "row", gap: 7 },
-  confidence: { fontSize: 11 },
   tags: { flexDirection: "row", flexWrap: "wrap", gap: 6, justifyContent: "center", marginTop: 12 },
   eventRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   tag: { alignItems: "center", borderRadius: 999, borderWidth: 1, flexDirection: "row", gap: 4, height: 24, paddingHorizontal: 9 },

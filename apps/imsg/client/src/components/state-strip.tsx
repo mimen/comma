@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { mostUrgent } from "@shared/agent-attention";
 import type { ConversationId, Message } from "@shared/types";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 
@@ -74,19 +74,17 @@ function AgentButton({ conversationId, agent, colors }: { readonly conversationI
 }
 
 /**
- * The one line on top of the composer: whose turn it is and for how long, Later's state, the reply alternates, and
+ * The one line on top of the composer: whose turn it is and for how long, Later's state, and
  * Settle or Un-settle. Why it is your turn, Today's rank and reason stay in the lead's tooltip, or a tap on touch.
  */
 export function StateStrip({
   conversationId,
   messages,
   historyComplete,
-  shelf = null,
 }: {
   readonly conversationId: ConversationId;
   readonly messages: readonly Message[];
   readonly historyComplete: boolean;
-  readonly shelf?: ReactNode;
 }) {
   const chat = useConversation(conversationId);
   const colors = useTheme();
@@ -101,7 +99,7 @@ export function StateStrip({
   const later = laterLines(chat?.later, new Date(now))[0] ?? null;
   const details = [copy?.detail, copy?.today ? `#${copy.today.rank} today · ${copy.today.reason}` : null].filter((line): line is string => !!line);
   const tooltip = useDomTitle(details.length > 0 ? details.join("\n") : null);
-  if (!chat || (!copy && !agent && !later && !shelf)) return null;
+  if (!chat || (!copy && !agent && !later)) return null;
 
   const actionLabel = copy?.action === "unsettle" ? "Un-settle" : "Settle";
   const actionName = wide ? `${actionLabel} (⌘E)` : actionLabel;
@@ -133,7 +131,7 @@ export function StateStrip({
   return (
     <View testID="state-strip" style={[styles.strip, { backgroundColor: colors.strip, borderColor: colors.divider }]}>
       {lead}
-      <View style={styles.shelf}>{shelf}</View>
+      <View style={styles.spacer} />
       {agent ? <AgentButton conversationId={conversationId} agent={agent} colors={colors} /> : null}
       {/* Waiting has a settle action too, but the strip only offers it where it is the next step. */}
       {copy && copy.tone !== "waiting" && copy.action && (
@@ -170,7 +168,7 @@ const styles = StyleSheet.create({
     paddingRight: 6,
   },
   leadHost: { flexShrink: 1, minWidth: 0 },
-  shelf: { flex: 1, minWidth: 0 },
+  spacer: { flex: 1, minWidth: 0 },
   swap: {
     alignItems: "center",
     flexDirection: "row",

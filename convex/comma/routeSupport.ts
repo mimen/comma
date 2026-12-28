@@ -21,8 +21,6 @@ const routeFeature: Partial<Record<CommaOutboxPayload["kind"], Feature | null>> 
 function neededFeatures(payload: CommaOutboxPayload): Feature[] {
   if (payload.kind === "send") return ["send", ...(payload.replyToGuid ? ["reply" as const] : []), ...(payload.mentions?.length ? ["mentions" as const] : [])];
   if (payload.kind === "sendAttachment") return [payload.isAudioMessage ? "voiceMemo" : "attachments"];
-  // A reply nobody can send is not worth a model call.
-  if (payload.kind === "suggestions") return ["send"];
   const feature = routeFeature[payload.kind];
   return feature ? [feature] : [];
 }
@@ -57,8 +55,6 @@ export function unsupportedReason(route: CommaRoute, isGroup: boolean, payload: 
   if ((payload.kind === "archive" || payload.kind === "unarchive") && route.platform !== "gmail") return "Only a mailbox archives";
   if (payload.kind === "sendAttachment" && payload.extraFiles?.length && route.platform !== "slack") return "Multiple files in one command are only supported on Slack";
   if (route.platform === "gmail") {
-    // ponytail: a mail thread spends no model calls; turn on once suggestions read email well.
-    if (payload.kind === "suggestions") return "Reply suggestions aren't on for email";
     if (payload.kind === "send" && !payload.email?.to.length && !payload.email?.cc.length) return "An email needs someone to send it to";
     // Files ride on the email itself (the composer's attachments), never as a message of their own.
     if (payload.kind === "sendAttachment") return "Attach files in the email composer";

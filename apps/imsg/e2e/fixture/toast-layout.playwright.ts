@@ -53,11 +53,6 @@ for (const scheme of ["light", "dark"] as const) {
       expect(pill.x + pill.width / 2, "toast is centered within the thread").toBeCloseTo(chrome.x + chrome.width / 2, 1);
       expect(pill.y, "toast stays below the entire message list").toBeGreaterThanOrEqual(listWithToast.y + listWithToast.height);
       expect(pill.y).toBeGreaterThanOrEqual(chrome.y);
-      const ghost = await page.getByTestId("composer-ghost").boundingBox();
-      if (ghost) {
-        const coversGhost = pill.y < ghost.y + ghost.height && pill.y + pill.height > ghost.y;
-        expect(coversGhost, "toast leaves the suggested reply in the field readable").toBe(false);
-      }
       expect(pill.y + pill.height).toBeLessThanOrEqual(chrome.y + chrome.height);
       await undo.click();
       await expect(undo).toHaveCount(0);
@@ -72,7 +67,7 @@ test("toast does not reflow the message list or sidebar", async ({ desk }) => {
   await page.setViewportSize({ width: 1300, height: 820 });
   await page.goto(`/chat/${encodeURIComponent(desk.chats.unreadGroup)}?name=Launch%20Crew&isGroup=1`, { waitUntil: "domcontentloaded" });
   await openView(page, "All");
-  await expect(page.getByText("what time do you need the final answer by?", { exact: true })).toBeVisible();
+  await expect(page.getByText("I added the revised run of show.", { exact: true })).toBeVisible();
   const regions = [
     page.getByTestId("thread-message-list"),
     page.getByLabel("Resize sidebar").filter({ visible: true }).locator(".."),

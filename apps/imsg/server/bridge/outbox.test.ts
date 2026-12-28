@@ -12,11 +12,7 @@ import { FakeIngest } from "./fake-ingest";
 import { MessageWriter } from "./live";
 import { aiLane, imessageLane, OutboxBridge, type OutboxRow } from "./outbox";
 
-const unavailable = { ok: false as const, error: "not implemented" };
-const aiDefaults = createAiHandlers({ ai: {
-  replySuggestions: async () => unavailable, identify: async () => unavailable, recordSuggestionFeedback: () => unavailable,
-  recordReactionFeedback: () => {}, clearSuggestionLearning: () => { throw new Error("not implemented"); },
-} });
+const aiDefaults = createAiHandlers({});
 
 const CHAT = "iMessage;-;+15550001111";
 
@@ -185,38 +181,19 @@ test("a conversation command without a route fails without touching BlueBubbles"
   } finally { bridge.stop(); }
 });
 
-test("both global kinds skip conversation resolution, and stubs fail cleanly", async () => {
+test("global createChat skips conversation resolution, and stubs fail cleanly", async () => {
   const h = harness();
-  for (const payload of [{ kind: "createChat", addresses: ["one"], text: "hi" }, { kind: "clearSuggestionLearning" }] as const) {
-    const command = row(payload.kind, { ...payload, ...(payload.kind === "createChat" ? { addresses: ["one"] } : {}) } as OutboxRow["payload"]);
-    delete command.conversationId;
-    delete command.route;
-    h.ingest.outboxRows.push(command);
-  }
+  const command = row("createChat", { kind: "createChat", addresses: ["one"], text: "hi" });
+  delete command.conversationId;
+  delete command.route;
+  h.ingest.outboxRows.push(command);
   const bridge = h.start({ handlers: { createChat: { execute: async () => { throw new Error("not implemented"); } } } });
   try {
     await bridge.flush();
     expect(completions(h.ingest)).toEqual([
       { clientKey: "createChat", claimToken: "claim-createChat", status: "failed", error: "not implemented" },
-      { clientKey: "clearSuggestionLearning", claimToken: "claim-clearSuggestionLearning", status: "failed", error: "not implemented" },
     ]);
     expect(h.bb.sentTexts).toEqual([]);
-  } finally { bridge.stop(); }
-});
-
-test("global handler receives a null conversation and returns its typed result", async () => {
-  const h = harness();
-  const command = row("global", { kind: "clearSuggestionLearning" });
-  delete command.conversationId;
-  delete command.route;
-  h.ingest.outboxRows.push(command);
-  const bridge = h.start({ handlers: { clearSuggestionLearning: { execute: async (ctx) => {
-    expect(ctx.conversationId).toBeNull();
-    return { kind: "clearSuggestionLearning", ok: true };
-  } } } });
-  try {
-    await bridge.flush();
-    expect(completions(h.ingest)[0]).toMatchObject({ status: "sent", result: { kind: "clearSuggestionLearning", ok: true } });
   } finally { bridge.stop(); }
 });
 
@@ -256,18 +233,21 @@ test("long-running handlers renew with their claim token and claim the next job 
   const h = harness();
   const clock = leaseClock();
   const entered = deferred(); const release = deferred();
-  h.ingest.outboxRows.push(row("long", { kind: "identify" }), row("next", { kind: "clearSuggestionLearning" }));
-  const bridge = h.start({ leaseTimers: clock.timers, handlers: { identify: { longRunning: true, execute: async () => {
-    entered.resolve(); await release.promise;
-    return { kind: "identify", contact: { name: "Alex", confidence: "high", reasoning: "test" } };
-  } } } });
+  h.ingest.outboxRows.push(row("long", { kind: "transcribe", attachmentGuid: "att-1" }), row("next", { kind: "personSummary", personId: "p1" as never }));
+  const bridge = h.start({ leaseTimers: clock.timers, handlers: {
+    transcribe: { longRunning: true, execute: async () => {
+      entered.resolve(); await release.promise;
+      return { kind: "transcribe", transcript: { state: "ready", text: "test" } };
+    } },
+    personSummary: { execute: async () => ({ kind: "personSummary", ok: true }) },
+  } });
   try {
     const flush = bridge.flush(); await entered.promise;
     expect(h.ingest.outboxRows).toHaveLength(1);
     h.setNow(21_000); clock.tick(); await Bun.sleep(0);
     expect(h.ingest.calls.find((call) => call.kind === "renew")?.body).toEqual({ clientKey: "long", claimToken: "claim-long", now: 21_000, leaseMs: 60_000 });
     release.resolve(); await flush;
-    expect(completions(h.ingest)[0]).toMatchObject({ status: "sent", result: { kind: "identify" } });
+    expect(completions(h.ingest)[0]).toMatchObject({ status: "sent", result: { kind: "transcribe" } });
     expect(clock.stopped()).toBe(true);
     expect(h.ingest.calls.filter((call) => call.kind === "claim").every((call) => call.body.limit === 1)).toBe(true);
   } finally { release.resolve(); bridge.stop(); }
@@ -278,11 +258,11 @@ test("a handler can opt into renewal dynamically; renewal failure aborts and rec
   const clock = leaseClock();
   const entered = deferred(); const release = deferred();
   h.ingest.fail = "renew";
-  h.ingest.outboxRows.push(row("lease-lost", { kind: "identify" }));
-  const bridge = h.start({ leaseTimers: clock.timers, handlers: { identify: { execute: async (ctx) => ctx.withLeaseRenewal(async () => {
+  h.ingest.outboxRows.push(row("lease-lost", { kind: "transcribe", attachmentGuid: "att-1" }));
+  const bridge = h.start({ leaseTimers: clock.timers, handlers: { transcribe: { execute: async (ctx) => ctx.withLeaseRenewal(async () => {
     entered.resolve(); await release.promise;
     expect(ctx.signal.aborted).toBe(true);
-    return { kind: "identify", contact: { name: null, confidence: "low", reasoning: "test" } };
+    return { kind: "transcribe", transcript: { state: "ready", text: "test" } };
   }) } } });
   try {
     const flush = bridge.flush(); await entered.promise;
@@ -310,7 +290,7 @@ test("schedule and editScheduled return the persisted scheduler rows", async () 
 test("permanent HTTP 400 on complete fails the command and unblocks the lane", async () => {
   const h = harness();
   await h.writer.refreshChats();
-  h.ingest.outboxRows.push(row("bad-result", { kind: "identify" }), row("after", { kind: "clearSuggestionLearning" }));
+  h.ingest.outboxRows.push(row("bad-result", { kind: "transcribe", attachmentGuid: "att-1" }), row("after", { kind: "personSummary", personId: "p1" as never }));
   let badAttempts = 0;
   const origPost = h.ingest.post.bind(h.ingest);
   h.ingest.post = (async (kind: Parameters<typeof origPost>[0], body: Parameters<typeof origPost>[1]) => {
@@ -322,8 +302,8 @@ test("permanent HTTP 400 on complete fails the command and unblocks the lane", a
   }) as typeof h.ingest.post;
   const bridge = h.start({
     handlers: {
-      identify: { execute: async () => ({ kind: "identify", contact: { name: "Alex", confidence: "high", reasoning: "ok" } }) },
-      clearSuggestionLearning: { execute: async () => ({ kind: "clearSuggestionLearning", ok: true }) },
+      transcribe: { execute: async () => ({ kind: "transcribe", transcript: { state: "ready", text: "ok" } }) },
+      personSummary: { execute: async () => ({ kind: "personSummary", ok: true }) },
     },
   });
   try {
@@ -470,12 +450,11 @@ test("a send completes while a slow AI command is still running on its own lane"
   await h.writer.refreshChats();
   let release: () => void = () => {};
   const slow = new Promise<void>((resolve) => { release = resolve; });
-  h.ingest.outboxRows.push(row("ai", { kind: "suggestions", model: "opus", refresh: true }));
+  h.ingest.outboxRows.push(row("ai", { kind: "transcribe", attachmentGuid: "att-1" }));
   h.ingest.outboxRows.push(row("send", { kind: "send", text: "hi there" }));
-  const bridge = h.start({ handlers: { suggestions: { execute: async () => {
+  const bridge = h.start({ handlers: { transcribe: { execute: async () => {
     await slow;
-    return { kind: "suggestions", suggestions: { suggestions: [], event: null, recipeVersion: 3, selectedModel: "opus", servedModel: "opus",
-      fallback: false, noReply: true, basedOnMessageGuid: null, stale: false, generatedAt: 1 } };
+    return { kind: "transcribe", transcript: { state: "ready", text: "done" } };
   } } } });
   try {
     for (let i = 0; i < 50 && !completions(h.ingest).length; i++) await Bun.sleep(5);

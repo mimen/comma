@@ -3,7 +3,7 @@ import type { ConvexClient } from "convex/browser";
 import { FakeIngest } from "../bridge/fake-ingest";
 import type { OutboxRow } from "../bridge/outbox";
 import { OverlayDb } from "../db";
-import { loadAiProcessConfig, startAi, storedAudio, type AiServiceLike } from "./main";
+import { loadAiProcessConfig, startAi, storedAudio } from "./main";
 
 const env = { CONVEX_CLOUD_URL: "https://x.convex.cloud/", CONVEX_SITE_URL: "https://x.convex.site", COMMA_BRIDGE_SECRET: "secret", HOME: "/Users/test" };
 
@@ -45,25 +45,32 @@ test("reports to the ai status row and drains only the ai lane", async () => {
     _id: `row-${clientKey}`, _creationTime: 1, clientKey, conversationId: ingest.id, route: { platform: "imessage", chatGuid: "iMessage;-;+1" },
     payload, claimToken: `claim-${clientKey}`, status: "claimed", attempts: 1, leaseUntil: Date.now() + 60_000, createdAt: 1, updatedAt: 1,
   }) as OutboxRow;
-  ingest.outboxRows.push(row("send", { kind: "send", text: "hi" }), row("who", { kind: "identify" }));
-  const ai: AiServiceLike = {
-    available: true,
-    replySuggestions: async () => ({ ok: false, error: "unused" }),
-    identify: async () => ({ ok: true, value: { name: "Alex", confidence: "high", reasoning: "vault" } }),
-    recordSuggestionFeedback: () => ({ ok: true, value: true }),
-    recordReactionFeedback: () => {},
-    clearSuggestionLearning: () => {},
+  ingest.outboxRows.push(row("send", { kind: "send", text: "hi" }), row("memo", { kind: "transcribe", attachmentGuid: "att-1" }));
+  const origPost = ingest.post.bind(ingest);
+  ingest.post = (async (kind: string, body: unknown) => {
+    if (kind === "media") return true;
+    return origPost(kind as Parameters<typeof origPost>[0], body as never);
+  }) as typeof ingest.post;
+  const whisper = {
+    availability: () => ({ available: true as const }),
+    transcribe: async () => ({ state: "ready" as const, text: "voice note" }),
   };
-  const running = startAi({ config: loadAiProcessConfig(env, ""), db: new OverlayDb(":memory:"), ingest, client, ai });
+  const running = startAi({
+    config: loadAiProcessConfig(env, "gateway-key"),
+    db: new OverlayDb(":memory:"),
+    ingest,
+    client,
+    whisper: whisper as never,
+  });
   try {
     await running.flush();
     expect(ingest.calls.find((call) => call.kind === "ephemeral")?.body).toMatchObject({ state: {
       kind: "executorStatus", key: "ai", connected: true,
-      capabilities: { executor: "ai", suggestions: true, whisperAvailable: false, whisperDetail: "WHISPER_BINARY_PATH is not configured" },
+      capabilities: { executor: "ai", suggestions: false, whisperAvailable: true },
     } });
     expect(lanes).toEqual(["ai", "aiBackground"]);
     expect(ingest.calls.filter((call) => call.kind === "complete").map((call) => call.body))
-      .toEqual([{ clientKey: "who", claimToken: "claim-who", status: "sent", result: { kind: "identify", contact: { name: "Alex", confidence: "high", reasoning: "vault" } } }]);
+      .toEqual([{ clientKey: "memo", claimToken: "claim-memo", status: "sent", result: { kind: "transcribe", transcript: { state: "ready", text: "voice note" } } }]);
     expect(ingest.outboxRows.map((left) => left.clientKey)).toEqual(["send"]);
   } finally { running.stop(); }
 });

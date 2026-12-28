@@ -6,11 +6,11 @@ test.each([
   { dataSource: "convex", convexSends: true },
   { dataSource: "auto", convexSends: "auto" },
   { dataSource: "invalid", convexSends: 1 },
-])("old settings keep preferences but discard routing overrides (%j)", (legacy) => {
+])("old settings keep preferences but discard routing and retired suggestion keys (%j)", (legacy) => {
   expect(parseSettings(JSON.stringify({
     ...legacy, suggestionMode: "on-demand", suggestionModel: "terra", nameOrder: "last-first",
   }))).toEqual({
-    suggestionMode: "on-demand", suggestionModel: "terra", nameOrder: "last-first",
+    nameOrder: "last-first",
     theme: "system", groupBy: "last-message",
     agentPane: true, agentModel: "claude-opus-5-6", agentEffort: "high",
   });
@@ -19,7 +19,7 @@ test.each([
 test("missing and invalid preferences retain defaults", () => {
   for (const raw of ['{}', 'null', '{"suggestionMode":"invalid","nameOrder":42,"theme":"sepia","openOn":"waiting","groupBy":"day","agentPane":"yes","agentModel":"gpt-4","agentEffort":"huge"}']) {
     expect(parseSettings(raw)).toEqual({
-      suggestionMode: "auto", suggestionModel: "opus", nameOrder: "first-last",
+      nameOrder: "first-last",
       theme: "system", groupBy: "last-message",
       agentPane: true, agentModel: "claude-opus-5-6", agentEffort: "high",
     });

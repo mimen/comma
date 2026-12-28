@@ -41,7 +41,6 @@ import { useType } from "@/hooks/use-type";
 import { CardShadow, HOVER_DIM, Radii } from "@/constants/theme";
 import { showToast, ToastAnchor } from "@/lib/toast";
 import type { ChatSummary, ConversationId } from "@shared/types";
-import { useAiStatus } from "@/hooks/use-ai";
 import { Bubble } from "./bubble";
 import { reactionGlyph, TAPBACK_LABEL } from "@/lib/tapbacks";
 import { sinceYourReply } from "./message-meta";
@@ -154,7 +153,6 @@ const ThreadBody = memo(function ThreadBody({
 }: Omit<ThreadViewProps, "headerChat"> & ReturnType<typeof useThread>) {
   const theme = useTheme();
   const type = useType();
-  const aiStatus = useAiStatus();
   const agentEnabled = useAgentEnabled();
   const showSheet = useActionSheet();
   const paneRef = useRef<View>(null);
@@ -170,21 +168,6 @@ const ThreadBody = memo(function ThreadBody({
   const can = useRouteSupport(conversation);
   const { messages, loading, failed, retry: retryLoad, hasMore, hasNewer, loadOlder, loadNewer, upsert, replaceTemp, remove, pend } = thread;
   messagesRef.current = messages;
-  // It is your turn when the newest real message is inbound. Drives whether
-  // the suggestion shelf appears at all.
-  const awaitingReply = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!m || m.isGroupEvent) continue;
-      return !m.isFromMe;
-    }
-    return false;
-  }, [messages]);
-  const reactionPreview = useCallback((messageGuid: string): string => {
-    const message = messagesRef.current.find((item) => item.guid === messageGuid);
-    const preview = message?.text.trim() || "this message";
-    return preview.length > 72 ? `${preview.slice(0, 69)}…` : preview;
-  }, []);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [highlightGuid, setHighlightGuid] = useState<string | null>(null);
@@ -793,15 +776,7 @@ const ThreadBody = memo(function ThreadBody({
       <ToastAnchor active={toastActive}>
         {conversation ? <Composer
           key={conversationId}
-          suggestions={{
-            // A Slack channel gets no reply suggestions, so its line never offers or retries them.
-            enabled: aiStatus?.suggestions === true && !editing && conversation.kind !== "channel",
-            awaitingReply,
-            reactionSuggestions: can("react")?.ok === true,
-            reactionUnavailable: reasonOf(can("react")),
-            reactionPreview,
-          }}
-          strip={besideThread ? undefined : (shelf) => <StateStrip conversationId={conversationId} messages={messages} historyComplete={!hasMore} shelf={shelf} />}
+          strip={besideThread ? undefined : <StateStrip conversationId={conversationId} messages={messages} historyComplete={!hasMore} />}
           chat={conversation}
           isGroup={isGroup}
           participants={participants}

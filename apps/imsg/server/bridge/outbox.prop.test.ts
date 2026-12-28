@@ -14,16 +14,7 @@ import { MessageWriter } from "./live";
 import { aiLane, imessageLane, OutboxBridge, type OutboxRow } from "./outbox";
 
 const CHAT = "iMessage;-;+15550001111";
-const unavailable = { ok: false as const, error: "not implemented" };
-const aiDefaults = createAiHandlers({
-  ai: {
-    replySuggestions: async () => unavailable,
-    identify: async () => unavailable,
-    recordSuggestionFeedback: () => unavailable,
-    recordReactionFeedback: () => {},
-    clearSuggestionLearning: () => { throw new Error("not implemented"); },
-  },
-});
+const aiDefaults = createAiHandlers({});
 
 function fakeClient() {
   const subscriptions = new Map<string, (rows: OutboxRow[]) => void>();
@@ -156,7 +147,7 @@ describe("OutboxBridge property tests and bug history", () => {
   test("conversationId, fencing token, and leaseUntil<=now boundaries hold for all commands", async () => {
     await fc.assert(
       fc.asyncProperty(
-        fc.constantFrom<"send" | "markRead" | "rename" | "identify" | "suggestions">("send", "markRead", "rename", "identify", "suggestions"),
+        fc.constantFrom<"send" | "markRead" | "rename" | "transcribe" | "personSummary">("send", "markRead", "rename", "transcribe", "personSummary"),
         fc.integer({ min: 0, max: 100_000 }),
         async (kind, now) => {
           // 1. Non-global commands without conversationId (even WITH a route) must fail before dispatch.
@@ -169,9 +160,9 @@ describe("OutboxBridge property tests and bug history", () => {
               ? { kind: "markRead" }
               : kind === "rename"
                 ? { kind: "rename", name: "Group" }
-                : kind === "identify"
-                  ? { kind: "identify" }
-                  : { kind: "suggestions", model: "opus", refresh: false };
+                : kind === "transcribe"
+                  ? { kind: "transcribe", attachmentGuid: "att-1" }
+                  : { kind: "personSummary", personId: "p1" };
           const noConv = makeRow("no-conv", payload as OutboxRow["payload"], {
             leaseUntil: now + 60_000,
           });
@@ -179,8 +170,8 @@ describe("OutboxBridge property tests and bug history", () => {
           h1.ingest.outboxRows.push(noConv);
           const b1 = h1.start({
             handlers: {
-              identify: { execute: async () => { executed++; return { kind: "identify", contact: { name: null, confidence: "low", reasoning: "" } }; } },
-              suggestions: { execute: async () => { executed++; return { kind: "suggestions", suggestions: { suggestions: [], event: null, recipeVersion: 3, selectedModel: "opus", servedModel: "opus", fallback: false, noReply: true, basedOnMessageGuid: null, stale: false, generatedAt: 1 } }; } },
+              transcribe: { execute: async () => { executed++; return { kind: "transcribe", transcript: { state: "ready", text: "ok" } }; } },
+              personSummary: { execute: async () => { executed++; return { kind: "personSummary", ok: true }; } },
             },
           });
           try {
@@ -259,11 +250,11 @@ describe("OutboxBridge property tests and bug history", () => {
           h.ingest.outboxRows.push(
             makeRow(sendKey, { kind: "send", text }),
             makeRow(otherKey, { kind: "markRead" }),
-            makeRow("ai-short", { kind: "clearSuggestionLearning" }),
+            makeRow("ai-short", { kind: "personSummary", personId: "p1" as never }),
           );
           const bridge = h.start({
             handlers: {
-              clearSuggestionLearning: { execute: async () => ({ kind: "clearSuggestionLearning", ok: true }) },
+              personSummary: { execute: async () => ({ kind: "personSummary", ok: true }) },
             },
           });
           try {
@@ -331,11 +322,11 @@ describe("OutboxBridge property tests and bug history", () => {
 
             // 2. Non-Error rejection converts via String(error); failed complete receipt keeps pending === 2 (1 dirty + 1 inFlight).
             const h2 = makeHarness();
-            h2.ingest.outboxRows.push(makeRow("non-err", { kind: "clearSuggestionLearning" }));
+            h2.ingest.outboxRows.push(makeRow("non-err", { kind: "personSummary", personId: "p1" as never }));
             h2.ingest.fail = "complete";
             const b2 = h2.start({
               handlers: {
-                clearSuggestionLearning: { execute: async () => { throw errCode; } },
+                personSummary: { execute: async () => { throw errCode; } },
               },
             });
             try {

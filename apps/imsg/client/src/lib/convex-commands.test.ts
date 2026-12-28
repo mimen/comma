@@ -99,17 +99,26 @@ describe("runCommandVia", () => {
 
   test("cached and synchronous terminal results both resolve without leaking subscriptions", async () => {
     for (const synchronous of [false, true]) {
-      const h = subscriptionClient(receipt("sent", { kind: "clearSuggestionLearning", ok: true }), synchronous);
-      expect(await runCommandVia(h.fake, null, { kind: "clearSuggestionLearning" })).toEqual({ kind: "clearSuggestionLearning", ok: true });
-      expect(h.calls.find((call) => call.kind === "mutation")?.args).not.toHaveProperty("conversationId");
+      const h = subscriptionClient(receipt("sent", { kind: "markRead", ok: true }), synchronous);
+      expect(await runCommandVia(h.fake, conv, { kind: "markRead" })).toEqual({ kind: "markRead", ok: true });
       expect(h.listeners()).toBe(0);
       expect(h.cleanupCount()).toBe(1);
     }
+    const global = subscriptionClient(receipt("sent", {
+      kind: "createChat", chatGuid: "iMessage;-;+15550001111", service: "iMessage", isGroup: false, participants: ["+15550001111"],
+      message: {
+        guid: "m1", chatGuid: "iMessage;-;+15550001111", text: "hi", dateCreated: 1, dateRead: null, dateDelivered: null,
+        isFromMe: true, service: "iMessage", sender: null, attachments: [], special: null, sendEffect: null, reactions: [],
+        replyToGuid: null, replyToPreview: null, replyToFromMe: null, isGroupEvent: false, error: 0, edited: false, retracted: false,
+      },
+    }), true);
+    await runCommandVia(global.fake, null, { kind: "createChat", addresses: ["+15550001111"], text: "hi" });
+    expect(global.calls.find((call) => call.kind === "mutation")?.args).not.toHaveProperty("conversationId");
   });
 
   test("non-global kinds require a conversation before making any request", async () => {
     const h = subscriptionClient();
-    await expect(runCommandVia(h.fake, null, { kind: "identify" })).rejects.toThrow("requires a conversation");
+    await expect(runCommandVia(h.fake, null, { kind: "transcribe", attachmentGuid: "att-1" })).rejects.toThrow("requires a conversation");
     expect(h.calls).toEqual([]);
   });
 

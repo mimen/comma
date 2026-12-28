@@ -13,7 +13,6 @@ import type {
   ChatSummary,
   Contact,
   GalleryItem,
-  ContactSuggestion,
   ConversationId,
   Message,
   Platform,
