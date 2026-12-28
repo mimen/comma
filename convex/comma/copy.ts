@@ -111,6 +111,7 @@ export const follow = query({
     for (let shard = 0; shard < SHARDS && !more; shard++) {
       if (reached[shard] === now[shard]) continue;
       for await (const line of ctx.db.query("comma_copy_log").withIndex("by_shard_seq", (q) => q.eq("shard", shard).gt("seq", after[shard]!))) {
+        if (line.seq !== reached[shard]! + 1) return { ...answer, refill: true };
         const changes = line.changes as { table: FollowedTable; id: string }[];
         const given = started?.shard === shard && reached[shard] === after[shard] ? started.rows : 0;
         for (let i = given; i < changes.length && !cut; i += READ_TOGETHER) {
@@ -133,6 +134,7 @@ export const follow = query({
           break;
         }
       }
+      if (!more && reached[shard] !== now[shard]) return { ...answer, refill: true };
     }
     const given = [...rows.values()];
     return { ...answer, place: reached, rows: given, urls: await fileUrls(ctx, given.map((entry) => entry.row ?? {})), more, ...(cut ? { within: cut } : {}) };

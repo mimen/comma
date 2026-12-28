@@ -242,6 +242,66 @@ describe("following", () => {
     expect(place).toEqual((await me.query(api.comma.copy.follow, {})).place);
   });
 
+  test.each([1, 2, 3])("refills when line %i of three is missing", async (missing) => {
+    const { t, me } = setup();
+    await t.run(async ({ db }) => {
+      const id = await db.insert("people", person("Fixture"));
+      await db.insert("comma_copy_heads", { shard: 0, seq: 3, floor: 0 });
+      for (const seq of [1, 2, 3]) {
+        if (seq !== missing) await db.insert("comma_copy_log", { shard: 0, seq, changes: [{ table: "people", id }] });
+      }
+    });
+    const answer = await me.query(api.comma.copy.follow, { after: zero() });
+    expect(answer).toMatchObject({ refill: true, more: false, rows: [] });
+    const start = await me.query(api.comma.copy.follow, {});
+    expect(await me.query(api.comma.copy.follow, { after: start.place })).toMatchObject({ refill: false, more: false });
+  });
+
+  test("a full page can end before a missing tail, which the next page detects", async () => {
+    const { t, me } = setup();
+    await t.run(async ({ db }) => {
+      const changes = [];
+      for (let i = 0; i < 400; i++) {
+        const id = await db.insert("people", person(`Fixture ${i}`));
+        changes.push({ table: "people" as const, id });
+      }
+      await db.insert("comma_copy_heads", { shard: 0, seq: 2, floor: 0 });
+      await db.insert("comma_copy_log", { shard: 0, seq: 1, changes });
+    });
+    const first = await me.query(api.comma.copy.follow, { after: zero() });
+    expect(first).toMatchObject({ refill: false, more: true });
+    expect(first.place[0]).toBe(1);
+    expect(await me.query(api.comma.copy.follow, { after: first.place })).toMatchObject({ refill: true, more: false, rows: [] });
+  });
+
+  test("a continuation can revisit a cut line after an earlier shard advances", async () => {
+    const { t, me } = setup();
+    await t.run(async ({ db }) => {
+      const changes = [];
+      for (let i = 0; i < 1_000; i++) {
+        const id = await db.insert("people", person(`Fixture ${i}`));
+        changes.push({ table: "people" as const, id });
+      }
+      await db.insert("comma_copy_heads", { shard: 1, seq: 1, floor: 0 });
+      await db.insert("comma_copy_log", { shard: 1, seq: 1, changes });
+    });
+    const first = await me.query(api.comma.copy.follow, { after: zero() });
+    expect(first).toMatchObject({ refill: false, more: true, within: { shard: 1 } });
+    const earlier = await t.run(async ({ db }) => {
+      const id = await db.insert("people", person("Earlier shard"));
+      await db.insert("comma_copy_heads", { shard: 0, seq: 1, floor: 0 });
+      await db.insert("comma_copy_log", { shard: 0, seq: 1, changes: [{ table: "people", id }] });
+      return id;
+    });
+    const second = await me.query(api.comma.copy.follow, { after: first.place, within: first.within });
+    expect(second).toMatchObject({ refill: false, more: true, within: { shard: 1 } });
+    expect(second.rows.some(({ id }) => id === earlier)).toBe(true);
+    const final = await me.query(api.comma.copy.follow, { after: second.place, within: second.within });
+    expect(final).toMatchObject({ refill: false, more: false });
+    expect(final.place.slice(0, 3)).toEqual([1, 1, 0]);
+    expect(new Set([...first.rows, ...second.rows, ...final.rows].map(({ id }) => id)).size).toBe(1_001);
+  });
+
   test("raising the version shows in every answer", async () => {
     const { t, me } = setup();
     expect((await me.query(api.comma.copy.follow, {})).version).toBe(0);
