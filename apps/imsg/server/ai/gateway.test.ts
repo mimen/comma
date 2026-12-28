@@ -133,7 +133,7 @@ describe("request shape", () => {
   });
 
   test("a call that outlives its deadline fails as a timeout, not a bare abort", async () => {
-    const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
     try {
       const gateway = new Gateway({ ...config, gatewayUrl: `http://127.0.0.1:${server.port}` });
       const result = await gateway.completeStructured("x", { type: "object" }, { model: "claude-opus-5", maxTokens: 10, timeoutMs: 50 });
@@ -148,7 +148,7 @@ describe("request shape", () => {
     const bodies = capture(gateway);
     await gateway.complete("x");
     expect(bodies[0]?.cache_control).toBeUndefined();
-    const server = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Promise<Response>(() => {}) });
     try {
       const slow = new Gateway({ ...config, gatewayUrl: `http://127.0.0.1:${server.port}` });
       const result = await slow.complete("x", { timeoutMs: 50 });

@@ -6,6 +6,7 @@ describe("served web release verification", () => {
   test("binds rendered HTML to its immutable entry bytes", async () => {
     const sha = "a".repeat(40);
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(request) {
         const path = new URL(request.url).pathname;
@@ -25,6 +26,7 @@ describe("served web release verification", () => {
 
   test("rejects stale HTML even when the root and asset return 200", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch() {
         return new Response(`<meta name="comma-web-sha" content="${"b".repeat(40)}"><script src="/entry.js"></script>`);
