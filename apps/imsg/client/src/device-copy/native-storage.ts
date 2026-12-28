@@ -17,7 +17,7 @@ import type { DeviceCipher, DeviceStorage, StoredWrite } from "./port";
 export const NATIVE_COPY_DIR = "comma-copy";
 
 const MAGIC = [0x43, 0x4d, 0x43, 0x31] as const; // "CMC1"
-const HEADER_BYTES = 12;
+const HEADER_BYTES = 20;
 const STORES_DIR = "stores";
 const STAGE_DIR = "stage";
 const TX_LOG_TMP = "tx-log.tmp";
@@ -45,6 +45,10 @@ function checkOf(payload: Uint8Array): number {
 /**
  * Native cipher relying on iOS Data Protection at rest while framing every stored record with a
  * versioned header, its length and a check, so truncated or corrupted files fail closed.
+ *
+ * No two records are alike, even of the same content, as with the random part of the web's encryption. A commit goes
+ * through only while the disk holds the very record it was built on, so one that equals an older one would let a late write
+ * through. The mark only has to differ, not to be secret.
  */
 export function nativeCipher(): DeviceCipher {
   return {
@@ -54,7 +58,10 @@ export function nativeCipher(): DeviceCipher {
       out.set(bytes, HEADER_BYTES);
       const view = new DataView(out.buffer);
       view.setUint32(4, bytes.length, false);
-      view.setUint32(8, checkOf(bytes), false);
+      const [mark, more] = [Math.random() * 2 ** 32, Math.random() * 2 ** 32];
+      view.setUint32(12, mark, false);
+      view.setUint32(16, more, false);
+      view.setUint32(8, checkOf(bytes) ^ mark ^ more, false);
       return out;
     },
     async open(bytes: Uint8Array): Promise<Uint8Array> {
@@ -63,7 +70,7 @@ export function nativeCipher(): DeviceCipher {
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       if (bytes.length !== HEADER_BYTES + view.getUint32(4, false)) throw new Error("Corrupted native record: length mismatch");
       const payload = bytes.slice(HEADER_BYTES);
-      if (view.getUint32(8, false) !== checkOf(payload)) throw new Error("Corrupted native record: checksum mismatch");
+      if (view.getUint32(8, false) !== (checkOf(payload) ^ view.getUint32(12, false) ^ view.getUint32(16, false)) >>> 0) throw new Error("Corrupted native record: checksum mismatch");
       return payload;
     },
   };

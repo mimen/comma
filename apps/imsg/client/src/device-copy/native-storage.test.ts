@@ -74,6 +74,14 @@ const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array | null) => (b ? new TextDecoder().decode(b) : null);
 
 describe("nativeCipher", () => {
+  test("no two records are alike, though they hold the same, so a late write can't take a newer one for the one it knew", async () => {
+    const cipher = nativeCipher();
+    const same = enc("the same place, stored twice");
+    const records = await Promise.all(Array.from({ length: 200 }, () => cipher.seal(same)));
+    expect(new Set(records.map((record) => String(record))).size).toBe(200);
+    for (const record of records) expect(await cipher.open(record)).toEqual(same);
+  });
+
   test("seals and opens empty, binary, and JSON payloads identically", async () => {
     const cipher = nativeCipher();
     for (const payload of [
@@ -82,7 +90,7 @@ describe("nativeCipher", () => {
       enc(JSON.stringify({ hello: "world", accent: "café", n: 42 })),
     ]) {
       const sealed = await cipher.seal(payload);
-      expect(sealed.length).toBe(12 + payload.length);
+      expect(sealed.length).toBe(20 + payload.length);
       const opened = await cipher.open(sealed);
       expect(opened).toEqual(payload);
     }
