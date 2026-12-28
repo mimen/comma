@@ -1,6 +1,6 @@
 import { mkdir, open, readdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { resolve } from "node:path";
 import {
   allocatePreviewPort,
@@ -86,9 +86,18 @@ export function mainWorktreePath(porcelain: string): string | null {
   return null;
 }
 
-export async function portAvailable(port: number): Promise<boolean> {
+/** Whether this port can be opened here. */
+function portOpens(port: number): Promise<boolean> {
+  return new Promise((resolveOpens) => {
+    const server = createServer();
+    server.once("error", () => resolveOpens(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolveOpens(true)));
+  });
+}
+
+export async function portAvailable(port: number, connect: typeof createConnection = createConnection): Promise<boolean> {
   return new Promise((resolveAvailability) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
+    const socket = connect({ host: "127.0.0.1", port });
     socket.setTimeout(500);
     socket.once("connect", () => {
       socket.destroy();
@@ -100,7 +109,8 @@ export async function portAvailable(port: number): Promise<boolean> {
     });
     socket.once("timeout", () => {
       socket.destroy();
-      resolveAvailability(false);
+      // On WSL with mirrored networking Bun gets no answer from a free port, not even a refusal.
+      void portOpens(port).then(resolveAvailability);
     });
   });
 }
