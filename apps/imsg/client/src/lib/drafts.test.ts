@@ -57,3 +57,16 @@ test("local edits win over hydration, invalid entries are dropped, and remote wr
   expect(getDraft(id("blank"))).toBe("");
   expect(changes).toHaveLength(2);
 });
+
+test("typing without a pause is saved while it goes on, and its last words after it", async () => {
+  const saved = () => (JSON.parse(stored.get("imsg.drafts.v2")!) as Record<string, { text: string } | undefined>).steady?.text;
+  let text = "";
+  for (let key = 0; key < 14; key++) {
+    text += "a";
+    setDraft(id("steady"), text);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  expect(saved()).toMatch(/^a+$/);
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  expect(saved()).toBe(text);
+});

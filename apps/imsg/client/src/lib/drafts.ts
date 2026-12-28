@@ -73,10 +73,15 @@ export function getConfirmedDraft(conversationId: ConversationId): string | unde
 
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let flushSeq = 0;
+/** Saves within 400 ms of a change. Later changes don't push that back, or a reload would lose all that was typed without a pause. */
 function scheduleFlush(): void {
-  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer ??= setTimeout(flushDrafts, 400);
+}
+
+function flushDrafts(): void {
+  flushTimer = null;
   const seq = ++flushSeq;
-  flushTimer = setTimeout(() => void hydrateDrafts().then(() => {
+  void hydrateDrafts().then(() => {
     if (seq !== flushSeq || !read) return;
     const payload: Record<string, { text: string; confirmed?: string }> = {};
     for (const [id, text] of memory) {
@@ -84,7 +89,7 @@ function scheduleFlush(): void {
       payload[id] = synced !== undefined ? { text, confirmed: synced } : { text };
     }
     return draftStore().then((store) => seq === flushSeq ? store.setItem(KEY, JSON.stringify(payload)) : undefined);
-  }).catch(() => undefined), 400);
+  }).catch(() => undefined);
 }
 
 function setMap(map: Map<ConversationId, string>, id: ConversationId, text: string): void {
