@@ -372,9 +372,6 @@ describe("mergeDuplicateConversations", () => {
       await ctx.db.insert("comma_drafts", { conversationId: dup, text: "newer draft", updatedAt: 20 });
       await ctx.db.insert("comma_conversation_state", { conversationId: old, pinned: true, mutedUnresponded: false, markedUnread: false, readAt: 10, updatedAt: 5 });
       await ctx.db.insert("comma_conversation_state", { conversationId: dup, pinned: false, mutedUnresponded: true, markedUnread: false, readAt: 30, updatedAt: 15 });
-      const payload = { suggestions: [], event: null, recipeVersion: 1, selectedModel: "opus" as const, servedModel: "opus" as const, fallback: false, noReply: true };
-      await ctx.db.insert("comma_suggestions", { conversationId: old, model: "opus", anchorGuid: "a1", payload, createdAt: 1 });
-      await ctx.db.insert("comma_suggestions", { conversationId: dup, model: "opus", anchorGuid: "a2", payload, createdAt: 2 });
       await ctx.db.insert("comma_agent_chats", { conversationId: dup, model: "claude-opus-5-6", effort: "high", state: "idle", createdAt: 1, updatedAt: 1 });
       return { old, dup };
     });
@@ -383,14 +380,12 @@ describe("mergeDuplicateConversations", () => {
       conv: await ctx.db.get(ids.old),
       draft: await ctx.db.query("comma_drafts").withIndex("by_conversationId", (q) => q.eq("conversationId", ids.old)).unique(),
       state: await ctx.db.query("comma_conversation_state").withIndex("by_conversationId", (q) => q.eq("conversationId", ids.old)).unique(),
-      shelf: await ctx.db.query("comma_suggestions").withIndex("by_conversation_model", (q) => q.eq("conversationId", ids.old).eq("model", "opus")).unique(),
       agent: await ctx.db.query("comma_agent_chats").withIndex("by_conversationId", (q) => q.eq("conversationId", ids.old)).collect(),
     }));
     expect(after.conv?.chatGuids).toEqual(["SMS;-;900080006202", "iMessage;-;900080006202"]);
     expect(after.conv?.lastMessage?.guid).toBe("m2");
     expect(after.draft?.text).toBe("newer draft");
     expect(after.state).toMatchObject({ pinned: true, mutedUnresponded: true, readAt: 30 });
-    expect(after.shelf?.anchorGuid).toBe("a2");
     expect(after.agent).toHaveLength(1);
   });
 });

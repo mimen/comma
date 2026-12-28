@@ -9,7 +9,6 @@ import {
   draftView,
   platform as platformValidator,
   scheduledDoc,
-  suggestionDoc,
   syncStateDoc,
   type CommaMessageDoc,
   type CommaPlatform,
@@ -166,15 +165,5 @@ export const syncStatus = query({
   handler: async (ctx) => {
     await assertAllowed(ctx);
     return await ctx.db.query("comma_sync_state").withIndex("by_key").take(100);
-  },
-});
-
-/** Retired: kept returning null for open clients until they reload; removed with the table drop. */
-export const getSuggestions = query({
-  args: { conversationId: v.id("comma_conversations") },
-  returns: v.union(suggestionDoc, v.null()),
-  handler: async (ctx) => {
-    await assertAllowed(ctx);
-    return null;
   },
 });

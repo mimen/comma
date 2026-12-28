@@ -5,12 +5,9 @@ import { beforeEach, expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
-import type { suggestionDoc } from "../schema/comma/validators";
 import { normalizeModules } from "../test-utils.vitest";
 
 const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url);
-const clearAllRef = makeFunctionReference<"mutation", Record<string, never>, { deleted: number; done: boolean }>("comma/suggestions:clearAll");
-const getRef = makeFunctionReference<"query", { chatGuid: string; model: "opus" | "terra" }, typeof suggestionDoc.type | null>("comma/suggestions:getSuggestions");
 const statusRef = makeFunctionReference<"query", Record<string, never>, { suggestions: boolean; reactionSuggestions: boolean; agentHeartbeatAt: number | null }>("comma/suggestions:aiStatus");
 const CHAT = "iMessage;-;+15550001111";
 
@@ -39,34 +36,7 @@ test("aiStatus always reports suggestions disabled while preserving agentHeartbe
     await ctx.db.insert("comma_bridge_state", { key: "agent", updatedAt: 42 });
   });
   expect(await h.authed.query(statusRef, {})).toEqual({ suggestions: false, reactionSuggestions: false, agentHeartbeatAt: 42 });
-  expect(await h.authed.query(getRef, { chatGuid: CHAT, model: "opus" })).toBeNull();
   await expect(h.t.query(statusRef, {})).rejects.toThrow("Unauthorized");
-  await expect(h.t.query(getRef, { chatGuid: CHAT, model: "opus" })).rejects.toThrow("Unauthorized");
-});
-
-test("clearAll empties legacy comma_suggestions rows and removes the retired sync marker", async () => {
-  const h = await fixture();
-  await h.t.run(async (ctx) => {
-    await ctx.db.insert("comma_suggestions", {
-      conversationId: h.conversationId,
-      model: "opus",
-      anchorGuid: "m1",
-      createdAt: 2,
-      payload: {
-        suggestions: [],
-        event: null,
-        recipeVersion: 3,
-        selectedModel: "opus",
-        servedModel: "opus",
-        fallback: false,
-        noReply: false,
-      },
-    });
-    await ctx.db.insert("comma_sync_state", { key: "suggestion_learning_cleared", cursor: "clear-1", lastEventAt: 10, updatedAt: 10 });
-  });
-  expect(await h.t.mutation(clearAllRef, {})).toEqual({ deleted: 1, done: true });
-  expect(await h.t.run((ctx) => ctx.db.query("comma_suggestions").collect())).toEqual([]);
-  expect(await h.t.run((ctx) => ctx.db.query("comma_sync_state").withIndex("by_key", (q) => q.eq("key", "suggestion_learning_cleared")).unique())).toBeNull();
 });
 
 test("inbound messages do not enqueue suggestion precomputes", async () => {

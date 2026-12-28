@@ -765,7 +765,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     })), ...own].sort((a, b) => a.sendAt - b.sendAt);
     },
     "comma/queries:getDraft": async (args) => drafts.get(String(args.conversationId)) ?? null,
-    "comma/queries:getSuggestions": async () => null,
     // Sam Lee reaches Milad on Slack and by email: the header lists each live open thread, as personSummaries.get does.
     "comma/personSummaries:get": async (args) => {
       if (args.conversationId !== SLACK_DM) return null;
@@ -780,7 +779,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
         model: "claude-haiku-5-5", generatedAt: FIXTURE_NOW - 20 * 60_000, basedOnAt: FIXTURE_NOW - 50 * 60_000,
       } };
     },
-    "comma/suggestions:getSuggestions": async () => null,
     "comma/suggestions:aiStatus": async () => aiStatus(),
     "comma/queries:syncStatus": async () => [],
     "comma/drafts:setDraft": async (args) => {

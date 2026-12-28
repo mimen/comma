@@ -391,21 +391,6 @@ export const mergeDuplicateConversations = internalMutation({
           for (const extra of drafts.slice(1)) await ctx.db.delete(extra._id);
         }
 
-        const shelves = [
-          ...(await ctx.db.query("comma_suggestions").withIndex("by_conversationId", (q) => q.eq("conversationId", keep._id)).collect()),
-          ...(await ctx.db.query("comma_suggestions").withIndex("by_conversationId", (q) => q.eq("conversationId", id)).collect()),
-        ];
-        const shelvesByModel = new Map<string, typeof shelves>();
-        for (const shelf of shelves) {
-          const model = shelf.model ?? "opus";
-          shelvesByModel.set(model, [...(shelvesByModel.get(model) ?? []), shelf]);
-        }
-        for (const groupShelves of shelvesByModel.values()) {
-          const sorted = [...groupShelves].sort((a, b) => b.createdAt - a.createdAt);
-          if (sorted[0] && sorted[0].conversationId !== keep._id) await ctx.db.patch(sorted[0]._id, { conversationId: keep._id });
-          for (const extra of sorted.slice(1)) await ctx.db.delete(extra._id);
-        }
-
         const states = [
           ...(await ctx.db.query("comma_conversation_state").withIndex("by_conversationId", (q) => q.eq("conversationId", keep._id)).collect()),
           ...(await ctx.db.query("comma_conversation_state").withIndex("by_conversationId", (q) => q.eq("conversationId", id)).collect()),

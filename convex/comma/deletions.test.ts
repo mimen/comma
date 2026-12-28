@@ -12,7 +12,7 @@ const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url
 type Page = {
   done: boolean;
   phase?:
-    | "messages" | "reactions" | "attachments" | "scheduled" | "suggestions" | "events" | "state" | "drafts" | "presence"
+    | "messages" | "reactions" | "attachments" | "scheduled" | "events" | "state" | "drafts" | "presence"
     | "agentChats" | "talkItems" | "chatCrm" | "tags" | "eventLinks" | "finalize";
   cursor?: string;
 };
@@ -50,8 +50,6 @@ async function seed(chats = [CHAT, SIBLING]) {
       emoji: "❤️", isFromMe: true, at: 1, removed: false });
     await ctx.db.insert("comma_presence", { conversationId, peerTyping: true, updatedAt: 1, expiresAt: 2 });
     await ctx.db.insert("comma_triage_events", { conversationId, messageGuid: "deleted-message", clearedAt: 2, reason: "reply" });
-    await ctx.db.insert("comma_suggestions", { conversationId, anchorGuid: "deleted-message", createdAt: 1,
-      payload: { suggestions: [], event: null, recipeVersion: 1, selectedModel: "opus", servedModel: "opus", fallback: false, noReply: false } });
     for (const chatGuid of chats) await ctx.db.insert("comma_scheduled", { bbId: chatGuid === CHAT ? 1 : 2,
       conversationId, chatGuid, text: "scheduled", sendAt: 10000, status: "pending", updatedAt: 1 });
   });
@@ -66,7 +64,7 @@ test("delete one service alias, preserve siblings and their state, and reconcile
     aliases: await ctx.db.query("comma_chat_aliases").collect(), messages: await ctx.db.query("comma_messages").collect(),
     attachments: await ctx.db.query("comma_attachments").collect(), state: await ctx.db.query("comma_conversation_state").unique(),
     drafts: await ctx.db.query("comma_drafts").collect(), reactions: await ctx.db.query("comma_reactions").collect(), scheduled: await ctx.db.query("comma_scheduled").collect(),
-    suggestions: await ctx.db.query("comma_suggestions").collect(), triage: await ctx.db.query("comma_triage_events").collect(),
+    triage: await ctx.db.query("comma_triage_events").collect(),
   }));
   const rows = await read();
   expect(rows.conversation).toMatchObject({ primaryChatGuid: SIBLING, chatGuids: [SIBLING], lastMessageAt: 1000, lastMessage: { guid: "surviving-message" } });
@@ -78,7 +76,6 @@ test("delete one service alias, preserve siblings and their state, and reconcile
   expect(rows.drafts).toHaveLength(1);
   expect(rows.reactions).toHaveLength(1);
   expect(rows.scheduled.map((row) => row.chatGuid)).toEqual([SIBLING]);
-  expect(rows.suggestions).toHaveLength(0);
   expect(rows.triage).toHaveLength(0);
   await t.mutation(internal.comma.internal.upsertConversations, { conversations: [snapshot([SIBLING])] });
   const reconciled = await read();
@@ -108,7 +105,7 @@ test("delete the last alias and all its mirrored rows while preserving command r
     expect(await ctx.db.get(commandId)).not.toBeNull();
     for (const table of [
       "comma_chat_aliases", "comma_messages", "comma_reactions", "comma_attachments", "comma_conversation_state",
-      "comma_drafts", "comma_presence", "comma_scheduled", "comma_suggestions", "comma_triage_events",
+      "comma_drafts", "comma_presence", "comma_scheduled", "comma_triage_events",
       "comma_agent_chats", "comma_agent_items", "comma_agent_commands", "comma_talk_items", "chat_crm", "tags", "event_links",
     ] as const) {
       expect(await ctx.db.query(table).collect()).toEqual([]);
