@@ -63,7 +63,7 @@ The phone runs an installed internal build, not Expo Go. After the web release i
 
 - A finished build has the fingerprint: `eas update --channel production` publishes OTA. The app downloads it on launch and on every foreground, then shows **App update ready** with Reload.
 - A build for the fingerprint is in flight: nothing is published; the next deploy publishes.
-- No build has it (a native dependency, plugin or `app.json` change): an EAS build starts and the log prints its link. Install it on the phone from that link. Until then the installed app keeps its last compatible update.
+- No build has it (a native dependency, plugin or `app.json` change): the run fails and says so. **No build starts by itself.** The web release stays live, and the installed app keeps its last compatible update. Every deploy fails this way until there is a build. After Milad's yes, start one on the Mini, in the checkout it deploys from, with the command the log prints: `bun apps/imsg/scripts/publish-ios-update.ts <sha> --start-build`. It prints the build's link; install it on the phone from there.
 
 Each run records that runtime's build (finished, in flight or just started) in `ios-release.json` in the deploy state directory, served at `/api/deploy/ios`. An installed app on a different runtime shows **New app build** with Install, which opens the build's Expo page.
 

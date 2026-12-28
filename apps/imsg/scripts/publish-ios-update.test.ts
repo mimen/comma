@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { isIosBuildExpired, planIosRelease } from "./publish-ios-update";
 
@@ -77,7 +80,57 @@ describe("planIosRelease", () => {
 
   test("starts a build when no build matches, even if an older runtime finished or this one errored", () => {
     expect(planIosRelease("abc", [build("old", "FINISHED", "zzz"), build("bad", "ERRORED", "abc")], NOW))
-      .toEqual({ kind: "build" });
-    expect(planIosRelease("abc", [build("legacy", "FINISHED", null)], NOW)).toEqual({ kind: "build" });
+      .toEqual({ kind: "needs-build" });
+    expect(planIosRelease("abc", [build("legacy", "FINISHED", null)], NOW)).toEqual({ kind: "needs-build" });
+  });
+});
+
+describe("a deploy whose app no build can run", () => {
+  const SHA = "a".repeat(40);
+
+  /** Runs the script with a made-up `bunx` that answers as EAS would and writes down what it was asked. */
+  function deploy(builds: readonly object[], ...flags: string[]) {
+    const dir = mkdtempSync(join(tmpdir(), "comma-ios-"));
+    try {
+      const calls = join(dir, "calls");
+      writeFileSync(join(dir, "bunx"), `#!/bin/sh
+echo "$2" >> "${calls}"
+case "$2" in
+  fingerprint:generate) echo '{"hash":"new-runtime"}' ;;
+  build:list) echo '${JSON.stringify(builds)}' ;;
+  build) echo '[{"id":"started"}]' ;;
+esac
+`, { mode: 0o755 });
+      const run = Bun.spawnSync([process.execPath, join(import.meta.dir, "publish-ios-update.ts"), SHA, ...flags], {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, EXPO_TOKEN: "made-up", IMSG_DEPLOY_STATE_DIR: dir },
+      });
+      const record = join(dir, "ios-release.json");
+      return {
+        ok: run.exitCode === 0,
+        said: run.stderr.toString() + run.stdout.toString(),
+        asked: readFileSync(calls, "utf8").trim().split("\n"),
+        recorded: existsSync(record) ? readFileSync(record, "utf8") : null,
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("fails, says how to start one, and starts none", () => {
+    const { ok, said, asked, recorded } = deploy([build("b1", "FINISHED", "old-runtime"), build("b2", "ERRORED", "new-runtime")]);
+    expect({ ok, asked, recorded }).toEqual({ ok: false, asked: ["fingerprint:generate", "build:list"], recorded: null });
+    expect(said).toContain("needs a new build");
+    expect(said).toContain(`publish-ios-update.ts ${SHA} --start-build`);
+  });
+
+  test("starts one when a person asks for it", () => {
+    const { ok, asked, recorded } = deploy([], "--start-build");
+    expect({ ok, asked }).toEqual({ ok: true, asked: ["fingerprint:generate", "build:list", "build"] });
+    expect(recorded).toContain("started");
+  });
+
+  test("still publishes the update when a build can run it", () => {
+    const { ok, asked } = deploy([build("b1", "FINISHED", "new-runtime", null)]);
+    expect({ ok, asked }).toEqual({ ok: true, asked: ["fingerprint:generate", "build:list", "update"] });
   });
 });
