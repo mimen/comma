@@ -115,7 +115,8 @@ function processAlive(pid: number): boolean {
 }
 
 async function readPortLock(path: string): Promise<DevWebPortLock | null> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
+  // Five seconds: on a busy machine the launcher that made the file takes a while to write into it.
+  for (let attempt = 0; attempt < 500; attempt += 1) {
     try {
       const text = await readFile(path, "utf8");
       if (!text.trim()) {

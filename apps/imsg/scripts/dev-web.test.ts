@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
@@ -78,6 +78,23 @@ describe("dev:web launcher", () => {
       await fulfilled[0]!.value.release();
     } finally {
       await new Promise<void>((resolve) => occupant.close(() => resolve()));
+      await rm(lockRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("waits for a launcher that is slow to write its lock, and leaves that lock alone", async () => {
+    const instanceHash = "1234567890abcdef";
+    const lockRoot = await mkdtemp(join(tmpdir(), "comma-dev-web-"));
+    const port = devWebPort(instanceHash);
+    const lockPath = join(lockRoot, `${port}.json`);
+    const lock = JSON.stringify({ port, instanceHash, pid: process.pid });
+    try {
+      await writeFile(lockPath, "");
+      const written = Bun.sleep(900).then(() => writeFile(lockPath, lock));
+      await expect(reserveDevWebPort(instanceHash, lockRoot)).rejects.toThrow("already running");
+      await written;
+      expect(await readFile(lockPath, "utf8")).toBe(lock);
+    } finally {
       await rm(lockRoot, { recursive: true, force: true });
     }
   });
