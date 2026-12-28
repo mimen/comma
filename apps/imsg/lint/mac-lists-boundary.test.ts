@@ -75,8 +75,10 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
       "export const used = [FlatList, View] as [typeof FlatList, typeof View, SectionList?];",
     ].join("\n"), "utf8");
     try {
-      const { stdout } = spawnSync("bunx", ["oxlint", "client/src/components/__list_probe__.tsx"], { cwd: IMSG_DIR, encoding: "utf8" });
-      const named = [...stdout.matchAll(/one-shared-list\): Use `SharedList` from components\/shared-list, not `([^`]+)`/g)].map((match) => match[1]);
+      // JSON, because oxlint's text differs between a terminal, a pipe and GitHub Actions.
+      const { stdout } = spawnSync("bunx", ["oxlint", "--format=json", "client/src/components/__list_probe__.tsx"], { cwd: IMSG_DIR, encoding: "utf8" });
+      const { diagnostics } = JSON.parse(stdout) as { diagnostics: Array<{ code: string; message: string }> };
+      const named = diagnostics.filter((found) => found.code === "mac-lists-boundary(one-shared-list)").map((found) => found.message.match(/, not `([^`]+)`/)?.[1]);
       expect(named.sort()).toEqual(["./toolkit-list.web", "FlatList", "VirtualizedList"]);
     } finally {
       unlinkSync(probe);
