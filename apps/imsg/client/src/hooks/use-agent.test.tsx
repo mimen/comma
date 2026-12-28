@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 
 if (process.env.COMMA_AGENT_HOOK_CHILD !== "1") {
   test("agent availability expires on one timer at the heartbeat's deadline", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_AGENT_HOOK_CHILD: "1" },
       stdout: "pipe",

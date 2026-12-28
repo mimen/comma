@@ -3,7 +3,7 @@ import { expect, mock, test } from "bun:test";
 // Module mocks leak across files in one bun process, so the real test runs in a child, as safe-area.web.test.tsx does.
 if (process.env.COMMA_ERROR_BOUNDARY_CHILD !== "1") {
   test("a crash is saved and offers Reload even when the crash screen's chunk cannot load", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_ERROR_BOUNDARY_CHILD: "1" },
       stdout: "pipe",

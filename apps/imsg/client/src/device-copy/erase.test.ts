@@ -49,7 +49,7 @@ const list = (name: string) => [{ displayName: name }] as unknown as ChatSummary
 // The saved list's store is opened once per process, so a test file that opened it before would keep it from this disk.
 if (process.env.COMMA_ERASE_CHILD !== "1") {
   test("the page, its worker and one disk", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_ERASE_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

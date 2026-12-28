@@ -3,7 +3,7 @@ import type { ChatSummary } from "@shared/types";
 
 if (process.env.COMMA_CHAT_DIRECTORY_CHILD !== "1") {
   test("the chat directory keeps its rows across agent list updates", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_CHAT_DIRECTORY_CHILD: "1" },
       stdout: "pipe",

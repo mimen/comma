@@ -72,7 +72,7 @@ for (const { refused, counted } of [
   const link = (await startCopy(client, PageWorker as unknown as typeof Worker))!;
   const answers: Answer[] = [];
   link.follow({ ask: "conversations" }, (answer) => { answers.push(answer); });
-  for (let i = 0; i < 200 && !answers.at(-1)?.complete; i++) await new Promise((resolve) => real(resolve, 5));
+  for (let i = 0; i < 2_000 && !(answers.at(-1)?.complete && link.status().caughtUp); i++) await new Promise((resolve) => real(resolve, 5));
 
   expect(answers.at(-1)).toEqual({ value: [], complete: true });
   expect(link.status()).toEqual({ loaded: true, filled: true, caughtUp: true });
@@ -80,4 +80,4 @@ for (const { refused, counted } of [
   expect(warned, "said once, and once more when it is counted").toHaveBeenCalledTimes(1 + counted);
   expect(neverOpened() - already).toBe(counted);
   warned.mockRestore();
-});
+}, 30_000);

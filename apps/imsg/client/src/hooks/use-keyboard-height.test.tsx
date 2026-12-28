@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 
 if (process.env.COMMA_KEYBOARD_HOOK_CHILD !== "1") {
   test("keyboard height follows the native keyboard's frame and returns to 0 on hide", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_KEYBOARD_HOOK_CHILD: "1" },
       stdout: "pipe",

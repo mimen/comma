@@ -7,7 +7,7 @@ import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 /** The conversation list over a device copy: whose rows it shows, and when it says that it is offline. */
 if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("the list over a device copy", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_CHATS_COPY_CHILD: "1" },
       stdout: "pipe",

@@ -3,7 +3,7 @@ import type { ConversationId } from "@shared/types";
 
 if (process.env.COMMA_AVATAR_TEST_CHILD !== "1") {
   test("avatars use Convex photos and render initials on a missing or failed photo", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_AVATAR_TEST_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([

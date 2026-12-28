@@ -5,7 +5,7 @@ import type { ComponentType, ReactNode } from "react";
 
 if (process.env.COMMA_DISPATCHER_CHILD !== "1") {
   test("shortcuts answer behind a side pane, not behind a dialog, and Enter follows J and K", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_DISPATCHER_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

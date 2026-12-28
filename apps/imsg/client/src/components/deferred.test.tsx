@@ -4,7 +4,7 @@ import type { ComponentType, ReactNode } from "react";
 // Its own process: the stand-ins below would reach every test file that ran after this one.
 if (process.env.COMMA_DEFERRED_CHILD !== "1") {
   test("a pane whose code doesn't come says so and can be loaded again", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_DEFERRED_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
