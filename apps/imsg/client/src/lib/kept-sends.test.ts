@@ -27,7 +27,7 @@ const alex = { conversationId: ALEX, isGroup: false, route: { platform: "imessag
 const before = new Map(["indexedDB", "window", "document", "navigator", "setTimeout", "clearTimeout"].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
 const setGlobal = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
 
-const { setTimeout: realTimeout } = globalThis;
+const { setTimeout: realTimeout, clearTimeout: realClear } = globalThis;
 const { now: realNow } = Date;
 /** Not Bun's: 1.3 fakes a `setTimeout` kept from before too, and one moved on by more than the machine has been running, as on GitHub, never rests again. */
 let clock = fakeClock();
@@ -37,7 +37,8 @@ beforeEach(() => {
   clock = fakeClock();
   Date.now = () => clock.now();
   setGlobal("setTimeout", (run: () => void, ms = 0) => clock.after(ms, run));
-  setGlobal("clearTimeout", (clear?: () => void) => clear?.());
+  // Another file can have left a Convex client running, which clears timers it set before this clock was there.
+  setGlobal("clearTimeout", (timer?: (() => void) | ReturnType<typeof setTimeout>) => { if (typeof timer === "function") timer(); else realClear(timer); });
   idb = fakeIndexedDb();
   sent = [];
   loading = 0;
