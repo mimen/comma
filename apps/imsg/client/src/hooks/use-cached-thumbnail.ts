@@ -42,14 +42,14 @@ export function useCachedThumbnail(
       if (!web || !cacheId) return () => undefined;
       let active = true;
       let attached: ThumbnailCache | null = null;
-      const attach = (cache: ThumbnailCache) => {
+      const attach = () => {
         if (!active) return;
-        attached = cache;
-        cache.retain(cacheId, remoteUrl ?? "", messageDateCreated, listener);
-        if (cache.getCachedUrl(cacheId)) listener();
+        attached = loadedCache;
+        attached?.retain(cacheId, remoteUrl ?? "", messageDateCreated, listener);
+        // Without the cache there is nothing more to wait for.
+        if (!attached || attached.getCachedUrl(cacheId)) listener();
       };
-      if (loadedCache) attach(loadedCache);
-      else void loadCache().then(() => { if (loadedCache) attach(loadedCache); else if (active) listener(); });
+      if (loadedCache) attach(); else void loadCache().then(attach);
       return () => {
         active = false;
         attached?.release(cacheId, listener);
