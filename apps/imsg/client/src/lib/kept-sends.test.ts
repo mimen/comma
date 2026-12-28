@@ -15,6 +15,12 @@ mock.module("@react-native-async-storage/async-storage", () => ({ default: {
   removeItem: async (name: string) => { plain.delete(name); }, getAllKeys: async () => [...plain.keys()],
 } }));
 
+/** Starts of Comma whose sending code is still loading the store it keeps sends in. That is real time too. */
+let loading = 0;
+const sealedItems = await import("./sealed-items");
+const { sealedItems: open } = sealedItems;
+mock.module("./sealed-items", () => ({ ...sealedItems, sealedItems: (...args: Parameters<typeof open>) => { loading--; return open(...args); } }));
+
 const KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
 const ALEX = "conv-alex" as ConversationId;
 const alex = { conversationId: ALEX, isGroup: false, route: { platform: "imessage" as const, accountId: null, imessage: { chatGuid: "iMessage;-;+16195550101" } } };
@@ -34,6 +40,7 @@ beforeEach(() => {
   setGlobal("clearTimeout", (clear?: () => void) => clear?.());
   idb = fakeIndexedDb();
   sent = [];
+  loading = 0;
   plain.clear();
   plainIsFull = false;
   setGlobal("indexedDB", idb.api);
@@ -46,10 +53,15 @@ afterEach(() => {
 });
 
 let starts = 0;
+/** Another window beside the ones there are. Every test has it keep or restore a send, which is when it loads its store. */
+async function openWindow() {
+  loading++;
+  return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+}
 /** Comma as it starts. Whatever an earlier one still had to do is gone with it. */
 async function start() {
   clock = fakeClock(clock.now());
-  return (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+  return openWindow();
 }
 const client = (isWebSocketConnected: boolean) => ({
   connectionState: () => ({ isWebSocketConnected }), subscribeToConnectionState: () => () => undefined,
@@ -70,7 +82,7 @@ const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), clock.waiting()]);
   for (let before = seen(), still = 0; still < 20; still++) {
     await new Promise((resolve) => realTimeout(resolve, 2));
-    if (sealing > 0 || before !== seen()) [before, still] = [seen(), 0];
+    if (loading > 0 || sealing > 0 || before !== seen()) [before, still] = [seen(), 0];
   }
 };
 const pass = async (ms: number) => { clock.advance(ms); await settled(); };
@@ -132,7 +144,7 @@ test("a window that waited behind the one that cancelled doesn't send either, wh
   } } });
   const first = await start();
   await waits(first, "taken back");
-  const second = (await import(`./pending-sends?start=${++starts}`) as typeof import("./pending-sends")).pendingSends;
+  const second = await openWindow();
   await second.restore(client(true));
   await settled();
   expect(waiting).toHaveLength(1);
