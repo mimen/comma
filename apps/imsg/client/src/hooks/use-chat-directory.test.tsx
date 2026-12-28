@@ -6,6 +6,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatSummary, ConversationId } from "@shared/types";
 
+import { runtimeForLink } from "@/device-copy/fakes";
+import { serverAnswers } from "@/device-copy/from-server";
+import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { ChatDirectoryContext, useConversation } from "./use-chat-directory";
 
 const known = {
@@ -37,6 +40,7 @@ test("a conversation the directory lists reads without a query; one it lacks loa
       };
     },
   } as unknown as ConvexReactClient;
+  setCopyRuntimeForTests(runtimeForLink(null, { server: serverAnswers(client) }));
   let seen: ReturnType<typeof useConversation>;
   function Probe({ conversationId }: { conversationId: ConversationId | null }) {
     seen = useConversation(conversationId);
@@ -61,6 +65,7 @@ test("a conversation the directory lists reads without a query; one it lacks loa
     expect(new Set(watched)).toEqual(new Set(["comma/queries:getConversation conv-fetched"]));
   } finally {
     await act(async () => { root.unmount(); });
+    resetCopyForTests();
     Object.assign(globalThis, globals);
   }
 });

@@ -2,9 +2,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import type { ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
-import type { ChatSummary } from "@shared/types";
 import { SHARDS } from "../../../../../convex/comma/followed";
-import { saveChatSnapshot } from "@/lib/chat-snapshot";
 import { fakeIndexedDb } from "./indexed-db.fixture";
 import { startCopy } from "./link";
 import { createThumbnailCache, hashThumbnailId, resetThumbnailCacheForTests, THUMBNAIL_DB_NAME } from "./thumbnail-cache";
@@ -58,7 +56,6 @@ afterEach(() => {
 const LIST = "imsg.chatSnapshot.v1";
 const DRAFTS = "imsg.drafts.v2";
 const WAITING = "imsg.pendingSend.v1:key-1";
-const list = (name: string) => [{ displayName: name }] as unknown as ChatSummary[];
 
 // The saved list's store is opened once per process, so a test file that opened it before would keep it from this disk.
 if (process.env.COMMA_ERASE_CHILD !== "1") {
@@ -85,7 +82,6 @@ if (process.env.COMMA_ERASE_CHILD !== "1") {
       postMessage: (message) => { queueMicrotask(() => handle?.receive(message)); },
     };
     let handle: PageWorker | null = null;
-    const justBefore = list("just before");
     let erasures = 0;
     /** What the worker itself said, status by status. */
     const statuses: boolean[] = [];
@@ -95,15 +91,12 @@ if (process.env.COMMA_ERASE_CHILD !== "1") {
       postMessage(message: ToWorker) { queueMicrotask(() => scope.onmessage?.({ data: message })); }
       receive(message: FromWorker) {
         if (message.type === "status") statuses.push(message.status.filled);
-        // The list changes on screen just before the page hears of the erase, and again just after.
-        if (message.type === "erased") saveChatSnapshot(justBefore);
         this.onmessage?.({ data: message });
         if (message.type !== "erased") return;
         erasures++;
         // From the moment it knows it has to go until it has filled again, the copy calls itself not filled.
         this.onmessage?.({ data: { type: "status", status: { loaded: true, filled: false, caughtUp: false }, place: null } });
         expect(statuses[statuses.length - 1]).toBe(false);
-        saveChatSnapshot(list("just after"));
       }
     }
     const realSelf = globalThis.self;
@@ -122,7 +115,7 @@ if (process.env.COMMA_ERASE_CHILD !== "1") {
     const link = await startCopy(server.client, PageWorker as unknown as typeof Worker);
     await until(() => link!.status().caughtUp);
     const saved = disk.get("comma-copy")!.get("secrets")!;
-    saveChatSnapshot(list("as last shown"));
+    await items.setItem(LIST, "a list left by the older app");
     await until(() => saved.has(LIST));
 
     const photos = disk.get(THUMBNAIL_DB_NAME)!.get("thumbs")!;
@@ -144,19 +137,6 @@ if (process.env.COMMA_ERASE_CHILD !== "1") {
     expect(await items.getItem(DRAFTS)).toBe("an unsent draft");
     expect(await items.getItem(WAITING)).toBe("a waiting send");
 
-    // It has filled again, so the server still answers this device, and the next list is kept, though its rows are the last saved.
-    saveChatSnapshot(justBefore);
-    await until(() => saved.has(LIST));
-    expect(await items.getItem(LIST)).toContain("just before");
-
-    // The same rows again write nothing, and a changed one does.
-    saved.delete(LIST);
-    saveChatSnapshot([...justBefore]);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(saved.has(LIST)).toBe(false);
-    saveChatSnapshot(list("after it filled again"));
-    await until(() => saved.has(LIST));
-    expect(JSON.parse((await items.getItem(LIST))!)).toMatchObject({ chats: [{ displayName: "after it filled again" }] });
   });
 
   test("the saved list goes in the same write as the copy, so quitting in between can't leave it", async () => {

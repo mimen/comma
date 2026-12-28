@@ -7,9 +7,12 @@ import type { AgentChatSummary } from "./agent-api";
 import type { commaApi, talkItemsApi } from "./convex-api";
 import { sortThread } from "./thread-order";
 
-export type ConvexConversation = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
-export type ConvexMessage = FunctionReturnType<typeof commaApi.listMessages>["page"][number];
-export type ConvexSearchMessage = FunctionReturnType<typeof commaApi.searchMessages>[number];
+import type { ConversationView } from "../../../../../convex/comma/conversationView";
+import type { messageRead, messageView } from "../../../../../convex/comma/views";
+
+export type ConvexConversation = ConversationView;
+export type ConvexMessage = (typeof messageView)["type"];
+export type ConvexSearchMessage = (typeof messageRead)["type"];
 export type ConvexScheduled = FunctionReturnType<typeof commaApi.listScheduled>[number];
 
 export function conversationToChat(row: ConvexConversation): ChatSummary {

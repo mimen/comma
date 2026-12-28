@@ -2,45 +2,22 @@ import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import type { ConversationId } from "@shared/types";
 import { agentApi } from "./agent-api";
-import { commaApi, laterApi, todayApi, triageApi } from "./convex-api";
+import { laterApi, todayApi, triageApi } from "./convex-api";
 import { watchCommandVia } from "./convex-commands";
 import { withCopyOverlay } from "./copy-overlays";
 import { copyIsBehind } from "./copy-start";
 import { dropHeldRead, holdRead, type HeldReadClient } from "./held-reads";
-import { updateListRows } from "./list-rows";
 import { rowAfter } from "./row-after";
 
 /**
- * Comma's own conversation state (settles, pins, reads, marked-unread) lives in Convex. Each write here carries an
- * optimistic update, so the listed rows, Today's clear log and the agent list change in the frame of the gesture.
- * Convex keeps the update until its own query results include the write, or drops it when the write fails.
+ * Conversation actions update the displayed rows through the shared overlay. Today's clear log and the agent list use
+ * Convex's optimistic updates. Each change stays visible until its own answer includes it or the server refuses it.
  */
 
-type Row = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
 type Mutation = FunctionReference<"mutation">;
 
 export interface ConversationStateClient extends HeldReadClient {
   mutation<Ref extends Mutation>(ref: Ref, args: FunctionArgs<Ref>, options?: { optimisticUpdate?: OptimisticUpdate<FunctionArgs<Ref>> }): Promise<FunctionReturnType<Ref>>;
-}
-
-/** Messages lists conversations, Mail and Today's mail rows list email threads; getConversation backs open readers. */
-function patchRow(store: OptimisticLocalStore, conversationId: ConversationId, update: (row: Row) => Row, restoreEmail = false): void {
-  const detail = store.getQuery(commaApi.getConversation, { conversationId });
-  const nextDetail = detail ? update(detail) : null;
-  if (nextDetail) store.setQuery(commaApi.getConversation, { conversationId }, nextDetail);
-  for (const list of [commaApi.listConversations, commaApi.listEmailThreads]) {
-    updateListRows(store, list, (row) => (row._id === conversationId ? update(row) : row));
-  }
-  if (!restoreEmail || nextDetail?.platform !== "gmail") return;
-  // Mail and Today each subscribe to the list, so the store holds one first page per subscriber, told apart by its id.
-  const pages = store.getAllQueries(commaApi.listEmailThreads);
-  for (const { args, value } of pages) {
-    const { cursor, id } = args.paginationOpts;
-    if (cursor !== null || !value) continue;
-    if (pages.some((other) => other.args.paginationOpts.id === id && other.value?.page.some((row) => row._id === conversationId))) continue;
-    const page = [nextDetail, ...value.page].sort((x, y) => (y.lastMessage?.dateCreated ?? 0) - (x.lastMessage?.dateCreated ?? 0));
-    store.setQuery(commaApi.listEmailThreads, args, { ...value, page });
-  }
 }
 
 /** Today reads its done gaps and Settled today off the clear log. A null `at` takes the conversation's clear back. */
@@ -59,23 +36,14 @@ function dropAgentChats(store: OptimisticLocalStore, conversationId: Conversatio
 }
 
 export const optimistic = {
-  settle: ((store, { conversationId, anchor }) => {
-    patchRow(store, conversationId, (row) => rowAfter.settle(row, anchor));
+  settle: ((store, { conversationId }) => {
     patchCleared(store, conversationId, Date.now());
     dropAgentChats(store, conversationId);
   }) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.settle>>,
   unsettle: ((store, { conversationId }) => {
-    patchRow(store, conversationId, rowAfter.unsettle, true);
     patchCleared(store, conversationId, null);
   }) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.unsettle>>,
   settleAgents: ((store, { conversationId }) => dropAgentChats(store, conversationId)) satisfies OptimisticUpdate<FunctionArgs<typeof agentApi.settleConversationAgents>>,
-  pin: ((store, { conversationId, pinned }) => patchRow(store, conversationId, (row) => rowAfter.pin(row, pinned))) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.setPinned>>,
-  markUnread: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.markUnread)) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.markUnread>>,
-  snooze: ((store, { conversationId, until }) => patchRow(store, conversationId, (row) => rowAfter.snooze(row, until))) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.snooze>>,
-  unsnooze: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.unsnooze, true)) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.unsnooze>>,
-  followUp: ((store, { conversationId, at }) => patchRow(store, conversationId, (row) => rowAfter.followUp(row, at))) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.setFollowUp>>,
-  clearFollowUp: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.clearFollowUp)) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.clearFollowUp>>,
-  read: ((store, { conversationId, at }) => patchRow(store, conversationId, (row) => rowAfter.read(row, at))) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.markRead>>,
 };
 
 /** Writes against one conversation. */
@@ -108,7 +76,7 @@ export function conversationStateVia(client: ConversationStateClient) {
       await withCopyOverlay(
         conversationId,
         (row) => rowAfter.pin(row, pinned),
-        () => client.mutation(triageApi.setPinned, { conversationId, pinned }, { optimisticUpdate: optimistic.pin }),
+        () => client.mutation(triageApi.setPinned, { conversationId, pinned }),
       );
     },
     async markUnread(conversationId: ConversationId): Promise<void> {
@@ -116,7 +84,7 @@ export function conversationStateVia(client: ConversationStateClient) {
       await withCopyOverlay(
         conversationId,
         rowAfter.markUnread,
-        () => client.mutation(triageApi.markUnread, { conversationId }, { optimisticUpdate: optimistic.markUnread }),
+        () => client.mutation(triageApi.markUnread, { conversationId }),
       );
     },
     /** Later: out of every queue until `until`, or back early on a new message. */
@@ -124,14 +92,14 @@ export function conversationStateVia(client: ConversationStateClient) {
       await withCopyOverlay(
         conversationId,
         (row) => rowAfter.snooze(row, until),
-        () => client.mutation(laterApi.snooze, { conversationId, until }, { optimisticUpdate: optimistic.snooze }),
+        () => client.mutation(laterApi.snooze, { conversationId, until }),
       );
     },
     async unsnooze(conversationId: ConversationId): Promise<void> {
       await withCopyOverlay(
         conversationId,
         rowAfter.unsnooze,
-        () => client.mutation(laterApi.unsnooze, { conversationId }, { optimisticUpdate: optimistic.unsnooze }),
+        () => client.mutation(laterApi.unsnooze, { conversationId }),
         { restoreEmail: true },
       );
     },
@@ -139,14 +107,14 @@ export function conversationStateVia(client: ConversationStateClient) {
       await withCopyOverlay(
         conversationId,
         (row) => rowAfter.followUp(row, at),
-        () => client.mutation(laterApi.setFollowUp, { conversationId, at }, { optimisticUpdate: optimistic.followUp }),
+        () => client.mutation(laterApi.setFollowUp, { conversationId, at }),
       );
     },
     async clearFollowUp(conversationId: ConversationId): Promise<void> {
       await withCopyOverlay(
         conversationId,
         rowAfter.clearFollowUp,
-        () => client.mutation(laterApi.clearFollowUp, { conversationId }, { optimisticUpdate: optimistic.clearFollowUp }),
+        () => client.mutation(laterApi.clearFollowUp, { conversationId }),
       );
     },
     /**
@@ -159,7 +127,7 @@ export function conversationStateVia(client: ConversationStateClient) {
         const receipt = await withCopyOverlay(
           conversationId,
           (row) => rowAfter.read(row, at),
-          () => client.mutation(triageApi.markRead, { conversationId, at }, { optimisticUpdate: optimistic.read }),
+          () => client.mutation(triageApi.markRead, { conversationId, at }),
         );
         await watchCommandVia(client, receipt, "markRead");
       };

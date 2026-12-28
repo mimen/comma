@@ -1,11 +1,13 @@
 import { addressesMatch } from "@shared/address";
-import type { ChatSummary, Contact, ConversationId, Platform } from "@shared/types";
-import type { SearchHit } from "@/lib/api";
+import type { ChatSummary, Contact, ConversationId, Message, Platform } from "@shared/types";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
-import { askCopy, type Turns } from "@/lib/copy-start";
+import { askSearch, type Turns } from "@/lib/copy-start";
 import { fold, searchWords } from "@/lib/search-words";
 
-export interface CopySearchOpts {
+/** A search result names the conversation it belongs to. */
+export type SearchHit = Message & { conversationId: ConversationId };
+
+interface CopySearchOpts {
   readonly count: number;
   readonly conversationId?: ConversationId;
   readonly from?: "me" | "them";
@@ -13,7 +15,7 @@ export interface CopySearchOpts {
   readonly exceptPlatform?: Platform;
 }
 
-export interface CopySearchResult {
+interface CopySearchResult {
   readonly hits: SearchHit[];
   readonly total: number;
   readonly conversationIds: ConversationId[];
@@ -30,88 +32,44 @@ interface RawCopySearchValue {
 
 const NOBODY_LOOKED: CopySearchResult = { hits: [], total: 0, conversationIds: [], fromCopy: false, searched: false };
 
-export type ServerSearchFallback = (
-  query: string,
-  opts: { conversationId?: ConversationId; from?: "me" | "them"; platform?: Platform; exceptPlatform?: Platform },
-) => Promise<SearchHit[]>;
-
-/**
- * Queries the device copy's in-memory search index when ready (newest first, every word matched).
- * Falls back to `serverSearch` whenever the copy is not ready, returns `complete: false`, or fails. `onAskServer` runs
- * then: without a connection that answer comes only once there is one. With `turns` it waits for its turn at the copy, and
- * one that a newer search has overtaken says that nobody looked.
- */
-export async function searchMessagesFromCopy(
+/** Searches through the same runtime as the followed reads. A slower keystroke can yield to the newest one. */
+export async function searchMessages(
   query: string,
   opts: CopySearchOpts,
-  serverSearch?: ServerSearchFallback,
   onAskServer?: () => void,
   turns?: Turns,
 ): Promise<CopySearchResult> {
   const trimmed = query.trim();
   if (!trimmed) return { ...NOBODY_LOOKED, searched: true };
 
-  let isOvertaken = false;
-  const answer = await askCopy({
-    ask: "search",
-    query: trimmed,
-    count: opts.count,
-    ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
-    ...(opts.from ? { from: opts.from } : {}),
-    ...(opts.platform ? { platform: opts.platform } : {}),
-    ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-  }, true, turns && (async (ask) => {
-    isOvertaken = !await turns.take();
-    return isOvertaken ? null : await ask().finally(turns.done);
-  }));
-  if (isOvertaken) return NOBODY_LOOKED;
-  if (answer?.complete && answer.value && typeof answer.value === "object") {
-    const value = answer.value as RawCopySearchValue;
-    const hits: SearchHit[] = value.rows.map((row) => ({
-      ...messageToMessage(row),
-      conversationId: row.conversationId,
-    }));
-    return {
-      hits,
-      total: value.total,
-      conversationIds: value.conversationIds as ConversationId[],
-      fromCopy: true,
-      searched: true,
-    };
-  }
-
-  if (!serverSearch || trimmed.length < 2) return NOBODY_LOOKED;
-  onAskServer?.();
-  const found = await serverSearch(trimmed, {
-    ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
-    ...(opts.from ? { from: opts.from } : {}),
-    ...(opts.platform ? { platform: opts.platform } : {}),
-    ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-  }).catch(() => null);
-  if (!found) return NOBODY_LOOKED;
-  // The server ranks by its own score. Search is newest first, whoever answers.
-  const hits = [...found].sort((a, b) => b.dateCreated - a.dateCreated);
-  const conversationIds = [...new Set(hits.map((hit) => hit.conversationId))];
-  return { hits, total: hits.length, conversationIds, fromCopy: false, searched: true };
+  let overtaken = false;
+  const answer = await askSearch({ ask: "search", query: trimmed, ...opts }, {
+    onAskServer,
+    cancelled: () => overtaken,
+    inTurn: turns && (async (ask) => {
+      overtaken = !await turns.take();
+      return overtaken ? null : await ask().finally(turns.done);
+    }),
+  });
+  if (overtaken || !answer.value) return NOBODY_LOOKED;
+  const { rows, total, conversationIds } = answer.value as RawCopySearchValue;
+  return {
+    hits: rows.map((row) => ({ ...messageToMessage(row), conversationId: row.conversationId })),
+    total,
+    conversationIds: conversationIds as ConversationId[],
+    fromCopy: answer.complete,
+    searched: true,
+  };
 }
 
-/**
- * Searches matching conversation IDs from the device copy without hydrating message rows (count: 1).
- * Returns null when the copy is not ready or incomplete so callers can fall back to server search.
- */
-export async function searchConversationIdsFromCopy(
+/** Searches matching conversation IDs without hydrating every matching message. */
+export async function searchConversationIds(
   query: string,
-  opts: { platform?: Platform; exceptPlatform?: Platform } = {},
+  opts: { platform?: Platform; exceptPlatform?: Platform },
+  onAskServer?: () => void,
 ): Promise<ConversationId[] | null> {
-  const answer = await askCopy({
-    ask: "search",
-    query,
-    count: 1,
-    ...(opts.platform ? { platform: opts.platform } : {}),
-    ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-  }, true);
-  if (!answer?.complete || !answer.value || typeof answer.value !== "object") return null;
-  return (answer.value as RawCopySearchValue).conversationIds as ConversationId[];
+  const answer = await askSearch({ ask: "search", query, count: 1, allWords: true, ...opts }, { onAskServer });
+  return answer.value ? (answer.value as RawCopySearchValue).conversationIds as ConversationId[] : null;
 }
 
 /** Whether each word is somewhere in a name or an address. Null when there are no words. */

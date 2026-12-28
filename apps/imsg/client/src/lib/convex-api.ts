@@ -13,13 +13,11 @@ export const accountsApi = anyApi.comma.accounts as unknown as typeof api.comma.
 export const talkItemsApi = anyApi.comma.talkItems as unknown as typeof api.comma.talkItems;
 export const scheduledSendsApi = anyApi.comma.scheduledSends as unknown as typeof api.comma.scheduledSends;
 
-/** Include public foundation functions whose module differs from comma/queries. */
+/**
+ * Include public foundation functions whose module differs from comma/queries. Conversations and messages are not here:
+ * screens ask for them through copy-start.ts, which knows who can answer.
+ */
 export const commaApi = {
-  listConversations: queries.listConversations,
-  listEmailThreads: queries.listEmailThreads,
-  getConversation: queries.getConversation,
-  listMessages: queries.listMessages,
-  searchMessages: queries.searchMessages,
   resolveChat: queries.resolveChat,
   listScheduled: queries.listScheduled,
   getDraft: queries.getDraft,

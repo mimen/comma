@@ -5,7 +5,8 @@
 import { createDeviceCopy } from "./index";
 import { pageServer } from "./page-server";
 import type { Database } from "./reopening";
-import { openDatabase, webCipher, webStorage } from "./web-storage";
+import { SAVED_LIST } from "./saved-list";
+import { openDatabase, webCipher, webSecrets, webStorage } from "./web-storage";
 import { rowsOf, type FromWorker, type ToWorker } from "./wire";
 
 const page = self as unknown as { postMessage(message: FromWorker): void; onmessage: ((event: MessageEvent<ToWorker>) => void) | null };
@@ -38,7 +39,10 @@ async function opened(): Promise<Database> {
 const unavailable = (error: unknown, neverOpens = false) => page.postMessage({ type: "unavailable", message: error instanceof Error ? error.message : String(error), neverOpens });
 
 async function run(key: Uint8Array): Promise<void> {
-  const storage = webStorage(await opened());
+  const db = await opened();
+  const cipher = await webCipher(key);
+  const storage = webStorage(db);
+  void webSecrets(db, cipher).removeItem(SAVED_LIST).catch(() => undefined);
   const copy = createDeviceCopy({
     server,
     storage: {
@@ -49,7 +53,7 @@ async function run(key: Uint8Array): Promise<void> {
         return storage.clear();
       },
     },
-    cipher: await webCipher(key),
+    cipher,
     now: Date.now,
     after: (ms, step) => {
       const timer = setTimeout(step, ms);
@@ -71,7 +75,7 @@ async function run(key: Uint8Array): Promise<void> {
       case "error":
         return error(message.id, message.message);
       case "ask":
-        copy.ask(message.question).then((answer) => page.postMessage({ type: "answer", id: message.id, answer }),
+        copy.ask(message.question, true).then((answer) => page.postMessage({ type: "answer", id: message.id, answer }),
           (error: unknown) => page.postMessage({ type: "failed", id: message.id, message: String(error) }));
         return;
       case "act":
@@ -96,10 +100,13 @@ async function run(key: Uint8Array): Promise<void> {
           }
           const kept = new Set(ids);
           for (const id of sent.keys()) if (!kept.has(id)) sent.delete(id);
-          page.postMessage({ type: "rows", id: message.id, ids, changed, rest: split.rest, complete: answer.complete });
-        }));
+          page.postMessage({ type: "rows", id: message.id, ids, changed, rest: split.rest, complete: answer.complete, place: answer.place });
+        }, true));
         return;
       }
+      case "settle":
+        void copy.idle().then(() => page.postMessage({ type: "answer", id: message.id, answer: { value: null, complete: true } }));
+        return;
       case "unfollow":
         follows.get(message.id)?.();
         follows.delete(message.id);

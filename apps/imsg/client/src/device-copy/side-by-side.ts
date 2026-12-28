@@ -556,7 +556,7 @@ let shared: SideBySide | null = null;
 export function sharedSideBySide(): SideBySide {
   if (!shared) {
     shared = createSideBySide();
-    if (typeof document !== "undefined") {
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") shared?.flush();
       });

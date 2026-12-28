@@ -6,10 +6,9 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatSummary, ConversationId } from "@shared/types";
 import { todayWindow } from "@shared/today";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { runtimeForLink } from "@/device-copy/fakes";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
-import { createSideBySide } from "@/device-copy/side-by-side";
 import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { addCopyOverlay, resetCopyOverlaysForTests } from "@/lib/copy-overlays";
@@ -37,10 +36,10 @@ function makeFakeCopy(initialStatus: CopyStatus = { loaded: true, filled: true, 
   const followed: Question[] = [];
 
   const link: CopyLink = {
-    ask: async (question) => answers.get(JSON.stringify(question)) ?? { value: [], complete: false },
-    act: async () => null,
+    ask: async (question) => answers.get(JSON.stringify(question.ask === "emailThreads" ? { ask: question.ask } : question)) ?? { value: [], complete: false },
+    act: async () => null, settled: async () => undefined,
     follow: (question, onAnswer) => {
-      const key = JSON.stringify(question);
+      const key = JSON.stringify(question.ask === "emailThreads" ? { ask: question.ask } : question);
       followed.push(question);
       followers.set(key, onAnswer);
       const existing = answers.get(key);
@@ -55,7 +54,7 @@ function makeFakeCopy(initialStatus: CopyStatus = { loaded: true, filled: true, 
     link,
     followed,
     setAnswer(question: Question, answer: Answer) {
-      const key = JSON.stringify(question);
+      const key = JSON.stringify(question.ask === "emailThreads" ? { ask: question.ask } : question);
       answers.set(key, answer);
       followers.get(key)?.(answer);
     },
@@ -271,8 +270,7 @@ afterEach(() => {
 describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
   test("TodayProvider shares device-copy emailThreads with MailWorkspace and skips duplicate subscriptions", async () => {
     const copy = makeFakeCopy();
-    const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
 
     const thread1 = makeMailConv("em-1", "Dana", "Invoice", "dana@example.com");
     const thread2 = makeMailConv("em-2", "Sam", "Schedule", "sam@example.com");
@@ -302,7 +300,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
       expect(seen.emailThreads.map((t) => t._id as string)).toEqual(["em-1", "em-2"]);
       expect(seen.emailThreadsStatus).toBe("Exhausted");
       expect(seen.mail.map((m) => m.conversationId as string)).toEqual(["em-1", "em-2"]);
-      expect(copy.followed).toContainEqual({ ask: "emailThreads" });
+      expect(copy.followed).toContainEqual({ ask: "emailThreads", count: 50 });
     } finally {
       mounted.unmount();
     }
@@ -310,8 +308,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
 
   test("useEmailThread reads decrypted gmail.html messages from device copy offline and paginates on loadMore", async () => {
     const copy = makeFakeCopy();
-    const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
 
     const convId = "em-thread" as ConversationId;
     const conv = makeMailConv(convId, "Dana", "Contract", "dana@example.com");
@@ -354,8 +351,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
 
   test("Slack channel and reply-thread conversations read from device copy offline with zero duplicate rows", async () => {
     const copy = makeFakeCopy();
-    const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
 
     const chanId = "sl-chan" as ConversationId;
     const threadId = "sl-thread" as ConversationId;
@@ -470,8 +466,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     setTodaySnapshotStorageForTests(storage);
 
     const copy = makeFakeCopy();
-    const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
 
     const convex = makeFakeConvex();
     // Note: live `comma/today:get` is NOT set (simulating cold boot before Convex answers!)
@@ -539,7 +534,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     expect(getCachedTodayRow(day)).toBeNull();
 
     const copy = makeFakeCopy({ loaded: true, filled: true, caughtUp: false });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, createSideBySide({ now: () => 0, after: () => () => undefined })));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
     const convexCachedNull = makeFakeConvex({ isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 0 });
     let seenCachedNull!: ReturnType<typeof useToday>;
     function ConsumerCachedNull() {
@@ -604,8 +599,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     copy.setAnswer({ ask: "messages", conversationId: convId, count: 25 }, { value: { rows: [mailMsg], done: true }, complete: true });
     copy.setAnswer({ ask: "conversation", conversationId: convId }, { value: mailConv, complete: true });
 
-    const sideBySide = createSideBySide({ store: null, flushAfterMs: 0, now: () => 1_750_000_000_000 });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
 
     const convex = makeFakeConvex();
     convex.setQuery("comma/queries:getConversation", { conversationId: convId }, mailConv);
@@ -638,7 +632,6 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
         convex.setQuery("comma/queries:getConversation", { conversationId: convId }, rowAfter.settle(mailConv, mailConv.lastMessage?.guid));
       });
       expect(seen.conversation?.flags?.unresponded).toBeUndefined();
-      expect(sideBySide.isFallenBack()).toBe(false);
 
       // Simulate rejection: both release overlay and restore live Convex row -> rolls back cleanly!
       await act(async () => {
@@ -646,8 +639,6 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
         convex.setQuery("comma/queries:getConversation", { conversationId: convId }, mailConv);
       });
       expect(seen.conversation?.flags?.unresponded).toBe(true);
-      const shortDiffs = Object.values(sideBySide.readRecord().days).reduce((sum, d) => sum + d.shortDiffs, 0);
-      expect(shortDiffs).toBe(0);
     } finally {
       resetCopyOverlaysForTests();
       mounted.unmount();

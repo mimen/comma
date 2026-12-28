@@ -1,10 +1,13 @@
 /** What the screens do with the real copy while it can't take in what the server has already answered. */
+import { VIEWS_VERSION } from "../../../shared/views-version";
 import { expect, test } from "bun:test";
-import { createCopyRuntime } from "./boot";
+import { fakeClock, fakeConnection, fakeServer, runtimeForLink } from "./fakes";
+import { createCopyRuntime } from "./runtime";
+import { createLogReads } from "./log-reads";
+import { nativeLink } from "./native-link";
 import { createDeviceCopy } from "./index";
 import type { CopyLink } from "./link";
 import type { DeviceServer, DeviceStorage, Question, StoredWrite } from "./port";
-import { createSideBySide } from "./side-by-side";
 
 type Row = Record<string, unknown> & { _id: string };
 const PAGE = 400;
@@ -141,7 +144,7 @@ test("a connection lost while the further pages are read leaves on screen, and l
   copy.stop();
 }, 30_000);
 
-test("a change whose further page the server can't give for half a minute is no difference, and the copy is used again once it is in", async () => {
+test("after a slow log page, the copy takes over again when it has caught up", async () => {
   const { now, after, pass } = movedClock();
   const server = madeUpServer();
   server.write(5);
@@ -151,40 +154,279 @@ test("a change whose further page the server can't give for half a minute is no 
   const truth = createDeviceCopy({ server: server.device(), storage: memory(), cipher, now, after });
   await Promise.all([copy.start(), truth.start()]);
   await settled();
-  const beside = createSideBySide({ store: null, now, after, flushAfterMs: 0 });
+  const live = fakeServer();
   const link: CopyLink = { ask: (question) => copy.ask(question), act: (act) => copy.act(act), follow: (question, onAnswer) => copy.follow(question, onAnswer),
-    status: () => copy.status(), onStatus: (run) => copy.onStatus(run) };
-  const runtime = createCopyRuntime(link, beside, () => true);
+    status: () => copy.status(), onStatus: (run) => copy.onStatus(run), settled: () => copy.idle() };
+  const runtime = runtimeForLink(link, { server: live.answers, after });
   const question: Question = { ask: "messages", conversationId: "c1", count: 50 };
   const key = JSON.stringify(question);
   runtime.subscribeFollow(key, () => {});
   await settled();
-  /** What a screen does on every change of either answer. */
-  const usesCopy = async () => {
-    const live = await truth.ask(question);
-    expect(live.complete).toBe(true);
-    const mine = runtime.getFollow(key);
-    return runtime.shouldUseCopy({ key, copyValue: mine?.value, liveValue: live.value }) && mine?.complete === true;
-  };
-  expect(await usesCopy()).toBe(true);
-
+  expect(runtime.isCopyReady()).toBe(true);
   failing = true;
   server.write(PAGE + 20);
   await settled();
-  const used: boolean[] = [];
-  for (let i = 0; i < 30; i++) {
-    used.push(await usesCopy());
-    await pass(1);
-  }
-  expect({ used: used.filter(Boolean).length, caughtUp: copy.status().caughtUp }).toEqual({ used: 0, caughtUp: false });
+  await pass(3);
+  live.say(question, (await truth.ask(question)).value);
+  expect(runtime.isCopyReady()).toBe(false);
+  expect(runtime.getFollow(key)?.value).toEqual((await truth.ask(question)).value);
+  expect(copy.status().caughtUp).toBe(false);
+
   failing = false;
   await pass(32);
-  expect(await usesCopy()).toBe(true);
-  expect((await copy.ask(question)).value).toEqual((await truth.ask(question)).value);
-  const days = Object.values(beside.readRecord().days);
-  expect({ long: days.reduce((sum, day) => sum + day.longDiffs, 0), gaveWay: days.reduce((sum, day) => sum + (day.gaveWay ?? 0), 0), forGood: beside.isFallenBack(), leftBehind: beside.isLeftBehind() })
-    .toEqual({ long: 0, gaveWay: 1, forGood: false, leftBehind: false });
+  expect(runtime.isCopyReady()).toBe(true);
+  expect(runtime.getFollow(key)?.value).toEqual((await truth.ask(question)).value);
   runtime.dispose();
   copy.stop();
   truth.stop();
 }, 30_000);
+
+const task = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const thread = { ask: "messages", conversationId: "c", count: 25 } as const;
+const key = JSON.stringify(thread);
+const row = {
+  _id: "m",
+  _creationTime: 1,
+  conversationId: "c",
+  guid: "m",
+  platform: "gmail",
+  text: "v1",
+  dateCreated: 1,
+  isFromMe: false,
+  retracted: false,
+  attachmentGuids: [],
+  gmail: { html: "<p>v1</p>" },
+};
+async function setup() {
+  const clock = fakeClock(),
+    net = fakeConnection(),
+    live = fakeServer();
+  let rev = 0;
+  const message = () => ({ ...row, text: "v" + (rev + 1), gmail: { html: "<p>v" + (rev + 1) + "</p>" } });
+  const log = (args: Record<string, unknown>) => ({
+    views: VIEWS_VERSION,
+    version: 1,
+    place: [rev],
+    rows:
+      (args.after as number[] | undefined)?.[0] === 0 && rev > 0 ? [{ id: "m", table: "comma_messages", row: message() }] : [],
+    urls: {},
+    more: false,
+    refill: false,
+  });
+  const watches = new Set<() => void>();
+  const reads = createLogReads({
+    watchQuery: (_ref, args) => ({
+      localQueryResult: () => log(args),
+      onUpdate: (run) => {
+        watches.add(run);
+        return () => watches.delete(run);
+      },
+    }),
+  });
+  reads.setConnected(true);
+  const server: DeviceServer = {
+    connected: net.connection.connected,
+    onConnection: net.connection.onChange,
+    mutate: async () => null,
+    watch: (name, args, onValue, onError) => reads.watch(name, args, onValue, (error) => {
+      onError(error instanceof Error ? error : new Error(String(error)));
+    }),
+    query: async (name, args) =>
+      name === "comma/copy:fill"
+        ? { rows: args.table === "comma_messages" ? [message()] : [], cursor: "", done: true, urls: {} }
+        : log(args),
+  };
+  const disk = new Map<string, Uint8Array>();
+  let block: Promise<void> | null = null;
+  let errors = false;
+  const storage: DeviceStorage = {
+    get: async (store, k) => {
+      if (errors && store === "html") throw new Error("read refused");
+      return disk.get(store + "/" + k) ?? null;
+    },
+    entries: async () => [],
+    commit: async (writes) => {
+      if (block) await block;
+      for (const w of writes) {
+        if (w.value) disk.set(w.store + "/" + w.key, w.value);
+        else disk.delete(w.store + "/" + w.key);
+      }
+      return true;
+    },
+    clear: async () => disk.clear(),
+    tellOthers() {},
+    onOthers: () => () => {},
+  };
+  const copy = createDeviceCopy({
+    server,
+    storage,
+    cipher: { seal: async (x) => x, open: async (x) => x },
+    now: Date.now,
+    after: clock.after,
+  });
+  await copy.start();
+  await copy.idle();
+  await task();
+  const link = nativeLink(copy, { reads, onConnection: server.onConnection });
+  const rt = createCopyRuntime({ server: live.answers, connection: net.connection, after: clock.after });
+  rt.attach(link);
+  const closeThread = rt.subscribeFollow(key, () => {});
+  const text = () => (rt.getFollow(key)?.value as { rows: { text: string }[] } | undefined)?.rows[0]?.text;
+  await task();
+  expect(text()).toBe("v1");
+  expect(rt.isCopyCurrent()).toBe(true);
+  clock.pass(1000);
+  await task(); // past launch timers and first save
+  const edit = () => {
+    rev++;
+    live.say(thread, { rows: [message()], done: true });
+    for (const notify of [...watches]) notify();
+  };
+  return {
+    closeThread,
+    text,
+    rt,
+    live,
+    clock,
+    edit,
+    reads,
+    copy,
+    stop() {
+      rt.dispose();
+      copy.stop();
+      reads.dispose();
+    },
+    block() {
+      block = new Promise<void>(() => {});
+    },
+    errors() {
+      errors = true;
+    },
+    repair() {
+      errors = false;
+    },
+  };
+}
+test("a single delivered edit blocked at commit starts the server timeout even when in-memory pings still work", async () => {
+  const a = await setup();
+  a.block();
+  a.edit();
+  await task();
+  expect(a.reads.told()).toEqual([1]);
+  expect(a.copy.place()).toEqual([0]);
+  for (let i = 0; i < 6; i++) {
+    a.clock.pass(60000);
+    await task();
+  }
+  const got = { text: a.text(), old: a.rt.isOld(), queries: a.live.everFollowed.length };
+  a.stop();
+  expect(got).toEqual({ text: "v2", old: false, queries: 1 });
+});
+test("an already open Mail reader gets an edit after committed change even when reading html fails repeatedly", async () => {
+  const a = await setup();
+  a.errors();
+  a.edit();
+  await task();
+  expect(a.copy.place()).toEqual([1]);
+  expect(a.rt.isCopyCurrent()).toBe(true);
+  for (let i = 0; i < 6; i++) {
+    a.clock.pass(60000);
+    await task();
+  }
+  const got = { text: a.text(), old: a.rt.isOld(), queries: a.live.everFollowed.length };
+  a.stop();
+  expect(got).toEqual({ text: "v2", old: false, queries: 1 });
+});
+test("a healthy list does not cancel live fallback for an inbox whose disk reads never work", async () => {
+  const a = await setup();
+  a.errors();
+  a.closeThread();
+  a.clock.pass(0);
+  const second = thread;
+  const secondKey = JSON.stringify(second);
+  a.rt.subscribeFollow(JSON.stringify({ ask: "conversations" }), () => {});
+  a.rt.subscribeFollow(secondKey, () => {});
+  await task();
+  for (let i = 0; i < 12; i++) {
+    a.clock.pass(3100);
+    await task();
+    if (a.live.following().some((q) => JSON.stringify(q) === secondKey)) a.live.say(second, { rows: [row], done: true });
+  }
+  const actual = {
+    seen: a.rt.getFollow(secondKey)?.complete ?? false,
+    requests: a.live.everFollowed.filter((q) => JSON.stringify(q) === secondKey).length,
+  };
+  a.stop();
+  expect(actual).toEqual({ seen: true, requests: 1 });
+});
+
+test.each(["new-server-view", undefined])("a log view version of %s makes the reader use live answers", async (version) => {
+  const clock = fakeClock();
+  const net = fakeConnection();
+  const server = fakeServer();
+  const callbacks = new Set<() => void>();
+  let views: string | undefined = VIEWS_VERSION;
+  const reads = createLogReads({ watchQuery: () => ({
+    localQueryResult: () => ({ views, version: 1, place: [0], refill: false, more: false, rows: [] }),
+    onUpdate: (run) => { callbacks.add(run); return () => { callbacks.delete(run); }; },
+  }) });
+  const stopLog = reads.watch("comma/copy:follow", {}, () => {}, () => {});
+  const copy = createDeviceCopy({
+    server: madeUpServer().device(), storage: memory(),
+    cipher: { seal: async (bytes) => bytes, open: async (bytes) => bytes },
+    now: Date.now, after: clock.after,
+  });
+  await copy.start();
+  await copy.idle();
+  const runtime = createCopyRuntime({ server: server.answers, connection: net.connection, after: clock.after });
+  runtime.attach(nativeLink(copy, { reads, onConnection: net.connection.onChange }));
+  const question = { ask: "conversations" } as const;
+  const key = JSON.stringify(question);
+  runtime.subscribeFollow(key, () => {});
+  expect(runtime.isCopyReady()).toBe(true);
+  views = version;
+  for (const notify of [...callbacks]) notify();
+  server.say(question, [{ _id: "correctly renamed" }]);
+  expect(runtime.isCopyReady()).toBe(false);
+  expect(runtime.getFollow(key)?.value).toEqual([{ _id: "correctly renamed" }]);
+  runtime.dispose();
+  copy.stop();
+  stopLog();
+  reads.dispose();
+});
+
+test("a cut log answer cannot forget an earlier position in a different shard", () => {
+  const callbacks = new Set<() => void>();
+  let place = [2, 4];
+  const reads = createLogReads({ watchQuery: () => ({
+    localQueryResult: () => ({ version: 1, place, refill: false, more: true, rows: [] }),
+    onUpdate: (run) => { callbacks.add(run); return () => { callbacks.delete(run); }; },
+  }) });
+  reads.watch("comma/copy:follow", {}, () => {}, () => {});
+  expect(reads.told()).toEqual([2, 4]);
+  place = [5, 1];
+  for (const notify of callbacks) notify();
+  expect(reads.told()).toEqual([5, 4]);
+  reads.dispose();
+});
+
+test("an unchanged answer closes its fallback watch when the disk recovers at the same position", async () => {
+  const a = await setup();
+  try {
+    a.errors();
+    await a.copy.act({ mutation: "comma/triage:setPinned", args: { conversationId: "c", pinned: true } });
+    await task();
+    a.clock.pass(3_100);
+    await task();
+    a.live.say(thread, { rows: [row], done: true });
+    expect(a.live.following()).toEqual([thread]);
+    a.repair();
+    a.clock.pass(1_000);
+    await task();
+    expect(a.live.following()).toEqual([]);
+    expect(a.text()).toBe("v1");
+    expect(a.copy.place()).toEqual([0]);
+  } finally {
+    a.stop();
+  }
+});

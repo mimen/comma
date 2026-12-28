@@ -72,6 +72,7 @@ async function version(ctx: QueryCtx): Promise<number> {
 const within = v.object({ shard: v.number(), rows: v.number() });
 
 const followed = v.object({
+  views: v.string(),
   version: v.number(),
   /** The device's place once it has applied `rows`. */
   place,
@@ -95,7 +96,7 @@ export const follow = query({
     await assertAllowed(ctx);
     const heads = new Map((await ctx.db.query("comma_copy_heads").collect()).map((head) => [head.shard, head]));
     const now = Array.from({ length: SHARDS }, (_, shard) => heads.get(shard)?.seq ?? 0);
-    const answer = { version: await version(ctx), place: now, rows: [], urls: {}, more: false, refill: false };
+    const answer = { views: VIEWS_VERSION, version: await version(ctx), place: now, rows: [], urls: {}, more: false, refill: false };
     if (!after) return answer;
     // A place ahead of the log means the log was reset, and one behind the floor that lines were trimmed.
     if (after.length !== SHARDS || now.some((seq, shard) => after[shard]! > seq || after[shard]! < (heads.get(shard)?.floor ?? 0))) {
@@ -111,6 +112,7 @@ export const follow = query({
     for (let shard = 0; shard < SHARDS && !more; shard++) {
       if (reached[shard] === now[shard]) continue;
       for await (const line of ctx.db.query("comma_copy_log").withIndex("by_shard_seq", (q) => q.eq("shard", shard).gt("seq", after[shard]!))) {
+        if (line.seq !== reached[shard]! + 1) return { ...answer, refill: true };
         const changes = line.changes as { table: FollowedTable; id: string }[];
         const given = started?.shard === shard && reached[shard] === after[shard] ? started.rows : 0;
         for (let i = given; i < changes.length && !cut; i += READ_TOGETHER) {
@@ -133,6 +135,7 @@ export const follow = query({
           break;
         }
       }
+      if (!more && reached[shard] !== now[shard]) return { ...answer, refill: true };
     }
     const given = [...rows.values()];
     return { ...answer, place: reached, rows: given, urls: await fileUrls(ctx, given.map((entry) => entry.row ?? {})), more, ...(cut ? { within: cut } : {}) };
@@ -191,7 +194,10 @@ export const terms = query({
   },
 });
 
-/** Makes every device throw its copy away and fill again, and lets one that fell back to the live queries read its copy again. */
+/**
+ * What to do the day a copy is wrong. It makes every device throw its copy away and fill again, and the server answers
+ * the app meanwhile: `bunx convex run --prod comma/copy:raiseVersion`. Each device reads up to 130 MB for it.
+ */
 export const raiseVersion = internalMutation({
   args: {},
   returns: v.number(),

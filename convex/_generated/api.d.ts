@@ -462,6 +462,7 @@ export declare const api: {
           }>;
           urls: Record<string, string>;
           version: number;
+          views: string;
           within?: { rows: number; shard: number };
         }
       >;

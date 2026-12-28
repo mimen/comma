@@ -1,14 +1,19 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { FunctionReturnType } from "convex/server";
 import { SAVED_TODAY } from "@/device-copy/saved-list";
-import { openSealedSnapshot, type SealedItemStore } from "./chat-snapshot";
+import type { sealedItems } from "./sealed-items";
 import type { todayApi } from "./convex-api";
 
 export type TodayGetRow = FunctionReturnType<typeof todayApi.get>;
 
 export const TODAY_SNAPSHOT_KEY = SAVED_TODAY;
 
-export type TodaySnapshotStorage = SealedItemStore;
+export type TodaySnapshotStorage = Pick<ReturnType<typeof sealedItems>, "getItem" | "setItem" | "removeItem">;
+
+let sealed: Promise<TodaySnapshotStorage> | undefined;
+function openSealedSnapshot(): Promise<TodaySnapshotStorage> {
+  return sealed ??= import("./sealed-items").then(({ sealedItems }) => sealedItems(AsyncStorage));
+}
 
 interface StoredTodaySnapshot {
   day: string;

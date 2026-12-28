@@ -36,7 +36,6 @@ if (process.env.COMMA_SEARCH_FIELD_CHILD !== "1") {
   mock.module("@/hooks/use-type", () => ({ useType: () => ({}) }));
   mock.module("@/lib/toast", () => ({ showToast: () => {} }));
   const asked: string[] = [];
-  mock.module("@/lib/api", () => ({ api: { search: async (query: string, scope: { platform?: string }) => { if (!scope.platform) asked.push(`messages ${query}`); return []; } } }));
   mock.module("@/lib/identity", () => ({
     useListPeople: () => [], useAddPersonFromAirtable: () => async () => {},
     useSearchAirtableHumans: () => async ({ query }: { query: string }) => { asked.push(`contacts ${query}`); return []; },
@@ -45,7 +44,17 @@ if (process.env.COMMA_SEARCH_FIELD_CHILD !== "1") {
   const { SidebarSearchField } = await import("./sidebar-search-field");
   const { useConversationSearch } = await import("@/components/conversations/use-conversation-search");
   const { useAirtableSearch } = await import("@/hooks/use-airtable-search");
+  const { fakeServer, runtimeForLink } = await import("@/device-copy/fakes");
+  const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const { resetInboxFilters } = await import("@/lib/inbox-model");
+  const { answers } = fakeServer();
+  setCopyRuntimeForTests(runtimeForLink(null, { server: {
+    ...answers,
+    search(question) {
+      if (!question.platform) asked.push(`messages ${question.query}`);
+      return answers.search(question);
+    },
+  } }));
   const field = (input: { value: string; onChangeText: (text: string) => void; onUnmount: () => void }) =>
     createElement(SidebarSearchField, { ...input, accessibilityLabel: "Search", onClear: () => {} });
   function Messages() {

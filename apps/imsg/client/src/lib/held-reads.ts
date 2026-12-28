@@ -1,8 +1,8 @@
 import type { ConvexReactClient } from "convex/react";
 import type { ConversationId } from "@shared/types";
 import { addCopyOverlay } from "./copy-overlays";
-import { copyIsBehind, getCopyLink, isConnected, onCopyState } from "./copy-start";
-import { messageWindow } from "./history-api";
+import { copyIsBehind, hasCopy, isConnected, onCopyState } from "./copy-start";
+import { arrivedAfter } from "@/device-copy/from-server";
 import { isInbound } from "./message-observers";
 import { rowAfter } from "./row-after";
 
@@ -37,7 +37,7 @@ export function holdRead(client: HeldReadClient, conversationId: ConversationId,
   dropHeldRead(conversationId);
   const askedAt = Date.now();
   return new Promise((resolve) => {
-    const after = client.watchQuery(messageWindow, { conversationId, after: until });
+    const after = arrivedAfter(client, conversationId, until);
     /** Undefined until the server has answered. A failed answer counts as something new, which keeps the unread mark. */
     const somethingNew = (): boolean | undefined => {
       try {
@@ -52,7 +52,7 @@ export function holdRead(client: HeldReadClient, conversationId: ConversationId,
       if (done) return;
       if (!sent) {
         // It turned out this device has no copy, so the screen showed what the server had said all along.
-        const noCopy = getCopyLink() === null;
+        const noCopy = !hasCopy();
         if (noCopy ? copyIsBehind(client) : !isConnected(client)) return;
         const unseen = noCopy ? false : somethingNew();
         if (unseen === undefined) return;

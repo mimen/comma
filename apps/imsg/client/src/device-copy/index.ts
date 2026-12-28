@@ -137,6 +137,13 @@ const INSTANT: Partial<Record<string, (row: never, args: never) => unknown>> = {
   "comma/later:snooze": (row, args: { until: number }) => rowAfter.snooze(row, args.until),
 };
 
+interface Follower {
+  readonly question: Question;
+  readonly onAnswer: (answer: Answer) => void;
+  readonly withPlace: boolean;
+  last: string | null;
+}
+
 class Copy implements DeviceCopy {
   private readonly tables = new Map<StoredTable, Table>(SMALL.map((table) => [table, new Table()]));
   /** Each small table's rows by bucket, the unit they are stored in. */
@@ -207,7 +214,8 @@ class Copy implements DeviceCopy {
   private listens = false;
   private readonly cleanups: (() => void)[] = [];
   private readonly overlays = new Set<{ conversationId: string; apply: (row: unknown) => unknown }>();
-  private readonly followers = new Set<{ question: Question; onAnswer: (answer: Answer) => void; last: string | null }>();
+  private readonly followers = new Set<Follower>();
+  private readonly telling = new Set<Promise<void>>();
   private readonly statusListeners = new Set<() => void>();
   private saveViewsSoon: (() => void) | null = null;
 
@@ -1086,12 +1094,15 @@ class Copy implements DeviceCopy {
     for (const name of ["conversations", "emailThreads"] as const) await this.list(name, this.generation).catch(() => null);
   }
 
-  async ask(question: Question): Promise<Answer> {
+  async ask(question: Question, withPlace = false): Promise<Answer> {
     for (;;) {
       const generation = this.generation;
       try {
         const value = await this.answer(question, generation);
-        if (generation === this.generation) return { value, complete: this.isCurrent() };
+        if (generation === this.generation) {
+          const answer = { value, complete: this.isCurrent() };
+          return withPlace ? { ...answer, place: this.place() } : answer;
+        }
       } catch (error) {
         if (!(error instanceof Replaced) && !(error instanceof Damaged)) {
           if (this.isCurrent()) throw error;
@@ -1149,20 +1160,29 @@ class Copy implements DeviceCopy {
     });
   }
 
-  follow(question: Question, onAnswer: (answer: Answer) => void): () => void {
-    const follower = { question, onAnswer, last: null as string | null };
+  follow(question: Question, onAnswer: (answer: Answer) => void, withPlace = false): () => void {
+    const follower: Follower = { question, onAnswer, withPlace, last: null };
     this.followers.add(follower);
-    void this.tell(follower);
+    this.tellSoon(follower);
     return () => { this.followers.delete(follower); };
   }
 
-  private async tell(follower: { question: Question; onAnswer: (answer: Answer) => void; last: string | null }): Promise<void> {
+  private tellSoon(follower: Follower): void {
+    const told = this.tell(follower).finally(() => { this.telling.delete(told); });
+    this.telling.add(told);
+  }
+
+  private async tell(follower: Follower): Promise<void> {
     let answer: Answer;
     try {
-      answer = await this.ask(follower.question);
+      answer = await this.ask(follower.question, follower.withPlace);
     } catch {
-      // The disk could not be read just now, and nothing else asks for this until something changes.
-      this.cleanups.push(this.deps.after(RETRY_MS, () => { if (this.followers.has(follower)) void this.tell(follower); }));
+      // A previous answer can remain visible, but the reader needs to know this question failed.
+      if (follower.withPlace && this.followers.has(follower)) {
+        follower.last = null;
+        follower.onAnswer({ value: nothingFor(follower.question), complete: false });
+      }
+      this.cleanups.push(this.deps.after(RETRY_MS, () => { if (this.followers.has(follower)) this.tellSoon(follower); }));
       return;
     }
     const text = JSON.stringify(answer);
@@ -1173,7 +1193,7 @@ class Copy implements DeviceCopy {
 
   private changed(): void {
     if (this.stopped) return;
-    for (const follower of this.followers) void this.tell(follower);
+    for (const follower of this.followers) this.tellSoon(follower);
     this.statusChanged();
     this.saveViewsLater();
   }
@@ -1260,6 +1280,7 @@ class Copy implements DeviceCopy {
     while (!this.stopped) {
       const queue = this.queue;
       await queue;
+      await Promise.allSettled(this.telling);
       if (queue !== this.queue) continue;
       const retrying = [...this.waiting].some(({ refused }) => !refused);
       if ((!retrying || !this.deps.server.connected()) && !this.saveAgainSoon) return;

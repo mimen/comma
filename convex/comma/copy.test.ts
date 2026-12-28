@@ -276,3 +276,20 @@ describe("following", () => {
     await expect(t.query(api.comma.copy.fill, { table: "people", cursor: null })).rejects.toThrow("Unauthorized");
   });
 });
+
+test.each([[2], [1]])("a shard with a missing line refills even with a head at two (%s)", async (seq) => {
+  const { t, me } = setup();
+  await t.run(async ({ db }) => {
+    const id = await db.insert("people", person("Fixture"));
+    await db.insert("comma_copy_heads", { shard: 0, seq: 2, floor: 0 });
+    await db.insert("comma_copy_log", { shard: 0, seq, changes: [{ table: "people", id }] });
+  });
+  const answer = await me.query(api.comma.copy.follow, { after: zero() });
+  expect(answer).toMatchObject({ refill: true, more: false, rows: [] });
+});
+
+test("the log reports the server view version without a separate read", async () => {
+  const { me } = setup();
+  const terms = await me.query(api.comma.copy.terms, {});
+  expect(await me.query(api.comma.copy.follow, { after: zero() })).toMatchObject(terms);
+});

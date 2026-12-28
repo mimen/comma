@@ -21,15 +21,17 @@ export function nativeLink(copy: DeviceCopy, server: Pick<NativeDeviceServer, "r
   server.onConnection(tell);
   reads.onArrived(tell);
   return {
-    ask: (question) => copy.ask(question),
+    ask: (question) => copy.ask(question, true),
     act: (act) => copy.act(act),
-    follow: (question, onAnswer) => copy.follow(question, onAnswer),
+    follow: (question, onAnswer) => copy.follow(question, onAnswer, true),
+    settled: () => copy.idle(),
     status: () => status,
+    compatible: reads.compatible,
+    levelFor: reads.levelFor,
     told: reads.told,
     hasTaken: reads.hasTaken,
     concerns: reads.concerns,
     isArriving: reads.isArriving,
-    levelFor: reads.levelFor,
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };

@@ -11,14 +11,14 @@ import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { ListRow } from "./list-row";
 import { SharedList } from "./shared-list";
 
-import { contactsStillMatching, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { contactsStillMatching, localDirectoryContacts, mergeContacts, searchMessages, type SearchHit } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
-import { api, type SearchHit } from "@/lib/api";
+import { api } from "@/lib/api";
 import { CANT_SEARCH } from "@/lib/conversation-search";
-import { createTurns, onSearchOutdated, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { createTurns, onSearchOutdated, useCopyReady } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
@@ -70,9 +70,7 @@ export function SearchContent({
   const lastContactsQueryRef = useRef("");
   const [turns] = useState(createTurns);
   const directory = useChatDirectory();
-  const copyStatus = useCopyStatus();
-  const fallenBack = useSideBySideFallenBack();
-  const copyReady = copyStatus.filled && !fallenBack;
+  const copyReady = useCopyReady();
   const minLength = copyReady ? 1 : 2;
   const { isAuthenticated } = useConvexAuth();
   // Mail is not in the Messages directory, so a connected mailbox offers Gmail by its account.
@@ -127,7 +125,7 @@ export function SearchContent({
         count: pageSize,
         ...(scopeConversation ? { conversationId: scopeConversation } : platform ? { platform } : {}),
       };
-      void searchMessagesFromCopy(trimmed, opts, api.search, () => { if (current && ask === asked) setAskedServer(searchKey); }, turns)
+      void searchMessages(trimmed, opts, () => { if (current && ask === asked) setAskedServer(searchKey); }, turns)
         .then((result) => {
           if (!current || ask !== asked) return;
           setAnswer({ key: searchKey, count: pageSize, hits: result.hits, total: result.total, searched: result.searched });

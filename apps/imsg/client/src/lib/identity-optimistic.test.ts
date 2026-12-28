@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { getFunctionName, type FunctionReturnType } from "convex/server";
+import { getFunctionName } from "convex/server";
 import type { ConversationId } from "@shared/types";
 
-import type { commaApi } from "./convex-api";
+import type { RowPatch } from "./copy-overlays";
+import type { ConvexConversation as ConvRow } from "./convex-adapters";
 import type { ChatCrm, ContactListRow, WhoIsResult } from "./identity";
 import { fallbackWhoIsFromContact, identityOptimistic } from "./identity-optimistic";
 
-type ConvRow = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
 
 const ALEX_ID = "person-alex";
 const DUP_ID = "person-alex-2";
@@ -119,10 +119,12 @@ function makeStoreHarness() {
     },
   };
 
-  async function runDelayed<Args>(updater: (s: never, a: Args) => void, args: Args, shouldFail: boolean): Promise<void> {
+  const show = (patch: RowPatch) => { shown.conversations = shown.conversations.map(patch); };
+
+  async function runDelayed<Args>(updater: (s: never, a: Args, show: (patch: RowPatch) => void) => void, args: Args, shouldFail: boolean): Promise<void> {
     let settle!: { resolve: () => void; reject: (err: Error) => void };
     const gate = new Promise<void>((resolve, reject) => { settle = { resolve, reject }; });
-    updater(store as never, args);
+    updater(store as never, args, show);
     const pending = gate.then(
       () => { committed = structuredClone(shown); },
       (err) => { shown = structuredClone(committed); throw err; },
@@ -132,7 +134,7 @@ function makeStoreHarness() {
     await pending;
   }
 
-  return { get shown() { return shown; }, store, runDelayed };
+  return { get shown() { return shown; }, store, runDelayed, show };
 }
 
 describe("identityOptimistic", () => {
@@ -140,7 +142,7 @@ describe("identityOptimistic", () => {
     const h = makeStoreHarness();
 
     // Delayed rename patches whoIs, listPeople, and the 1:1 DM displayName.
-    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Alexander", last_name: "Rivera", organization: "AUF" });
+    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Alexander", last_name: "Rivera", organization: "AUF" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.display_name).toBe("Alexander Rivera");
     expect(h.shown.conversations[0]?.displayName).toBe("Alexander Rivera");
 
@@ -151,14 +153,14 @@ describe("identityOptimistic", () => {
     expect(hFav.shown.conversations[0]?.crm?.is_favorite).toBeUndefined();
 
     // Priority, tags, notes, primary handle, and addHandle.
-    identityOptimistic.setPriority(h.store as never, { personId: ALEX_ID, priority: 2 });
+    identityOptimistic.setPriority(h.store as never, { personId: ALEX_ID, priority: 2 }, h.show);
     expect(h.shown.conversations[0]?.crm?.priority).toBe(2);
 
-    identityOptimistic.addTag(h.store as never, { personId: ALEX_ID, tag: "Design" });
+    identityOptimistic.addTag(h.store as never, { personId: ALEX_ID, tag: "Design" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.tags).toEqual(["design", "promoter"]);
     expect(h.shown.tags.find((t) => t.tag === "design")?.count).toBe(1);
 
-    identityOptimistic.removeTag(h.store as never, { personId: ALEX_ID, tag: "design" });
+    identityOptimistic.removeTag(h.store as never, { personId: ALEX_ID, tag: "design" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.tags).toEqual(["promoter"]);
     expect(h.shown.tags.find((t) => t.tag === "design")).toBeUndefined();
 
@@ -193,17 +195,17 @@ describe("identityOptimistic", () => {
 
   test("group CRM and event link/unlink update immediately and roll back on refusal", async () => {
     const h = makeStoreHarness();
-    identityOptimistic.setChatFavorite(h.store as never, { conversationId: GROUP_ID, is_favorite: true });
+    identityOptimistic.setChatFavorite(h.store as never, { conversationId: GROUP_ID, is_favorite: true }, h.show);
     expect(h.shown.chatCrm[GROUP_ID]?.is_favorite).toBe(true);
     expect(h.shown.conversations[1]?.crm?.is_favorite).toBe(true);
 
-    identityOptimistic.setChatPriority(h.store as never, { conversationId: GROUP_ID, priority: 1 });
+    identityOptimistic.setChatPriority(h.store as never, { conversationId: GROUP_ID, priority: 1 }, h.show);
     expect(h.shown.chatCrm[GROUP_ID]?.priority).toBe(1);
 
-    identityOptimistic.addChatTag(h.store as never, { conversationId: GROUP_ID, tag: "urgent" });
+    identityOptimistic.addChatTag(h.store as never, { conversationId: GROUP_ID, tag: "urgent" }, h.show);
     expect(h.shown.chatCrm[GROUP_ID]?.tags).toEqual(["launch", "urgent"]);
 
-    identityOptimistic.linkEvent(h.store as never, { conversationId: GROUP_ID, airtable_event_id: "evt-9", event_name: "Autumn Fest" });
+    identityOptimistic.linkEvent(h.store as never, { conversationId: GROUP_ID, airtable_event_id: "evt-9", event_name: "Autumn Fest" }, h.show);
     expect(h.shown.chatCrm[GROUP_ID]?.events.map((e) => e.name)).toEqual(["Autumn Fest"]);
 
     await expect(h.runDelayed(identityOptimistic.unlinkEvent, { linkId: "link-1" }, true)).rejects.toThrow("server refused");
@@ -217,7 +219,7 @@ describe("identityOptimistic", () => {
     const who = h.shown.whoIs.get("+16195550101");
     if (who?.found) who.person.display_name = "DJ Alex";
 
-    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, organization: "AUF" });
+    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, organization: "AUF" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.display_name).toBe("DJ Alex");
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.organization).toBe("AUF");
     const whoAfter = h.shown.whoIs.get("+16195550101");
@@ -225,7 +227,7 @@ describe("identityOptimistic", () => {
 
     // The person page sends the override along with a changed name. Without it the server rebuilds the name from first
     // and last, which is how fixing a last name used to turn "DJ Alex" into "Alex Rivera" for good.
-    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Lex", display_name: "DJ Alex" });
+    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Lex", display_name: "DJ Alex" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)).toMatchObject({ display_name: "DJ Alex", first_name: "Lex", last_name: "Rivera" });
   });
 
@@ -233,7 +235,7 @@ describe("identityOptimistic", () => {
     const h = makeStoreHarness();
     const alex = h.shown.people.find((p) => p._id === ALEX_ID)!;
     Object.assign(alex, { display_name: "DJ Alex", first_name: undefined, last_name: undefined });
-    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Alex", last_name: "Rivera" });
+    identityOptimistic.renamePerson(h.store as never, { personId: ALEX_ID, first_name: "Alex", last_name: "Rivera" }, h.show);
     expect(h.shown.people.find((p) => p._id === ALEX_ID)?.display_name).toBe("Alex Rivera");
   });
 

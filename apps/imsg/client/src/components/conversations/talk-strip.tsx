@@ -8,7 +8,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Radius, Space } from "@/constants/tokens";
 import { useTheme } from "@/hooks/use-theme";
 import { useTypeRamp } from "@/hooks/use-type";
-import { webStore } from "@/lib/chat-snapshot";
+import { webStore } from "@/lib/web-store";
 import { talkItemsApi } from "@/lib/convex-api";
 import { talkDue } from "@/lib/inbox-model";
 import { markTalkItemsDone } from "@/lib/talk-actions";

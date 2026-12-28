@@ -79,7 +79,7 @@ export type Question =
   /** Every row of `comma/queries:listConversations`. */
   | { ask: "conversations" }
   /** Every row of `comma/queries:listEmailThreads`. */
-  | { ask: "emailThreads" }
+  | { ask: "emailThreads"; count?: number }
   /** `comma/queries:getConversation`, a row or null. */
   | { ask: "conversation"; conversationId: string }
   /** The newest `count` rows of `comma/queries:listMessages`, newest first, and whether that is all of them. */
@@ -106,6 +106,12 @@ export interface Answer {
    * fault there is.
    */
   complete: boolean;
+  /** Whether the server has older Mail threads beyond the requested pages. */
+  more?: boolean;
+  /** The copy position of this particular answer, including unchanged refreshes. */
+  place?: Place | null;
+  /** More server pages are loading. The available rows are safe to display. */
+  loading?: boolean;
 }
 
 /**
@@ -135,10 +141,12 @@ export interface CopyStatus {
 export interface DeviceCopy {
   /** Reads what is stored and starts following the server. Resolves once stored answers are available, connected or not. */
   start(): Promise<void>;
-  /** Answers from the device alone. It never waits for the server. */
-  ask(question: Question): Promise<Answer>;
-  /** Runs `onAnswer` with the current answer and again whenever it changes. Returns a function that stops it. */
-  follow(question: Question, onAnswer: (answer: Answer) => void): () => void;
+  /** Answers from the device alone. The reader can also request the position of this answer. */
+  ask(question: Question, withPlace?: boolean): Promise<Answer>;
+  /**
+   * Follows changed answers. With positions enabled, the reader also hears about unchanged refreshes and read failures.
+   */
+  follow(question: Question, onAnswer: (answer: Answer) => void, withPlace?: boolean): () => void;
   /**
    * Shows the result at once and sends the mutation. Resolves when the server accepted it and the answers include the
    * server's own version of it. Rejects when the server refused it, by which time the answers no longer show it.

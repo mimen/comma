@@ -4,6 +4,7 @@
  * still has to take in.
  */
 import { makeFunctionReference, type FunctionReference } from "convex/server";
+import { VIEWS_VERSION } from "../../../shared/views-version";
 import { reaches, toldTo, type Place } from "./place";
 
 export interface LogClient {
@@ -41,17 +42,22 @@ export interface LogReads {
    * it, less than two seconds ago. A disk can refuse, and nobody waits longer than that.
    */
   isArriving(): boolean;
-  /** For how many milliseconds the copy has had everything the server told this side. Zero while it lacks something. */
-  levelFor(): number;
   /** Runs `run` once nobody has to wait any more for what the copy was told before the connection went. */
   onArrived(run: () => void): void;
+  /** Once the server answers, whether it certifies the bundled view version. */
+  compatible(): boolean;
+  levelFor(): number;
 }
 
 const ARRIVES_MS = 2_000;
 
-interface LiveRead { stop: () => void; tell: () => void }
+interface LiveRead { stop: () => void; tell: () => void; peek: () => Told | undefined }
 
-interface Told { place: Place; within?: { shard: number }; more: boolean; refill: boolean; rows: readonly { table: string; row: { conversationId?: string } | null }[] }
+interface Told { version?: number; views?: string; place: Place; within?: { shard: number }; more: boolean; refill: boolean; rows: readonly { table: string; row: { conversationId?: string } | null }[] }
+
+function further(a: Place, b: Place): Place {
+  return a.length === b.length ? a.map((seq, shard) => Math.max(seq, b[shard]!)) : b;
+}
 
 /** The conversations an answer is about, if it holds nothing but their triage. Each row of that table is about one, and no other shows it. */
 function triaged({ rows, more, refill }: Told): ReadonlySet<string> | null {
@@ -69,7 +75,8 @@ export function createLogReads(client: LogClient): LogReads {
   const leaving = new Set<LiveRead>();
   let connected = false;
   /** Where the newest answer of the log had got to, whether it was all of it, and when it came. It tells of every change since `after`. */
-  let told: { place: Place; after: Place | undefined; isWhole: boolean; triaged: ReadonlySet<string> | null; at: number } | null = null;
+  let told: { version: number | undefined; place: Place; after: Place | undefined; isWhole: boolean; triaged: ReadonlySet<string> | null; at: number } | null = null;
+  let compatible = true;
   let taken: Place | null = null;
 
   const letGo = () => {
@@ -95,17 +102,30 @@ export function createLogReads(client: LogClient): LogReads {
   return {
     watch(name, args, onValue, onError) {
       const watch = client.watchQuery(makeFunctionReference<"query">(name), args);
-      const read: LiveRead = { stop: () => undefined, tell: () => {
+      const peek = () => watch.localQueryResult() as Told | undefined;
+      const read: LiveRead = { peek, stop: () => undefined, tell: () => {
         const isLeaving = leaving.has(read);
         if (!isLeaving && !watches.has(read)) return;
         try {
-          const value = watch.localQueryResult() as Told | undefined;
+          const value = peek();
           if (value === undefined) return;
           const place = toldTo(value);
-          if (!told || !reaches(told.place, place)) {
-            told = { place, after: args.after as Place | undefined, isWhole: !value.more && !value.refill, triaged: triaged(value), at: Date.now() };
+          const nextCompatible = value.views === VIEWS_VERSION;
+          const prior = told;
+          const newLog = prior?.version !== value.version || value.refill;
+          const changed = !prior || newLog || !reaches(prior.place, place) || compatible !== nextCompatible;
+          compatible = nextCompatible;
+          if (changed) {
+            // Two cut answers can each report a newer position in a different shard.
+            const complete = !prior || newLog || reaches(place, prior.place);
+            const newest = !prior || newLog ? place : further(prior.place, place);
+            told = {
+              version: value.version, place: newest, after: args.after as Place | undefined,
+              isWhole: complete && !value.more && !value.refill, triaged: complete ? triaged(value) : null, at: Date.now(),
+            };
           }
           noteLevel();
+          if (changed) for (const run of arrivals) run();
           if (isLeaving) return;
           letGo();
           onValue(value);
@@ -145,11 +165,27 @@ export function createLogReads(client: LogClient): LogReads {
       for (const read of watches) read.stop();
       watches.clear();
     },
-    told: () => told?.place ?? null,
+    compatible: () => compatible,
+    levelFor: () => levelSince === null ? 0 : Date.now() - levelSince,
+    told() {
+      // Convex installs the whole transition before notifying the watches. The server's message
+      // callback can run before the log's callback, but the log's position is already available.
+      let newest = told?.place ?? null;
+      for (const read of watches) {
+        try {
+          const value = read.peek();
+          if (!value || (told?.version !== undefined && value.version !== undefined && value.version < told.version)) continue;
+          const place = toldTo(value);
+          newest = newest ? further(newest, place) : place;
+        } catch {
+          // The watch's ordinary callback handles refusal.
+        }
+      }
+      return newest;
+    },
     hasTaken,
     concerns,
     isArriving,
-    levelFor: () => levelSince === null ? 0 : Date.now() - levelSince,
     onArrived: (run) => { arrivals.add(run); },
   };
 }

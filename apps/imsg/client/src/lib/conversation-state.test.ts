@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
-import type { FunctionReturnType } from "convex/server";
+import { fakeCopy, fakeRuntime, WHOLE } from "@/device-copy/fakes";
+import { resetCopyForTests, setCopyRuntimeForTests } from "./copy-start";
+import { afterEach, describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 
-import type { commaApi } from "./convex-api";
+import { conversationStateVia, optimistic } from "./conversation-state";
+import type { ConvexConversation as Row } from "./convex-adapters";
+import { applyCopyEmailOverlays, applyCopyOverlayToRow, applyCopyOverlays, getCopyOverlays, resetCopyOverlaysForTests } from "./copy-overlays";
 import { rowAfter } from "./row-after";
-
-type Row = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
 
 const row = (overrides: Partial<Row> = {}): Row => ({
   _id: "conv-1" as Row["_id"], primaryChatGuid: "iMessage;-;+1", displayName: "Alex",
@@ -72,127 +74,115 @@ describe("rowAfter", () => {
   });
 });
 
-describe("optimistic", () => {
-  test("a settle changes an email thread's row in Mail's list too, before Convex answers", async () => {
-    const { getFunctionName } = await import("convex/server");
-    const { optimistic } = await import("./conversation-state");
-    const pages = new Map<string, { page: Row[]; isDone: boolean; continueCursor: string }>([
-      ["comma/queries:listConversations", { page: [row({ _id: "chat-1" as Row["_id"] })], isDone: true, continueCursor: "" }],
-      ["comma/queries:listEmailThreads", { page: [row({ _id: "thread-1" as Row["_id"] })], isDone: true, continueCursor: "" }],
-    ]);
-    type Ref = Parameters<typeof getFunctionName>[0];
-    const store = {
-      getQuery: () => undefined,
-      getAllQueries: (ref: Ref) => {
-        const value = pages.get(getFunctionName(ref));
-        return value ? [{ args: { paginationOpts: { numItems: 50, cursor: null } }, value }] : [];
-      },
-      setQuery: (ref: Ref, _args: unknown, value: { page: Row[]; isDone: boolean; continueCursor: string }) => { pages.set(getFunctionName(ref), value); },
-    };
-    optimistic.settle(store as never, { conversationId: "thread-1" as never, anchor: "m1" });
-    expect(pages.get("comma/queries:listEmailThreads")!.page[0]!.flags?.unresponded).toBeUndefined();
-    expect(pages.get("comma/queries:listEmailThreads")!.page[0]!.flags?.waiting).toBeUndefined();
-    expect(pages.get("comma/queries:listConversations")!.page[0]!.flags?.unresponded, "another conversation is untouched").toBe(true);
+afterEach(resetCopyOverlaysForTests);
+
+/** A server that takes or refuses each write when the test says so. */
+function delayedServer() {
+  let settleCall!: { resolve: () => void; reject: (error: Error) => void };
+  const state = conversationStateVia({
+    watchQuery: () => { throw new Error("unused"); },
+    mutation: async () => {
+      await new Promise<void>((resolve, reject) => { settleCall = { resolve, reject }; });
+      return null;
+    },
+  } as never);
+  return { state, takes: () => settleCall.resolve(), refuses: () => settleCall.reject(new Error("refused")) };
+}
+
+describe("a write shows before Convex answers", () => {
+  test("a settle changes an email thread's row in Mail's list too, and nobody else's", async () => {
+    const { state, takes } = delayedServer();
+    const [chat, thread] = [row({ _id: "chat-1" as Row["_id"] }), row({ _id: "thread-1" as Row["_id"], platform: "gmail" })];
+    const settling = state.settle(thread._id, "m1");
+    expect(applyCopyEmailOverlays([thread], getCopyOverlays())![0]!.flags).toEqual({ unread: true });
+    expect(applyCopyOverlays([chat], getCopyOverlays())![0], "another conversation is untouched").toBe(chat);
+    takes();
+    await settling;
   });
 
   test("unsnooze, followUp, and clearFollowUp update immediately while delayed and roll back when refused", async () => {
-    const { getFunctionName } = await import("convex/server");
-    const { conversationStateVia } = await import("./conversation-state");
-    const initial = row({
-      _id: "chat-1" as Row["_id"],
-      lastMessage: { guid: "m1", text: "hi", dateCreated: 100, isFromMe: true },
-      flags: { waiting: true },
-    });
-    let committed = initial;
-    let shown = initial;
+    const { state, takes, refuses } = delayedServer();
+    let committed = row({ _id: "chat-1" as Row["_id"], lastMessage: { guid: "m1", text: "hi", dateCreated: 100, isFromMe: true }, flags: { waiting: true } });
+    const shown = () => applyCopyOverlayToRow(committed, getCopyOverlays())!;
 
-    type Ref = Parameters<typeof getFunctionName>[0];
-    const makeStore = () => ({
-      getQuery: () => undefined,
-      getAllQueries: (ref: Ref) => getFunctionName(ref) === "comma/queries:listConversations"
-        ? [{ args: { paginationOpts: { numItems: 50, cursor: null } }, value: { page: [shown], isDone: true, continueCursor: "" } }]
-        : [],
-      setQuery: (ref: Ref, _args: unknown, value: { page: Row[] }) => {
-        if (getFunctionName(ref) === "comma/queries:listConversations") shown = value.page[0]!;
-      },
-    });
-
-    let settleCall: { resolve: () => void; reject: (err: Error) => void } | null = null;
-    const client = {
-      watchQuery: () => { throw new Error("unused"); },
-      mutation: async (_ref: unknown, args: unknown, options?: { optimisticUpdate?: (s: unknown, a: unknown) => void }) => {
-        options?.optimisticUpdate?.(makeStore(), args);
-        try {
-          await new Promise<void>((resolve, reject) => { settleCall = { resolve, reject }; });
-          committed = shown;
-        } catch (err) {
-          shown = committed;
-          throw err;
-        }
-        return null;
-      },
-    };
-    const state = conversationStateVia(client as never);
-
-    // Delayed followUp applies immediately before the server resolves.
-    const followUpP = state.followUp(initial._id, 999);
-    expect(shown.later?.followUp).toEqual({ at: 999, since: 100, due: false });
-    settleCall!.resolve();
+    const followUpP = state.followUp(committed._id, 999);
+    expect(shown().later?.followUp).toEqual({ at: 999, since: 100, due: false });
+    committed = shown();
+    takes();
     await followUpP;
 
-    // Refused clearFollowUp applies immediately, then rolls back on server refusal.
-    const clearP = state.clearFollowUp(initial._id);
-    expect(shown.later?.followUp).toBeUndefined();
-    settleCall!.reject(new Error("refused"));
+    const clearP = state.clearFollowUp(committed._id);
+    expect(shown().later?.followUp).toBeUndefined();
+    refuses();
     await expect(clearP).rejects.toThrow("refused");
-    expect(shown.later?.followUp).toEqual({ at: 999, since: 100, due: false });
+    expect(shown().later?.followUp).toEqual({ at: 999, since: 100, due: false });
 
-    // Refused unsnooze applies immediately, then rolls back on server refusal.
-    const snoozeP = state.snooze(initial._id, 888);
-    settleCall!.resolve();
+    const snoozeP = state.snooze(committed._id, 888);
+    committed = shown();
+    takes();
     await snoozeP;
-    expect(shown.later?.snoozedUntil).toBe(888);
+    expect(shown().later?.snoozedUntil).toBe(888);
 
-    const unsnoozeP = state.unsnooze(initial._id);
-    expect(shown.later?.snoozedUntil).toBeUndefined();
-    expect(shown.flags?.waiting).toBe(true);
-    settleCall!.reject(new Error("refused"));
+    const unsnoozeP = state.unsnooze(committed._id);
+    expect(shown().later?.snoozedUntil).toBeUndefined();
+    expect(shown().flags?.waiting).toBe(true);
+    refuses();
     await expect(unsnoozeP).rejects.toThrow("refused");
-    expect(shown.later?.snoozedUntil).toBe(888);
+    expect(shown().later?.snoozedUntil).toBe(888);
   });
 
-  test("unsettle patches getConversation and restores an archived email thread into Mail's inbox before Convex answers", async () => {
-    const { getFunctionName } = await import("convex/server");
-    const { optimistic } = await import("./conversation-state");
-    const archivedEmail = row({
-      _id: "thread-archived" as Row["_id"],
-      platform: "gmail",
-      flags: undefined,
-      lastMessage: { guid: "m2", text: "See you Saturday", dateCreated: 200 },
-    });
-    const otherEmail = row({
-      _id: "thread-other" as Row["_id"],
-      platform: "gmail",
-      lastMessage: { guid: "m1", text: "Earlier", dateCreated: 100 },
-    });
-    let detail: Row | null = archivedEmail;
-    // Mail and Today each hold a copy of the list; only patching the first found left the visible one unchanged.
-    const lists = new Map([1, 2].map((id) => [id, { page: [otherEmail], isDone: true, continueCursor: "" }]));
+  test("what only Convex answers changes in its store: Today's clear log and the open agent chats", () => {
+    const stored = new Map<string, unknown>([
+      ["comma/today:get", { cleared: [{ conversationId: "other", at: 1 }] }],
+      ["comma/agent:listAgentChats", [{ conversationId: "chat-1" }, { conversationId: "other" }]],
+    ]);
     type Ref = Parameters<typeof getFunctionName>[0];
     const store = {
-      getQuery: (ref: Ref) => (getFunctionName(ref) === "comma/queries:getConversation" ? detail : undefined),
-      getAllQueries: (ref: Ref) =>
-        getFunctionName(ref) === "comma/queries:listEmailThreads"
-          ? [...lists].map(([id, value]) => ({ args: { paginationOpts: { numItems: 50, cursor: null, id } }, value }))
-          : [],
-      setQuery: (ref: Ref, args: { paginationOpts?: { id?: number } }, value: unknown) => {
-        const name = getFunctionName(ref);
-        if (name === "comma/queries:getConversation") detail = value as Row | null;
-        if (name === "comma/queries:listEmailThreads") lists.set(args.paginationOpts!.id!, value as { page: Row[]; isDone: boolean; continueCursor: string });
-      },
-    };
-    optimistic.unsettle(store as never, { conversationId: archivedEmail._id });
-    expect(detail?.flags?.unresponded).toBe(true);
-    for (const list of lists.values()) expect(list.page.map((r) => r._id)).toEqual([archivedEmail._id, otherEmail._id]);
+      getQuery: (ref: Ref) => stored.get(getFunctionName(ref)),
+      getAllQueries: (ref: Ref) => [{ args: {}, value: stored.get(getFunctionName(ref)) }],
+      setQuery: (ref: Ref, _args: unknown, value: unknown) => { stored.set(getFunctionName(ref), value); },
+    } as never;
+    const cleared = () => (stored.get("comma/today:get") as { cleared: { conversationId: string }[] }).cleared.map((entry) => entry.conversationId);
+    optimistic.settle(store, { conversationId: "chat-1" as never });
+    expect(cleared()).toEqual(["other", "chat-1"]);
+    expect(stored.get("comma/agent:listAgentChats")).toEqual([{ conversationId: "other" }]);
+    optimistic.unsettle(store, { conversationId: "chat-1" as never });
+    expect(cleared()).toEqual(["other"]);
   });
+});
+
+const delay = () => new Promise<void>((done) => setTimeout(done, 0));
+test("manual read from a disconnected list with an unresponsive worker still checks for arrivals", async () => {
+  const list = { ask: "conversations" } as const;
+  const copy = fakeCopy(WHOLE);
+  const { runtime, clock, server, net } = fakeRuntime({ copy });
+  setCopyRuntimeForTests(runtime);
+  runtime.subscribeFollow(JSON.stringify(list), () => {});
+  copy.answer(list, [{ _id: "c", lastMessage: { dateCreated: 10 } }]);
+  clock.pass(1000);
+  copy.hang();
+  clock.pass(60000);
+  await delay();
+  clock.pass(3000);
+  await delay();
+  clock.pass(3000);
+  await delay();
+  expect(server.following()).toEqual([list]);
+  server.say(list, [{ _id: "c", lastMessage: { dateCreated: 10 } }]);
+  server.cutOff();
+  net.set(false);
+  let requests = 0;
+  const client = {
+    watchQuery: () => ({ onUpdate: () => () => {}, localQueryResult: () => undefined }),
+    subscribeToConnectionState: net.connection.onChange,
+    connectionState: () => ({ isWebSocketConnected: false, connectionRetries: 1 }),
+    mutation: () => {
+      requests++;
+      return new Promise(() => {});
+    },
+  };
+  void conversationStateVia(client as never).read("c" as never, 10);
+  const sent = requests;
+  resetCopyForTests();
+  expect(sent).toBe(0);
 });

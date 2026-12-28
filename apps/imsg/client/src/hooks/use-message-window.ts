@@ -1,51 +1,20 @@
 import type { ConversationId, Message } from "@shared/types";
-import { useConvex, useQuery } from "convex/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Question } from "@/device-copy/port";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { JumpTarget, UseMessagesResult } from "./use-messages";
 
 import { messageToMessage, type ConvexMessage } from "@/lib/convex-adapters";
-import { askCopy, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
-import { messageWindow, type MessageWindowArgs } from "@/lib/history-api";
+import { followAnswer, useAnswer } from "@/lib/copy-start";
 import { mergeWindow, reconcileWindow } from "@/lib/message-window";
 import { upsertMessage } from "@/lib/thread-order";
 import { afterPaint } from "@/lib/after-paint";
 import { markOpenRendered, markOpenStart } from "@/lib/open-timing";
 
 export function useMessageWindow(conversationId: ConversationId | null, target: JumpTarget | null): UseMessagesResult & { upsert: (message: Message) => void } {
-  const convexClient = useConvex();
-  const link = useCopyLink();
-  const copyStatus = useCopyStatus();
-  const fallenBack = useSideBySideFallenBack();
   const around = target?.dateCreated;
   const targetGuid = target?.guid;
-
-  const canUseCopy = link !== null && copyStatus.filled && !fallenBack;
-  const copyQuestion = useMemo<Question | null>(
-    () => (canUseCopy && conversationId && around !== undefined ? { ask: "window", conversationId, around } : null),
-    [canUseCopy, conversationId, around],
-  );
-  const copyAnswer = useCopyFollow(copyQuestion);
-  const copyBatch = canUseCopy && copyAnswer?.complete ? (copyAnswer.value as ConvexMessage[]) : undefined;
-
-  const liveBatch = useQuery(messageWindow, conversationId && around !== undefined
-    ? { conversationId, around } : "skip");
-
-  const useCopy = useMemo(() => {
-    if (copyBatch === undefined || !conversationId || around === undefined) return false;
-    if (liveBatch === undefined) return true;
-    return shouldUseCopy({
-      key: `window:${conversationId}:${around}`,
-      conversationIds: [conversationId],
-      copyValue: copyBatch,
-      liveValue: liveBatch,
-      ready: copyStatus.caughtUp,
-    });
-  }, [copyBatch, conversationId, around, liveBatch, copyStatus.caughtUp]);
-
-  useShowsCopy(useCopy);
-  const batch = useCopy && copyBatch !== undefined ? copyBatch : liveBatch;
+  const answer = useAnswer(conversationId && around !== undefined ? { ask: "window", conversationId, around } : null);
+  const batch = answer?.complete ? (answer.value as ConvexMessage[]) : undefined;
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -78,6 +47,18 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
   }, [conversationId, around, targetGuid]);
 
   useEffect(() => {
+    if (answer?.complete === false) {
+      // The device's copy was erased. Paged history from it is no longer an answer.
+      previousBatch.current = undefined;
+      pagingOlder.current = pagingNewer.current = false;
+      loadedOlder.current = loadedNewer.current = false;
+      for (const unsubscribe of pageSubscriptions.current.values()) unsubscribe();
+      pageSubscriptions.current.clear();
+      setMessages([]);
+      setHasMore(false);
+      setHasNewer(false);
+      return;
+    }
     if (!batch || !conversationId || around === undefined) return;
     const remote = batch.map(messageToMessage);
     const fetched = new Set(remote.map((message) => message.guid));
@@ -89,77 +70,38 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
     if (!loadedOlder.current) setHasMore(remote.filter((message) => message.dateCreated <= around).length >= 40);
     if (!loadedNewer.current) setHasNewer(remote.filter((message) => message.dateCreated > around).length >= 40);
     afterPaint(() => markOpenRendered(conversationId, true));
-  }, [batch, conversationId, around, targetGuid]);
+  }, [answer?.complete, batch, conversationId, around, targetGuid]);
 
   const load = useCallback((direction: "before" | "after") => {
     const latch = direction === "before" ? pagingOlder : pagingNewer;
     const edge = direction === "before" ? messages[0] : messages.at(-1);
     if (!conversationId || !edge || latch.current) return;
     const gen = generation.current;
+    const key = `${direction}:${edge.dateCreated}`;
+    if (pageSubscriptions.current.has(key)) return;
     latch.current = true;
-    const args = { conversationId: conversationId as MessageWindowArgs["conversationId"], [direction]: edge.dateCreated };
-    const key = JSON.stringify(args);
-
-    let previous: Message[] = [];
-    const show = (rows: ConvexMessage[]) => {
-      const next = rows.map(messageToMessage);
+    // Loaded history stays live for edits, reactions and retractions outside the original window.
+    let previous: Message[] | null = null;
+    const stop = followAnswer({ ask: "window", conversationId, [direction]: edge.dateCreated }, ({ value }) => {
+      if (generation.current !== gen) return;
+      const next = (value as ConvexMessage[]).map(messageToMessage);
+      if (previous === null) {
+        (direction === "before" ? loadedOlder : loadedNewer).current = true;
+        (direction === "before" ? setHasMore : setHasNewer)(next.length >= 40);
+        latch.current = false;
+      }
       const fetched = new Set(next.map((message) => message.guid));
-      const removed = new Set(previous.filter((message) => !fetched.has(message.guid)).map((message) => message.guid));
+      const removed = new Set((previous ?? []).filter((message) => !fetched.has(message.guid)).map((message) => message.guid));
       previous = next;
       setMessages((current) => reconcileWindow(current.filter((message) => !removed.has(message.guid)), next));
-    };
-    // Every loaded historical page stays live for edits, reactions and
-    // retractions, including pages outside the original anchored window.
-    const followServer = (answered: () => void = () => undefined) => {
-      const watch = convexClient.watchQuery(messageWindow, args);
-      const refresh = () => {
-        if (generation.current !== gen) return;
-        const rows = watch.localQueryResult();
-        if (!rows) return;
-        answered();
-        show(rows);
-      };
-      const unsubscribe = watch.onUpdate(refresh);
-      refresh();
-      return unsubscribe;
-    };
-
-    const applyConvex = () => convexClient.query(messageWindow, args).then((rows) => {
+    }, () => {
       if (generation.current !== gen) return;
-      (direction === "before" ? loadedOlder : loadedNewer).current = true;
-      show(rows);
-      if (!pageSubscriptions.current.has(key)) pageSubscriptions.current.set(key, followServer());
-      (direction === "before" ? setHasMore : setHasNewer)(rows.length >= 40);
+      latch.current = false;
+      pageSubscriptions.current.get(key)?.();
+      pageSubscriptions.current.delete(key);
     });
-
-    const run = async () => {
-      if (canUseCopy && link) {
-        const question: Question = { ask: "window", conversationId, [direction]: edge.dateCreated };
-        const answer = await askCopy(question, false);
-        if (generation.current !== gen) return;
-        if (answer?.complete) {
-          const rows = answer.value as ConvexMessage[];
-          (direction === "before" ? loadedOlder : loadedNewer).current = true;
-          show(rows);
-          if (!pageSubscriptions.current.has(key)) {
-            const stopCopy = link.follow(question, (nextAnswer) => {
-              if (generation.current === gen && nextAnswer.complete) show(nextAnswer.value as ConvexMessage[]);
-            });
-            // The server answers the same page beside the copy, and once it has, its answer is the one shown.
-            const stopServer = followServer(stopCopy);
-            pageSubscriptions.current.set(key, () => { stopCopy(); stopServer(); });
-          }
-          (direction === "before" ? setHasMore : setHasNewer)(rows.length >= 40);
-          return;
-        }
-      }
-      if (generation.current === gen) await applyConvex();
-    };
-
-    void run().catch(() => undefined).finally(() => {
-      if (generation.current === gen) latch.current = false;
-    });
-  }, [canUseCopy, link, convexClient, conversationId, messages]);
+    pageSubscriptions.current.set(key, stop);
+  }, [conversationId, messages]);
 
   const loadOlder = useCallback(() => load("before"), [load]);
   const loadNewer = useCallback(() => load("after"), [load]);

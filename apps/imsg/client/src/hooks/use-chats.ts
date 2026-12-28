@@ -1,23 +1,19 @@
-import { usePaginatedQuery, useQuery } from "convex/react";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getSealedChatSnapshot, saveChatSnapshot, subscribeSealedChatSnapshot } from "@/lib/chat-snapshot";
+import { useQuery } from "convex/react";
+import { createElement, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { agentApi } from "@/lib/agent-api";
 import { conversationToChat, type ConvexConversation, withAgents, withDrafts, withTalk } from "@/lib/convex-adapters";
 import { applyCopyOverlays, useCopyOverlays } from "@/lib/copy-overlays";
-import { shouldUseCopy, useCopyFollow, useOldOnScreen, useShowsCopy } from "@/lib/copy-start";
+import { useAnswer, useIsOld } from "@/lib/copy-start";
 import { commaApi, talkItemsApi } from "@/lib/convex-api";
-import { isCaughtUp } from "@/lib/live-socket";
-import type { Question } from "@/device-copy/port";
 import { usePendingRenames } from "@/lib/pending-renames";
 import { useDirectoryWithPendingSends } from "@/lib/pending-sends";
 import { useAgentSettings } from "@/lib/settings";
 import { listCounts } from "@/lib/list-counts";
-import { sharedBy, withOlder } from "@/lib/same-rows";
+import { sharedBy } from "@/lib/same-rows";
 import { matchesFilters } from "@shared/chat-state";
 import type { ChatSummary, StateCounts, StateFilter, TypeFilter } from "@shared/types";
 import { ChatDirectoryContext, useChatDirectory } from "./use-chat-directory";
-import { useConnection } from "./use-connection";
-import { useBrowserOnline, useOffline } from "./use-offline";
+import { useOffline } from "./use-offline";
 import { useSameList } from "./use-same-list";
 
 interface UseChatsResult {
@@ -31,64 +27,19 @@ interface UseChatsResult {
   refresh: () => void;
 }
 
-/** Fills the tallest list on first paint; a smaller first page grows the list visibly as it loads. */
-const CONVERSATION_PAGE = 25;
-const CONVERSATIONS_QUESTION: Question = { ask: "conversations" };
-const chatId = (chat: ChatSummary) => chat.conversationId;
+const CONVERSATIONS_QUESTION = { ask: "conversations" } as const;
 
-/**
- * Every conversation from the device copy when complete, with live Convex paginated queries beside
- * it to feed the side-by-side comparator and correct on any mismatch.
- * Only ChatDirectoryProvider calls this; everything else reads useChatDirectory.
- */
+/** Only ChatDirectoryProvider follows the list. The rest of the app reads the directory. */
 export function useConvexChats(): { chats: ChatSummary[] | null } {
-  const copyAnswer = useCopyFollow(CONVERSATIONS_QUESTION);
+  const answer = useAnswer(CONVERSATIONS_QUESTION);
   const overlays = useCopyOverlays();
-  const caughtUp = useConnection(isCaughtUp);
-  const browserOnline = useBrowserOnline();
-
-  // A new message re-runs the page holding its conversation, and the busiest conversations sit
-  // in the first page. Convex splits a page longer than twice initialNumItems and reads its rows
-  // again for the halves, so loadMore asks for no more than that.
-  const { results, status, loadMore } = usePaginatedQuery(
-    commaApi.listConversations,
-    {},
-    { initialNumItems: CONVERSATION_PAGE },
-  );
-  useEffect(() => {
-    if (status === "CanLoadMore") loadMore(CONVERSATION_PAGE * 2);
-  }, [status, loadMore]);
-  // The copy's rows and the server's are different objects that mostly say the same, and share their summaries.
-  const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, (row) => conversationToChat(row)));
-  const chats = useSameList(useMemo(() => results.map(summaryOf), [results, summaryOf]));
-  const rawCopyRows = copyAnswer?.complete ? (copyAnswer.value as ConvexConversation[]) : null;
-  const copyRows = useMemo(() => applyCopyOverlays(rawCopyRows, overlays), [rawCopyRows, overlays]);
-  const copyChats = useMemo(() => copyRows && copyRows.map(summaryOf), [copyRows, summaryOf]);
-
-  const useCopy = copyRows !== null && (status !== "Exhausted" || shouldUseCopy({
-    key: "conversations",
-    conversationIds: () => copyRows.map((row) => row._id),
-    copyValue: copyRows,
-    liveValue: results,
-    ready: caughtUp && browserOnline,
-  }));
-  useShowsCopy(useCopy);
-
-  // Hydrated from sealed storage: bridges the gap until the live list is complete (never plaintext localStorage).
-  const snapshot = useSyncExternalStore(subscribeSealedChatSnapshot, getSealedChatSnapshot, () => null);
-  useEffect(() => {
-    if (status !== "Exhausted") return;
-    saveChatSnapshot(chats);
-  }, [status, chats]);
-  const bridged = useMemo(() => (snapshot && status !== "Exhausted" ? withOlder(chats, snapshot, chatId) : chats), [snapshot, status, chats]);
-  return { chats: useSameList(useCopy && copyChats ? copyChats : status === "LoadingFirstPage" ? snapshot : bridged) };
+  const rows = answer ? (answer.value as ConvexConversation[]) : null;
+  const [summaryOf] = useState(() => sharedBy((row: ConvexConversation) => row._id, conversationToChat));
+  const chats = useMemo(() => applyCopyOverlays(rows, overlays)?.map(summaryOf) ?? null, [rows, overlays, summaryOf]);
+  return { chats: useSameList(chats) };
 }
 
-/**
- * Owns the app's one listConversations subscription. Each paginated query carries its own id,
- * so every hook that subscribed separately re-read all ~1,000 conversations, and a thread open
- * that mounted another held the thread's first query behind a second-long list page.
- */
+/** Shares the conversation directory across screens, with drafts and agent state layered over it. */
 export function ChatDirectoryProvider({ children }: { readonly children: ReactNode }) {
   const { chats: conversations } = useConvexChats();
   // A separate subscription: draft writes as the user types must not re-run listConversations pages.
@@ -112,7 +63,7 @@ export function useChats(state: StateFilter, type: TypeFilter, freezeMembership 
   const all = useMemo(() => directory ?? [], [directory]);
   const loading = directory === null;
   const refresh = useCallback(() => undefined, []);
-  const old = useOldOnScreen();
+  const old = useIsOld();
   const offline = useOffline(old);
   const error = offline ? "offline" : old ? "behind" : null;
 

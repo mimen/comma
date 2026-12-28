@@ -1,3 +1,4 @@
+import { VIEWS_VERSION } from "../../../shared/views-version";
 import { expect, mock, test } from "bun:test";
 import type { ChatSummary, Message } from "@shared/types";
 import type { FromWorker, ToWorker } from "@/device-copy/wire";
@@ -101,9 +102,8 @@ if (!scenario) {
   };
   const place = () => [server.seq, ...Array.from({ length: SHARDS - 1 }, () => 0)];
   function answer(path: string, args: { after?: number[]; table?: string }): unknown {
-    if (path === "comma/copy:terms") return { views: "other", version: 1 };
     if (path === "comma/copy:follow") {
-      return { version: 1, place: place(), rows: args.after && args.after[0]! < server.seq ? [{ table: "comma_conversations", id: CHAT, row: server.row }] : [], urls: {}, more: false, refill: false };
+      return { views: VIEWS_VERSION, version: 1, place: place(), rows: args.after && args.after[0]! < server.seq ? [{ table: "comma_conversations", id: CHAT, row: server.row }] : [], urls: {}, more: false, refill: false };
     }
     if (path === "comma/copy:fill") return { rows: args.table === "comma_conversations" ? [server.row] : [], urls: {}, cursor: "", done: true };
     if (path === "comma/queries:listConversations") {

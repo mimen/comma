@@ -1,13 +1,17 @@
 import { useSyncExternalStore } from "react";
 import type { ConversationId } from "@shared/types";
-import type { ConvexConversation } from "./convex-adapters";
-import { getCopyLink, onCopyState } from "./copy-start";
+import type { ConvexConversation, ConvexMessage } from "./convex-adapters";
+import { answersSettled } from "./copy-start";
 import { sameValue } from "./same-rows";
+
+export type RowPatch = (row: ConvexConversation) => ConvexConversation;
+type MessagesPatch = (rows: ConvexMessage[]) => ConvexMessage[];
 
 export interface CopyOverlayEntry {
   readonly token: number;
-  readonly conversationId: ConversationId;
-  readonly apply: (row: ConvexConversation) => ConvexConversation;
+  readonly conversationId?: ConversationId;
+  readonly apply?: RowPatch;
+  readonly messages?: MessagesPatch;
   readonly restoreEmail?: boolean;
 }
 
@@ -18,80 +22,94 @@ export interface CopyOverlayOptions {
 let nextToken = 0;
 let entries: readonly CopyOverlayEntry[] = [];
 const listeners = new Set<() => void>();
+const confirmed = new Set<number>();
 const knownEmails = new Map<ConversationId, ConvexConversation>();
 
 const notify = () => {
   for (const fn of listeners) fn();
 };
 
-/** Registers an optimistic row transform for `conversationId`, applied until the returned release is called. */
-export function addCopyOverlay(
-  conversationId: ConversationId,
-  apply: (row: ConvexConversation) => ConvexConversation,
-  opts?: CopyOverlayOptions,
-): () => void {
-  const token = ++nextToken;
-  const entry: CopyOverlayEntry = {
-    token,
-    conversationId,
-    apply,
-    ...(opts?.restoreEmail ? { restoreEmail: true } : {}),
-  };
-  entries = [...entries, entry];
-  notify();
-  let active = true;
-  return () => {
-    if (!active) return;
-    active = false;
-    entries = entries.filter((item) => item.token !== token);
-    notify();
-  };
+function rowEntry(conversationId: ConversationId, apply: RowPatch, opts?: CopyOverlayOptions): CopyOverlayEntry {
+  return { token: ++nextToken, conversationId, apply, ...(opts?.restoreEmail ? { restoreEmail: true } : {}) };
 }
 
-/** Less than the ten seconds after which a difference from the server ends the use of the copy. */
-const LEVEL_MS = 5_000;
-
-/**
- * Releases the overlay of a confirmed change once the copy has been level with the server for a while, without a break.
- * Until the copy has taken the change in, its own row still says what was before. It can call itself level a moment too
- * early: its list is made after that, and an older answer makes it level too. The row itself can't tell, because a newer
- * change from another device may arrive together with this one, and then it never says what this one did.
- */
-function releaseOnceLevel(release: () => void): void {
-  const link = getCopyLink();
-  if (!link) return release();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const look = () => {
-    if (link.status().caughtUp) {
-      timer ??= setTimeout(() => {
-        stop();
-        release();
-      }, LEVEL_MS);
-      return;
-    }
-    clearTimeout(timer);
-    timer = undefined;
-  };
-  const stop = onCopyState(look);
-  look();
+/** Registers a local read that may still be held back from the server. */
+export function addCopyOverlay(conversationId: ConversationId, apply: RowPatch): () => void {
+  const entry = rowEntry(conversationId, apply);
+  put(entry);
+  return () => remove(entry.token);
 }
 
-/** Runs a mutation with its overlay on the copy's rows. Refused, the overlay goes at once. Confirmed, it stays until the copy has the change. */
-export async function withCopyOverlay<T>(
-  conversationId: ConversationId,
-  apply: (row: ConvexConversation) => ConvexConversation,
-  run: () => Promise<T>,
-  opts?: CopyOverlayOptions,
-): Promise<T> {
-  const release = addCopyOverlay(conversationId, apply, opts);
+/** A confirmed change stays over the active answers until they have caught up. */
+async function heldUntilAnswered<T>(token: number, run: () => Promise<T>, close = () => {}, conversationId?: string): Promise<T> {
   try {
     const result = await run();
-    releaseOnceLevel(release);
+    const finished = () => { close(); confirm(token); };
+    void answersSettled(conversationId).then(finished, finished);
     return result;
   } catch (error) {
-    release();
+    close();
+    remove(token);
     throw error;
   }
+}
+
+export function withCopyOverlay<T>(conversationId: ConversationId, apply: RowPatch, run: () => Promise<T>, opts?: CopyOverlayOptions): Promise<T> {
+  const entry = rowEntry(conversationId, apply, opts);
+  put(entry);
+  return heldUntilAnswered(entry.token, run, undefined, conversationId);
+}
+
+function put(entry: CopyOverlayEntry): void {
+  const index = entries.findIndex((held) => held.token === entry.token);
+  entries = index === -1 ? [...entries, entry].sort((a, b) => a.token - b.token) : entries.map((held, at) => at === index ? entry : held);
+  notify();
+}
+
+function remove(token: number): void {
+  if (!entries.some((entry) => entry.token === token)) return;
+  confirmed.delete(token);
+  entries = entries.filter((entry) => entry.token !== token);
+  dropConfirmed();
+  notify();
+}
+
+/** A newer intent must keep covering an older one when their confirmations arrive out of order. */
+function dropConfirmed(): void {
+  const held: CopyOverlayEntry[] = [];
+  for (const entry of entries) {
+    const blocked = held.some((older) => entry.messages ? older.messages !== undefined : older.apply &&
+      (older.conversationId === undefined || entry.conversationId === undefined || older.conversationId === entry.conversationId));
+    if (confirmed.has(entry.token) && !blocked) confirmed.delete(entry.token);
+    else held.push(entry);
+  }
+  if (held.length !== entries.length) entries = held;
+}
+
+function confirm(token: number): void {
+  if (!entries.some((entry) => entry.token === token)) return;
+  confirmed.add(token);
+  const before = entries;
+  dropConfirmed();
+  if (before !== entries) notify();
+}
+
+export function withRowPatch<T>(run: (show: (apply: RowPatch) => void) => Promise<T>): Promise<T> {
+  const token = ++nextToken;
+  let done = false;
+  return heldUntilAnswered(token, () => run((apply) => {
+    if (!done) put({ token, apply });
+  }), () => { done = true; });
+}
+
+export function withMessagesOverlay<T>(messages: MessagesPatch, run: () => Promise<T>): Promise<T> {
+  const token = ++nextToken;
+  put({ token, messages });
+  return heldUntilAnswered(token, run);
+}
+
+export function applyMessagesOverlays(rows: ConvexMessage[], overlays: readonly CopyOverlayEntry[]): ConvexMessage[] {
+  return overlays.reduce((shown, entry) => entry.messages?.(shown) ?? shown, rows);
 }
 
 /** Remembers a Gmail row so optimistic `unsettle` / `unsnooze` can restore an archived email thread into `emailThreads`. */
@@ -132,7 +150,7 @@ export function applyCopyOverlayToRow(
   if (overlays.length === 0) return row;
   let next = row;
   for (const overlay of overlays) {
-    if (overlay.conversationId !== row._id) continue;
+    if (!overlay.apply || (overlay.conversationId !== undefined && overlay.conversationId !== row._id)) continue;
     const changed = overlay.apply(next);
     // A row that says it already stays the same object, so that nothing is made or drawn anew for it.
     if (!sameValue(next, changed)) next = changed;
@@ -157,8 +175,7 @@ export function applyCopyOverlays(
 }
 
 /**
- * Applies active overlays to `emailThreads`, matching `conversation-state.ts`'s `patchRow(..., restoreEmail)`:
- * patches listed threads in place and restores a known archived Gmail thread on `unsettle` / `unsnooze`.
+ * Applies active overlays to listed email threads and restores a known archived thread on unsettle or unsnooze.
  */
 export function applyCopyEmailOverlays(
   rows: readonly ConvexConversation[] | null,
@@ -169,8 +186,8 @@ export function applyCopyEmailOverlays(
   const base = applyCopyOverlays(rows, overlays)!;
   const listed = new Set(base.map((row) => row._id));
   const restored = overlays.flatMap(({ conversationId, restoreEmail }) => {
-    const known = restoreEmail && !listed.has(conversationId) && knownEmails.get(conversationId);
-    if (!known) return [];
+    const known = restoreEmail && conversationId && !listed.has(conversationId) && knownEmails.get(conversationId);
+    if (!known || !conversationId) return [];
     listed.add(conversationId);
     return [applyCopyOverlayToRow(known, overlays)!];
   });
@@ -180,6 +197,7 @@ export function applyCopyEmailOverlays(
 
 export function resetCopyOverlaysForTests(): void {
   entries = [];
+  confirmed.clear();
   knownEmails.clear();
   notify();
 }

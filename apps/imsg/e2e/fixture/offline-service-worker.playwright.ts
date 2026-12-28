@@ -26,7 +26,7 @@ const MIME: Record<string, string> = {
   ".wav": "audio/wav",
 };
 
-function buildProductionCopy(sha: string, extraAssets?: Record<string, string>): string {
+function buildProductionCopy(sha: string, extraAssets?: Record<string, string>, copyWorker = false): string {
   const dir = mkdtempSync(join(tmpdir(), `comma-sw-e2e-${sha.slice(0, 6)}-`));
   cpSync(FIXTURE_DIST, dir, { recursive: true });
   // Strip any existing release SHA meta or SW registration so post-export stamps this exact version.
@@ -37,7 +37,7 @@ function buildProductionCopy(sha: string, extraAssets?: Record<string, string>):
   for (const [rel, body] of Object.entries(extraAssets ?? {})) {
     writeFileSync(join(dir, rel), body);
   }
-  execFileSync("bun", ["--no-env-file", "client/scripts/post-export.ts", dir], {
+  execFileSync("bun", ["--no-env-file", "client/scripts/post-export.ts", dir, ...(copyWorker ? ["--copy-worker"] : [])], {
     cwd: IMSG_ROOT,
     env: {
       ...process.env,
@@ -145,7 +145,7 @@ test.beforeEach(async ({ fixtureOrigin }) => {
 });
 
 test("cold offline launch opens Comma with its saved list and every screen never visited online", async ({ browser, fixtureOrigin }) => {
-  const distV1 = buildProductionCopy(SHA_V1);
+  const distV1 = buildProductionCopy(SHA_V1, undefined, true);
   const server = await startOrigin(distV1, SHA_V1, fixtureOrigin);
   const context = await browser.newContext({ serviceWorkers: "allow", viewport: { width: 1440, height: 900 } });
   await context.addInitScript(() => {
@@ -174,18 +174,19 @@ test("cold offline launch opens Comma with its saved list and every screen never
     await onlinePage.goto(`${server.origin}/`, { waitUntil: "load" });
     await expect(onlinePage.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first()).toBeVisible();
 
-    // Wait for the service worker to finish precaching the entire build and for the sealed snapshot to persist.
+    // Wait for the service worker to finish precaching the entire build and for the device copy to seal its list.
     await expect.poll(async () => onlinePage.evaluate(async () => {
       const reg = await navigator.serviceWorker.ready;
       if (!reg.active) return false;
       if (localStorage.getItem("imsg.chatSnapshot.v1") !== null) return false;
       return await new Promise<boolean>((resolve) => {
         const req = indexedDB.open("comma-copy", 1);
+        req.onupgradeneeded = () => req.transaction?.abort();
         req.onerror = () => resolve(false);
         req.onsuccess = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains("secrets")) { db.close(); resolve(false); return; }
-          const getReq = db.transaction("secrets").objectStore("secrets").get("imsg.chatSnapshot.v1");
+          if (!db.objectStoreNames.contains("meta")) { db.close(); resolve(false); return; }
+          const getReq = db.transaction("meta").objectStore("meta").get("views");
           getReq.onerror = () => { db.close(); resolve(false); };
           getReq.onsuccess = () => { const ok = getReq.result instanceof Uint8Array; db.close(); resolve(ok); };
         };

@@ -2,9 +2,8 @@ import { expect, mock, test } from "bun:test";
 import type { ChatSummary, ConversationId } from "@shared/types";
 
 /**
- * What one opened conversation costs the screen. Opening reads it, and that read reaches the list four ways: the overlay
- * on this device, Convex's instant update, the server's confirmation and the copy's own change. The Convex client, the
- * read, the copy's runtime, the comparison and the hooks are real. Counts, not times, so a busy machine changes nothing.
+ * What one opened conversation costs the screen, from opening and its optimistic read through confirmation and the
+ * copy's next answer. The Convex client, the read, the runtime and the hooks are real.
  */
 if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   test("an open and its read, by how often each step runs", async () => {
@@ -51,8 +50,6 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     ran["rows counted"] = (ran["rows counted"] ?? 0) + args[0].length;
     return computeCounts(...args);
   } }));
-  const saved = await import("@/lib/chat-snapshot");
-  mock.module("@/lib/chat-snapshot", () => ({ ...saved, saveChatSnapshot: counted("saveChatSnapshot", () => undefined) }));
   mock.module("@/lib/settings", () => ({ useAgentSettings: () => ({ agentPane: true }) }));
 
   const COUNT = Number(process.env.COMMA_OPEN_COST_ROWS ?? 600);
@@ -61,12 +58,14 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     _id: id(i), platform: "imessage", primaryChatGuid: `iMessage;-;+1555${1_000_000 + i}`, displayName: `Person ${i}`, isGroup: false, participants: [{ address: `+1555${1_000_000 + i}`, name: `Person ${i}` }],
     lastMessage: { guid: `m-${i}`, text: "hi", dateCreated: 1_000_000 - i, isFromMe: false }, unreadCount: 1, unread: { count: 1, firstAt: 1_000_000 - i }, flags: { unresponded: true, unread: true },
   }) as Record<string, unknown>);
+  let copySettled: Promise<void> | undefined;
+  let releaseCopy: (() => void) | undefined;
   const read = (i: number) => {
+    copySettled = new Promise((resolve) => { releaseCopy = resolve; });
     const { unreadCount: _count, unread: _unread, ...rest } = rows[i]!;
     rows[i] = { ...rest, flags: { unresponded: true } };
   };
   /** What only the copy has wrong. */
-  const wrong = { row: "", thread: "" };
   const messagesOf = (conversationId: string) => {
     const newest = 1_000_000 - Number(conversationId.slice(2));
     return Array.from({ length: 120 }, (_, n) => ({
@@ -113,11 +112,15 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   let tellMail: ((answer: Answer) => void) | null = null;
   const status: CopyStatus = { loaded: true, filled: true, caughtUp: true };
   const link: CopyLink = {
-    ask: async () => ({ value: null, complete: false }), act: async () => null, status: () => status, onStatus: () => () => undefined,
+    ask: async () => ({ value: null, complete: false }), act: async () => null, settled: async () => { await copySettled; }, status: () => status, onStatus: () => () => undefined,
     follow: (question, onAnswer) => {
       if (question.ask === "messages") {
         const timer = setTimeout(() => onAnswer({ complete: true, value: JSON.parse(JSON.stringify({ done: false,
-          rows: messagesOf(question.conversationId).slice(0, question.count).map((message, n) => n === 3 && wrong.thread === question.conversationId ? { ...message, text: "an old text" } : message) })) as unknown }), 0);
+          rows: messagesOf(question.conversationId).slice(0, question.count) })) as unknown }), 0);
+        return () => clearTimeout(timer);
+      }
+      if (question.ask === "window") {
+        const timer = setTimeout(() => onAnswer({ complete: true, value: messagesOf(question.conversationId).slice(0, 40).reverse() }), 0);
         return () => clearTimeout(timer);
       }
       if (question.ask === "emailThreads") {
@@ -130,7 +133,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     },
   };
   const copyRow = (row: Record<string, unknown>) => {
-    const text = JSON.stringify(wrong.row === row._id ? { ...row, displayName: "an old name" } : row);
+    const text = JSON.stringify(row);
     const known = held.get(row._id as string);
     if (known?.text === text) return known.row;
     const fresh = JSON.parse(text) as unknown;
@@ -140,17 +143,16 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   const copyAnswers = () => {
     tell?.({ complete: true, value: rows.map(copyRow) });
     tellMail?.({ complete: true, value: emails.map(copyRow) });
+    releaseCopy?.();
   };
 
-  const { createCopyRuntime } = await import("@/device-copy/boot");
-  const { createSideBySide } = await import("@/device-copy/side-by-side");
+  const { runtimeForLink } = await import("@/device-copy/fakes");
   const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
   await import("@/lib/conversation-state");
   const { ChatDirectoryProvider, useChats } = await import("./use-chats");
   const { useThread } = await import("./use-thread");
   const { TodayProvider, useToday } = await import("./use-today");
-  const sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
-  setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
+  setCopyRuntimeForTests(runtimeForLink(link));
 
   const drawn: string[] = [];
   let commits = 0;
@@ -158,7 +160,6 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   let lastList: ChatSummary[] = [];
   let shown: ChatSummary[] = [];
   let today!: ReturnType<typeof useToday>;
-  const names = new Set<string>();
   const drawnRows = new Set<string>();
   const Row = memo(function Row({ chat }: { chat: ChatSummary }) {
     drawn.push("row");
@@ -171,7 +172,6 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     today = useToday();
     drawn.push("workspace");
     shown = allChats;
-    for (const chat of allChats) names.add(chat.displayName);
     if (allChats !== lastList) lists++;
     lastList = allChats;
     void counts;
@@ -201,7 +201,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     await quiet();
     copyAnswers();
     await quiet();
-    expect(server.asked("comma/queries:listConversations")).toBe(1 + Math.ceil((COUNT - 25) / 50));
+    expect(server.asked("comma/queries:listConversations")).toBe(0);
   };
   const drew = (what: string) => drawn.filter((other) => other === what).length;
   const counts = (): Record<string, number> => ({ commits, "list changes": lists, workspace: drew("workspace"), thread: drew("thread"), rows: drew("row"), "different rows": drawnRows.size, ...ran });
@@ -212,12 +212,10 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     if (process.env.COMMA_OPEN_COST_SAY) console.log(`[open-cost] ${label}: ${JSON.stringify(now)}`);
     expect({ label, over: Object.entries(now).filter(([step, times]) => times > (most[step] ?? 0)) }).toEqual({ label, over: [] });
   };
-  const compared = () => Object.values(sideBySide.readRecord().days).reduce((sum, day) => sum + day.comparisons, 0);
 
   // Lower these with the code. A number that has to go up is a screen that pays for more than what changed.
-  const HERE = { commits: 3, "list changes": 1, workspace: 2, thread: 2, rows: 1, "different rows": 1, "summaries made": 2, withDrafts: 1, withTalk: 1, withAgents: 1, "rows counted": 1, saveChatSnapshot: 1 };
+  const HERE = { commits: 3, "list changes": 1, workspace: 2, thread: 2, rows: 1, "different rows": 1, "summaries made": 2, withDrafts: 1, withTalk: 1, withAgents: 1, "rows counted": 1 };
   const IN_ALL = { ...HERE, commits: 9, "summaries made": 32 };
-  const CORRECTED = { row: { ...HERE, commits: 1, workspace: 1, thread: 0 }, thread: 1 };
 
   test("an open and its read", async () => {
     await start();
@@ -226,26 +224,21 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     show(id(2));
     await until(() => texts.length === 50 && shown[2]!.flags.unread === false);
     within("opened and read, on this device", HERE);
-    const before = compared();
     await quiet();
     copyAnswers();
     await quiet();
     within("and in the server and the copy", IN_ALL);
     expect(rows[2]!.unread).toBeUndefined();
     expect(shown[2]!.flags.unread).toBe(false);
-    expect(compared(), "the copy is still compared with the server").toBeGreaterThan(before);
-    expect(sideBySide.isFallenBack()).toBe(false);
   });
 
-  test("what changes in the mail reaches Today with the server's answer", async () => {
+  test("what changes in the mail reaches Today with the copy's answer", async () => {
     const change = async (next: typeof emails) => {
       emails = next;
       server.push();
       await quiet();
-      const live = today;
       copyAnswers();
       await quiet();
-      expect(today, "the copy says what the server did").toBe(live);
       return { mail: today.mail.map((chat) => `${chat.displayName}${chat.flags.unread ? ", unread" : ""}`), regular: [...today.regularSenders] };
     };
     const [one, two, three, ann, bob] = emails as [typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0]];
@@ -272,6 +265,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
 
   test("an email read here is read in Today at once", async () => {
     emails = [email(0, "news"), email(1, "ann")];
+    copyAnswers();
     server.push();
     await quiet();
     expect(today.mail[0]!.flags.unread).toBe(true);
@@ -282,28 +276,5 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     await quiet();
   });
 
-  test("a row the copy has wrong is never shown", async () => {
-    names.clear();
-    wrong.row = id(4);
-    copyAnswers();
-    await quiet();
-    expect(shown[4]!.displayName).toBe("Person 4");
-    expect([...names]).not.toContain("an old name");
-    reset();
-    wrong.row = "";
-    copyAnswers();
-    await quiet();
-    within("the copy says again what the server says", CORRECTED.row);
-  });
 
-  test("a message the copy has wrong is corrected in the draw the server's answer makes", async () => {
-    wrong.thread = id(31);
-    show(id(31));
-    await until(() => texts.includes("an old text"));
-    reset();
-    await quiet();
-    expect(texts).toHaveLength(50);
-    expect(texts).not.toContain("an old text");
-    expect(drew("thread")).toBeLessThanOrEqual(CORRECTED.thread);
-  });
 }

@@ -141,7 +141,7 @@ export async function postExport(
   outputDirectory: string,
   webSha: string | undefined,
   convexUrl?: string,
-  options?: { readonly serviceWorker?: boolean },
+  options?: { readonly serviceWorker?: boolean; readonly copyWorker?: boolean },
 ): Promise<void> {
 const path = `${outputDirectory.replace(/\/$/, "")}/index.html`;
 let html = await Bun.file(path).text();
@@ -194,8 +194,8 @@ const trimmedConvexUrl = convexUrl?.trim();
 if (trimmedConvexUrl && !html.includes("__commaBoot")) {
   html = html.replace("<head>", `<head><script>${bootScript(convexSocketUrl(trimmedConvexUrl, convexVersion))}</script>`);
 }
-// Named in the page, so a page and its worker are always from one build. The fixture has no Convex to copy.
-if (trimmedConvexUrl && !html.includes("comma-copy-worker")) {
+// Name the worker in the page so both always come from the same build. The offline fixture uses a local fixture API.
+if ((trimmedConvexUrl || options?.copyWorker) && !html.includes("comma-copy-worker")) {
   html = html.replace("</head>", `<meta name="comma-copy-worker" content="${await buildCopyWorker(outputDirectory)}"/></head>`);
 }
 if (!html.includes("manifest.webmanifest")) {
@@ -224,5 +224,6 @@ if (import.meta.main) {
   // Only production web exports install the service worker, never fixture, preview, dev, or iOS.
   await postExport(outputDirectory, webSha, webSha ? process.env.EXPO_PUBLIC_CONVEX_URL : undefined, {
     serviceWorker: environment === "production" && Boolean(webSha),
+    copyWorker: process.argv.includes("--copy-worker"),
   });
 }

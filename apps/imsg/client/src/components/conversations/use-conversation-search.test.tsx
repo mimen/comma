@@ -3,18 +3,22 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationId } from "@shared/types";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { fakeServer, runtimeForLink } from "@/device-copy/fakes";
 import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
-import { createSideBySide } from "@/device-copy/side-by-side";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { resetInboxFilters } from "@/lib/inbox-model";
 import type { ConversationSearchController } from "./use-conversation-search";
 
 if (!process.env.EXPO_PUBLIC_CONVEX_URL) process.env.EXPO_PUBLIC_CONVEX_URL = "https://test.convex.cloud";
 
-const { api } = await import("@/lib/api");
+const server = fakeServer().answers;
+const reads = { search: async (_query: string, _opts?: { platform?: string }) => [] as { text: string; conversationId: string; guid?: string }[] };
+const fallback = { ...server, async search({ query, platform }: Parameters<typeof server.search>[0]) {
+  const rows = await reads.search(query, { platform });
+  return { complete: false, value: { rows, total: rows.length, conversationIds: [...new Set(rows.map((row) => row.conversationId))] } };
+} };
 const { useConversationSearch } = await import("./use-conversation-search");
 
 type Deferred<T> = {
@@ -78,18 +82,12 @@ function installCopy(
       asked.push(question);
       return askImpl(question);
     },
-    act: async () => null,
+    act: async () => null, settled: async () => undefined,
     follow: () => () => undefined,
     status: () => status,
     onStatus: () => () => undefined,
   };
-  const sideBySide = createSideBySide({
-    // Its own, or a fall back planted here would last for every test file after this one.
-    store: null,
-    now: () => 0,
-    after: () => () => undefined,
-  });
-  setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
+  setCopyRuntimeForTests(runtimeForLink(link, { server: fallback }));
   return { asked };
 }
 
@@ -108,7 +106,7 @@ describe("useConversationSearch with device copy", () => {
       }
       return { value: { rows: [], total: 110, conversationIds: nonMailIds }, complete: true };
     });
-    const apiSpy = spyOn(api, "search").mockImplementation(async () => []);
+    const apiSpy = spyOn(reads, "search").mockImplementation(async () => []);
     const mounted = mountSearch();
 
     try {
@@ -183,11 +181,11 @@ describe("useConversationSearch with device copy", () => {
     }
   });
 
-  test("falls back to api.search when copy answers complete: false", async () => {
+  test("asks the server when copy answers complete: false", async () => {
     installCopy(async () => ({ value: { rows: [], total: 0, conversationIds: [] }, complete: false }));
-    const apiSpy = spyOn(api, "search").mockImplementation(async (_q, opts) => {
+    const apiSpy = spyOn(reads, "search").mockImplementation(async (_q, opts) => {
       if (opts?.platform === "gmail") return [];
-      return [{ guid: "m-1", conversationId: "c-fallback" as ConversationId, text: "hello world" } as Awaited<ReturnType<typeof api.search>>[number]];
+      return [{ guid: "m-1", conversationId: "c-fallback" as ConversationId, text: "hello world" } as Awaited<ReturnType<typeof reads.search>>[number]];
     });
     const mounted = mountSearch();
 
@@ -213,12 +211,12 @@ describe("useConversationSearch with device copy", () => {
     let held = ["c-deleted"];
     const link: CopyLink = {
       ask: async (question) => ({ value: { rows: [], total: held.length, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : held }, complete: true }),
-      act: async () => null,
+      act: async () => null, settled: async () => undefined,
       follow: () => () => undefined,
       status: () => status,
       onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
     };
-    setCopyRuntimeForTests(createCopyRuntime(link, createSideBySide({ store: null, now: () => 0, after: () => () => undefined })));
+    setCopyRuntimeForTests(runtimeForLink(link, { server: fallback }));
     const mounted = mountSearch();
     try {
       await act(async () => {
@@ -241,16 +239,17 @@ describe("useConversationSearch with device copy", () => {
 
   test("a copy set aside in the middle of a search has the server answer it", async () => {
     const clock = fakeClock();
-    const sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after });
+    let caughtUp = true;
+    const listeners = new Set<() => void>();
     const link: CopyLink = {
       ask: async (question) => ({ value: { rows: [], total: 1, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : ["c-wrong"] }, complete: true }),
-      act: async () => null,
+      act: async () => null, settled: async () => undefined,
       follow: () => () => undefined,
-      status: () => ({ loaded: true, filled: true, caughtUp: true }),
-      onStatus: () => () => undefined,
+      status: () => ({ loaded: true, filled: true, caughtUp }),
+      onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
     };
-    setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
-    const search = spyOn(api, "search").mockImplementation(async (_query, opts) => (opts?.platform === "gmail" ? [] : [{ text: "the lantern", conversationId: "c-right" }]) as never);
+    setCopyRuntimeForTests(runtimeForLink(link, { server: fallback, after: clock.after }));
+    const search = spyOn(reads, "search").mockImplementation(async (_query, opts) => (opts?.platform === "gmail" ? [] : [{ text: "the lantern", conversationId: "c-right" }]) as never);
     const mounted = mountSearch();
     try {
       await act(async () => {
@@ -259,11 +258,11 @@ describe("useConversationSearch with device copy", () => {
       });
       expect([...mounted.get().deepMatches]).toEqual(["c-wrong" as ConversationId]);
       await act(async () => {
-        sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-        clock.advance(11_000);
+        caughtUp = false;
+        for (const run of listeners) run();
+        clock.advance(3_000);
         for (let i = 0; i < 12; i++) await Promise.resolve();
       });
-      expect(sideBySide.isFallenBack()).toBe(true);
       expect([...mounted.get().deepMatches]).toEqual(["c-right" as ConversationId]);
     } finally {
       search.mockRestore();
@@ -276,13 +275,13 @@ describe("useConversationSearch with device copy", () => {
     const listeners = new Set<() => void>();
     const link: CopyLink = {
       ask: async (question) => ({ value: { rows: [], total: 1, conversationIds: question.ask === "search" && question.platform === "gmail" ? [] : ["c-1"] }, complete: true }),
-      act: async () => null,
+      act: async () => null, settled: async () => undefined,
       follow: () => () => undefined,
       status: () => status,
       onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
     };
-    setCopyRuntimeForTests(createCopyRuntime(link, createSideBySide({ store: null, now: () => 0, after: () => () => undefined })));
-    const search = spyOn(api, "search").mockImplementation(() => new Promise(() => undefined));
+    setCopyRuntimeForTests(runtimeForLink(link, { server: fallback }));
+    const search = spyOn(reads, "search").mockImplementation(() => new Promise(() => undefined));
     const mounted = mountSearch();
     try {
       act(() => { mounted.get().setQuery("lantern"); });

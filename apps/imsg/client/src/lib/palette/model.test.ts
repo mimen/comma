@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { SearchHit } from "@/lib/api";
+import type { SearchHit } from "@/device-copy/search-client";
 import type { ChatSummary, Contact, ConversationId } from "@shared/types";
 
 import { agentChatsSection, buildPaletteSections, flattenSections, matchScore, PALETTE_COMMANDS } from "./model";
