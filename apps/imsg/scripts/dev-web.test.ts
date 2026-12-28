@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer } from "node:net";
+import { type AddressInfo, type createConnection, createServer, Socket } from "node:net";
 import { describe, expect, test } from "bun:test";
 import {
   assertRealDataCompatibility,
@@ -80,6 +80,21 @@ describe("dev:web launcher", () => {
       await new Promise<void>((resolve) => occupant.close(() => resolve()));
       await rm(lockRoot, { recursive: true, force: true });
     }
+  });
+
+  test("a port that gives no answer is free only if it can be opened", async () => {
+    const silent = (() => {
+      const socket = new Socket();
+      queueMicrotask(() => socket.emit("timeout"));
+      return socket;
+    }) as unknown as typeof createConnection;
+    const occupant = createServer();
+    const port = await new Promise<number>((resolve) => {
+      occupant.listen(0, "127.0.0.1", () => resolve((occupant.address() as AddressInfo).port));
+    });
+    expect(await portAvailable(port, silent)).toBe(false);
+    await new Promise<void>((resolve) => occupant.close(() => resolve()));
+    expect(await portAvailable(port, silent)).toBe(true);
   });
 
   test("waits for a launcher that is slow to write its lock, and leaves that lock alone", async () => {
