@@ -1,5 +1,5 @@
 /** Waiting sends on the device when its database fails: WebKit closes it, and can end it again while it is opened anew. */
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import type { ConversationId } from "@shared/types";
 import { fakeClock } from "@/device-copy/clock.fixture";
@@ -56,12 +56,21 @@ const client = (isWebSocketConnected: boolean) => ({
   mutation: async (ref: FunctionReference<"mutation">, args: { payload?: { text: string } }) => { sent.push(`${getFunctionName(ref)} ${args.payload?.text}`); return "a command"; },
   watchQuery: () => ({ localQueryResult: () => null, onUpdate: () => () => undefined }),
 }) as unknown as SendClient;
-/** Until everything has run that waits for no clock. Sealing takes the engine real time, and more of it on a busy machine. */
+/** Sealing takes the engine real time, and on a busy machine more than any pause here allows for, so what is under way is counted. */
+let sealing = 0;
+const { subtle } = crypto;
+const sealers = ["encrypt", "decrypt", "importKey"] as const;
+for (const name of sealers) {
+  const run = subtle[name].bind(subtle) as (...args: unknown[]) => Promise<unknown>;
+  Object.defineProperty(subtle, name, { configurable: true, value: (...args: unknown[]) => { sealing++; return run(...args).finally(() => { sealing--; }); } });
+}
+afterAll(() => { for (const name of sealers) Reflect.deleteProperty(subtle, name); });
+/** Until everything has run that waits for no clock. */
 const settled = async () => {
   const seen = () => JSON.stringify([...idb.disk.get("comma-copy")?.get("secrets")?.keys() ?? [], ...plain.keys(), ...sent, idb.opened(), clock.waiting()]);
   for (let before = seen(), still = 0; still < 20; still++) {
     await new Promise((resolve) => realTimeout(resolve, 2));
-    if (before !== seen()) [before, still] = [seen(), 0];
+    if (sealing > 0 || before !== seen()) [before, still] = [seen(), 0];
   }
 };
 const pass = async (ms: number) => { clock.advance(ms); await settled(); };
