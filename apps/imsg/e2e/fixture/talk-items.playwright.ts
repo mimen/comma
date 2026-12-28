@@ -84,11 +84,11 @@ test("talk-items: person-only talk entries render in To talk to, open detail wit
   await page.keyboard.press("Escape");
   await expect(emailDialog).toHaveCount(0);
 
-  // Verify Start chat opens Comma's built-in new-chat compose prefilled with Erin's phone.
+  // Verify Start chat opens Comma's built-in new-chat compose addressed to Erin by name.
   await startChatBtn.click();
   const chatDialog = page.getByRole("dialog", { name: "New message" });
   await expect(chatDialog).toBeVisible();
-  await expect(chatDialog.getByTestId("recipient-chip")).toContainText("(555) 010-9999");
+  await expect(chatDialog.getByTestId("recipient-chip")).toContainText("Erin Williams");
   await page.keyboard.press("Escape");
   await expect(chatDialog).toHaveCount(0);
 

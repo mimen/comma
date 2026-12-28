@@ -45,7 +45,7 @@ export function TalkPersonDetail({
 
   const startChat = () => {
     if (!person.phone) return;
-    router.push({ pathname: "/new-chat", params: { address: person.phone } });
+    router.push({ pathname: "/new-chat", params: { address: person.phone, name: person.displayName } });
   };
 
   const markDone = (ids: TalkItemId[]) => {
