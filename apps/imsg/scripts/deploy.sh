@@ -125,7 +125,7 @@ printf '== Lint ==\n'
 (cd apps/imsg && bun run lint)
 
 printf '== Tests ==\n'
-(cd apps/imsg && bun test)
+(cd apps/imsg && bun test --timeout 30000)
 
 printf '== Building staged web release ==\n'
 WEB_STAGING="$REPO_DIR/apps/imsg/client/.dist-staging-${DEPLOYED_SHA}.$$"

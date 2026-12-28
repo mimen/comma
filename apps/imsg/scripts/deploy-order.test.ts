@@ -45,7 +45,7 @@ describe("production deployment publication order", () => {
 
   test("includes lint in the production gate", () => {
     expect(position("bun run typecheck:imsg")).toBeLessThan(position("(cd apps/imsg && bun run lint)"));
-    expect(position("(cd apps/imsg && bun run lint)")).toBeLessThan(position("(cd apps/imsg && bun test)"));
+    expect(position("(cd apps/imsg && bun run lint)")).toBeLessThan(position("(cd apps/imsg && bun test --timeout 30000)"));
   });
 
   test("installs the app's packages with the Bun that CI uses, so the iPhone app looks the same to Expo as before", () => {
