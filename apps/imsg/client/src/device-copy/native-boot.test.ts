@@ -1,3 +1,4 @@
+import { fakeServer, runtimeForLink } from "./fakes";
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { FOLLOWED, SHARDS, type FollowedTable } from "../../../../../convex/comma/followed";
@@ -603,25 +604,29 @@ test("on the iPhone too, a copy that stays behind gives way wherever the server 
   srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
   const fs = makeMemoryFs();
   const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
-  await until(() => first.runtime.getStatus().caughtUp);
+  await until(() => first.link.status().caughtUp);
   first.dispose();
 
   srv.setLogRefused(true);
-  const { runtime, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
-  const answered = { key: "conversations", copyValue: ["old"], liveValue: ["new"] };
-  const question = JSON.stringify({ ask: "conversations" });
+  const { link, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  const fallback = fakeServer();
+  const runtime = runtimeForLink(link, { server: fallback.answers, after: soon });
+  const list = { ask: "conversations" } as const;
+  const question = JSON.stringify(list);
   runtime.subscribeFollow(question, () => undefined);
   await until(() => runtime.getFollow(question)?.complete === true);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  expect(runtime.getStatus()).toMatchObject({ filled: true, caughtUp: false });
-  expect(runtime.shouldUseCopy(answered)).toBe(false);
+  await until(() => fallback.following().length > 0);
+  expect(link.status()).toMatchObject({ filled: true, caughtUp: false });
   expect(runtime.getFollow(question)?.complete, "for a question the server has not answered yet").toBe(true);
+  fallback.say(list, [{ _id: "server-list" }]);
+  expect(runtime.getFollow(question)?.value).toEqual([{ _id: "server-list" }]);
 
   srv.setLogRefused(false);
-  await until(() => runtime.getStatus().caughtUp);
+  await until(() => link.status().caughtUp && fallback.following().length === 0);
   srv.setConnected(false);
-  await until(() => !runtime.getStatus().caughtUp);
-  expect(runtime.shouldUseCopy(answered), "offline, what the server said last is no newer").toBe(true);
+  await until(() => !link.status().caughtUp);
+  expect(runtime.isCopyReady()).toBe(true);
+  runtime.dispose();
   dispose();
 });
 
@@ -636,11 +641,18 @@ async function iPhoneWithAHeldDisk() {
   let held: Promise<void> | null = null;
   let release = () => {};
   const started = await startNativeCopy(srv.client, { fs: { ...fs, writeBytes: async (...args) => { await held; await fs.writeBytes(...args); } }, fillPauseMs: 0, after: soon });
-  await until(() => started.runtime.getStatus().caughtUp);
+  await until(() => started.link.status().caughtUp);
   const question = JSON.stringify({ ask: "messages", conversationId: "c0001", count: 50 });
+  const runtime = runtimeForLink(started.link, {
+    connection: {
+      connected: () => srv.client.connectionState().isWebSocketConnected,
+      onChange: (run) => srv.client.subscribeToConnectionState(run),
+    },
+  });
   return {
-    ...started, srv, question,
-    texts: () => (started.runtime.getFollow(question)?.value as { rows: { text: string }[] } | undefined)?.rows.map(({ text }) => text) ?? null,
+    ...started, srv, question, runtime,
+    dispose: () => { runtime.dispose(); started.dispose(); },
+    texts: () => (runtime.getFollow(question)?.value as { rows: { text: string }[] } | undefined)?.rows.map(({ text }) => text) ?? null,
     hold: () => { held = new Promise((resolve) => { release = () => { held = null; resolve(); }; }); },
     release: () => release(),
     unsend: () => srv.upsert("comma_messages", makeMessageRow({ id: "m2", conversationId: "c0001", text: "", dateCreated: 1_001, retracted: true })),
@@ -684,19 +696,19 @@ test("an iPhone that has reached nobody to sign in with keeps its copy, however 
   srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
   const fs = makeMemoryFs();
   const first = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
-  await until(() => first.runtime.getStatus().caughtUp);
+  await until(() => first.link.status().caughtUp);
   first.dispose();
 
   // Convex says the same to a read without a sign-in as to one by somebody who may not read. `soon` makes each minute 5 ms.
   srv.setLogRefused(true, "[CONVEX Q(comma/copy:follow)] Server Error Uncaught ConvexError: Unauthorized");
   signIn.set("unreachable");
-  const { runtime, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
+  const { link, dispose } = await startNativeCopy(srv.client, { fs, fillPauseMs: 0, after: soon });
   await new Promise((resolve) => setTimeout(resolve, 200));
-  expect(runtime.getStatus().filled).toBe(true);
-  expect(runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["older"] })).toBe(true);
+  expect(link.status().filled).toBe(true);
+  expect((await link.ask({ ask: "conversations" })).complete).toBe(true);
 
   signIn.set("answered");
-  await until(() => !runtime.getStatus().filled);
+  await until(() => !link.status().filled);
   dispose();
 });
 
@@ -729,8 +741,8 @@ test.if(isAlone)(ALONE, async () => {
   setTodaySnapshotStorageForTests(items);
   const { bootCopy } = await import("./boot.native");
 
-  const runtime = (await bootCopy())!;
-  await until(() => runtime.getStatus().caughtUp);
+  const link = await bootCopy(srv.client);
+  await until(() => link.status().caughtUp);
   noteTodaySnapshot("2026-12-24", null);
   await until(() => kept.has(TODAY_SNAPSHOT_KEY));
 
@@ -740,8 +752,8 @@ test.if(isAlone)(ALONE, async () => {
   expect(kept.get("imsg.drafts.v2")).toBe("an unsent draft");
 
   // It has filled again, so the server still answers this device, and the next ranking is kept.
-  await until(() => runtime.getStatus().caughtUp && runtime.getStatus().filled);
+  await until(() => link.status().caughtUp && link.status().filled);
   noteTodaySnapshot("2026-12-25", null);
   await until(() => kept.has(TODAY_SNAPSHOT_KEY));
-  runtime.dispose();
+  link.dispose?.();
 }, 20_000);

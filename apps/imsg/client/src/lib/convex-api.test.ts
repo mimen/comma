@@ -4,8 +4,7 @@ import { commaApi, commaDraftsApi } from "./convex-api";
 
 test("comma references resolve to the deployed query paths", () => {
   for (const name of [
-    "listConversations", "getConversation", "resolveChat", "listMessages",
-    "searchMessages", "listScheduled", "getDraft", "syncStatus",
+    "resolveChat", "listScheduled", "getDraft", "listDrafts", "syncStatus",
   ] as const) {
     expect(getFunctionName(commaApi[name])).toBe(`comma/queries:${name}`);
   }

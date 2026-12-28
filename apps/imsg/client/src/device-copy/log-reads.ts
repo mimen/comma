@@ -41,8 +41,6 @@ export interface LogReads {
    * it, less than two seconds ago. A disk can refuse, and nobody waits longer than that.
    */
   isArriving(): boolean;
-  /** For how many milliseconds the copy has had everything the server told this side. Zero while it lacks something. */
-  levelFor(): number;
   /** Runs `run` once nobody has to wait any more for what the copy was told before the connection went. */
   onArrived(run: () => void): void;
 }
@@ -77,8 +75,6 @@ export function createLogReads(client: LogClient): LogReads {
     leaving.clear();
   };
   const hasTaken = (place: Place) => taken === null || taken.length !== place.length || reaches(taken, place);
-  let levelSince: number | null = Date.now();
-  const noteLevel = () => { levelSince = told === null || hasTaken(told.place) ? levelSince ?? Date.now() : null; };
   const isArriving = () => told !== null && told.isWhole && !hasTaken(told.place) && Date.now() - told.at < ARRIVES_MS;
   const concerns = (conversationId: string) => {
     if (!told || hasTaken(told.place)) return false;
@@ -105,7 +101,6 @@ export function createLogReads(client: LogClient): LogReads {
           if (!told || !reaches(told.place, place)) {
             told = { place, after: args.after as Place | undefined, isWhole: !value.more && !value.refill, triaged: triaged(value), at: Date.now() };
           }
-          noteLevel();
           if (isLeaving) return;
           letGo();
           onValue(value);
@@ -137,7 +132,6 @@ export function createLogReads(client: LogClient): LogReads {
     },
     setTaken(place) {
       taken = place;
-      noteLevel();
     },
     letGo,
     dispose() {
@@ -149,7 +143,6 @@ export function createLogReads(client: LogClient): LogReads {
     hasTaken,
     concerns,
     isArriving,
-    levelFor: () => levelSince === null ? 0 : Date.now() - levelSince,
     onArrived: (run) => { arrivals.add(run); },
   };
 }

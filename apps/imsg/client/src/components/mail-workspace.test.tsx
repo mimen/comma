@@ -94,7 +94,6 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   const messages = [received, failed];
   mock.module("convex/react", () => ({
     useConvexAuth: () => ({ isAuthenticated: true }),
-    usePaginatedQuery: () => ({ results: messages, status: "Exhausted", loadMore: () => {} }),
     useQuery: (ref: Parameters<typeof getFunctionName>[0], args: unknown) => {
       if (args === "skip") return undefined;
       const name = getFunctionName(ref);
@@ -103,11 +102,17 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   }));
 
   const { EmailReader } = await import("./mail-workspace");
+  const { fakeRuntime } = await import("@/device-copy/fakes");
+  const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const { clearSavedEmailReply, getSavedEmailReply } = await import("@/lib/email-reply-drafts");
   const thread = "thread" as ConversationId;
   let root: ReturnType<typeof createRoot> | null = null;
   const leave = () => act(async () => { root?.unmount(); root = null; });
   const open = async () => {
+    const { runtime, server } = fakeRuntime({ copy: null });
+    server.say({ ask: "messages", conversationId: thread, count: 25 }, { rows: messages, done: true });
+    server.say({ ask: "conversation", conversationId: thread }, null);
+    setCopyRuntimeForTests(runtime);
     root = createRoot(document.getElementById("root")!);
     await act(async () => { root!.render(createElement(EmailReader, { conversationId: thread, subject: "Load-in" })); });
   };

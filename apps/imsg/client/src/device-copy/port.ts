@@ -79,7 +79,7 @@ export type Question =
   /** Every row of `comma/queries:listConversations`. */
   | { ask: "conversations" }
   /** Every row of `comma/queries:listEmailThreads`. */
-  | { ask: "emailThreads" }
+  | { ask: "emailThreads"; count?: number }
   /** `comma/queries:getConversation`, a row or null. */
   | { ask: "conversation"; conversationId: string }
   /** The newest `count` rows of `comma/queries:listMessages`, newest first, and whether that is all of them. */
@@ -106,6 +106,8 @@ export interface Answer {
    * fault there is.
    */
   complete: boolean;
+  /** Whether the server has older Mail threads beyond the requested pages. */
+  more?: boolean;
 }
 
 /**

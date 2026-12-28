@@ -59,10 +59,9 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
   mock.module("@/lib/api", () => ({ api: {
     contacts: async (query: string) => { contactsAsked.push(query); return known; },
     findChat: () => findChat(),
-    search: async (query: string) => { searchesAsked.push(query); return askServer(); },
   } }));
 
-  const { createCopyRuntime } = await import("@/device-copy/boot");
+  const { runtimeForLink, fakeServer } = await import("@/device-copy/fakes");
   const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const { SearchContent } = await import("./search-content");
 
@@ -74,7 +73,7 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
       const rows = question.ask === "search" ? held.filter((row) => row.text.includes(question.query)) : [];
       return { value: { rows: rows.map((row, i) => ({ ...row, _id: row.guid, _creationTime: i, conversationId: "c-1", dateCreated: 1_000 - i, isFromMe: true, reactions: [], mentions: [], attachmentGuids: [] })), total: rows.length, conversationIds: ["c-1"] }, complete: true };
     },
-    act: async () => null,
+    act: async () => null, settled: async () => undefined,
     follow: () => () => undefined,
     status: () => status,
     onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
@@ -83,7 +82,12 @@ if (process.env.COMMA_SEARCH_SCREEN_CHILD !== "1") {
   async function screen(start: CopyStatus, run: (type: (query: string) => Promise<void>, text: () => string) => Promise<void>) {
     status = start;
     contactsAsked.length = searchesAsked.length = opened.length = toasts.length = 0;
-    setCopyRuntimeForTests(createCopyRuntime(link, null));
+    const server = fakeServer().answers;
+    setCopyRuntimeForTests(runtimeForLink(link, { server: { ...server, async search({ query }) {
+      searchesAsked.push(query);
+      const rows = await askServer();
+      return { value: { rows, total: rows.length, conversationIds: [] }, complete: false };
+    } } }));
     const node = dom.window.document.getElementById("root")!;
     const root = createRoot(node);
     try {

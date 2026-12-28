@@ -1,11 +1,10 @@
 import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
-import { makeFunctionReference, type FunctionReturnType } from "convex/server";
+import { makeFunctionReference } from "convex/server";
 import { matchesAnyAddress } from "@shared/address";
 import type { ConversationId } from "@shared/types";
 
-import { commaApi } from "./convex-api";
+import type { RowPatch } from "./copy-overlays";
 import type { ChatCrm, ContactListRow, EventLink, IdentityRow, Priority, WhoIsResult } from "./identity";
-import { updateListRows } from "./list-rows";
 
 /**
  * Optimistic updaters for all identity and CRM Convex mutations (`whoIs`, `listPeople`,
@@ -19,7 +18,8 @@ const listPeopleRef = () => makeFunctionReference<"query", Record<string, never>
 const listTagsRef = () => makeFunctionReference<"query", Record<string, never>, Array<{ tag: string; count: number }>>("identity/queries:listTags");
 const chatCrmRef = () => makeFunctionReference<"query", { conversationIds?: ConversationId[] }, Record<string, ChatCrm>>("identity/queries:chatCrm");
 
-type ConversationRow = FunctionReturnType<typeof commaApi.listConversations>["page"][number];
+type ShowRows = (patch: RowPatch) => void;
+export type RowChangingUpdate<Args> = (store: OptimisticLocalStore, args: Args, show: ShowRows) => void;
 
 function clampPriority(n: number): number {
   return Math.min(5, Math.max(1, Math.round(n)));
@@ -104,14 +104,10 @@ function patchListedPerson(
   if (changed) store.setQuery(ref, {}, resort ? sortPeople(next) : next);
 }
 
-function patchDmConversations(
-  store: OptimisticLocalStore,
-  personId: string,
-  update: (row: ConversationRow) => ConversationRow,
-): void {
+function patchDmConversations(store: OptimisticLocalStore, show: ShowRows, personId: string, update: RowPatch): void {
   const handles = handlesForPerson(store, personId);
   if (handles.length === 0) return;
-  updateListRows(store, commaApi.listConversations, (row) => {
+  show((row) => {
     if (row.isGroup || row.participants.length !== 1) return row;
     const address = row.participants[0]?.address;
     return address && matchesAnyAddress(address, handles) ? update(row) : row;
@@ -120,6 +116,7 @@ function patchDmConversations(
 
 function patchConversationCrm(
   store: OptimisticLocalStore,
+  show: ShowRows,
   conversationId: ConversationId,
   updateCrm: (crm: ChatCrm) => ChatCrm,
 ): void {
@@ -131,7 +128,7 @@ function patchConversationCrm(
     const current = value[conversationId] ?? { tags: [], events: [] };
     store.setQuery(ref, args, { ...value, [conversationId]: updateCrm(current) });
   }
-  updateListRows(store, commaApi.listConversations, (row) => {
+  show((row) => {
     if (row._id !== conversationId) return row;
     const next = updateCrm({
       is_favorite: row.crm?.is_favorite,
@@ -195,7 +192,7 @@ export function fallbackWhoIsFromContact(address: string, contact: ContactListRo
 }
 
 export const identityOptimistic = {
-  renamePerson: ((store, { personId, display_name, first_name, last_name, nickname, organization }) => {
+  renamePerson: ((store, { personId, display_name, first_name, last_name, nickname, organization }, show) => {
     const clean = (value: string | undefined): string | undefined => (value === undefined ? undefined : value.trim() || undefined);
     const computeName = (prev: { display_name?: string; first_name?: string; last_name?: string }) => {
       const nextFirst = first_name !== undefined ? clean(first_name) : prev.first_name;
@@ -236,13 +233,13 @@ export const identityOptimistic = {
     }, true);
     if (resolvedDisplay) {
       const nextName = resolvedDisplay;
-      patchDmConversations(store, personId, (row) => ({
+      patchDmConversations(store, show, personId, (row) => ({
         ...row,
         displayName: nextName,
         participants: row.participants.map((participant) => ({ ...participant, name: nextName })),
       }));
     }
-  }) satisfies OptimisticUpdate<{
+  }) satisfies RowChangingUpdate<{
     personId: string;
     display_name?: string;
     first_name?: string;
@@ -251,28 +248,28 @@ export const identityOptimistic = {
     organization?: string;
   }>,
 
-  setFavorite: ((store, { personId, is_favorite }) => {
+  setFavorite: ((store, { personId, is_favorite }, show) => {
     patchWhoIsByPerson(store, personId, (cur) => ({ ...cur, person: { ...cur.person, is_favorite } }));
     patchListedPerson(store, personId, (row) => ({ ...row, is_favorite }));
-    patchDmConversations(store, personId, (row) => ({
+    patchDmConversations(store, show, personId, (row) => ({
       ...row,
       crm: { ...(row.crm ?? { tags: [] }), is_favorite },
     }));
-  }) satisfies OptimisticUpdate<{ personId: string; is_favorite: boolean }>,
+  }) satisfies RowChangingUpdate<{ personId: string; is_favorite: boolean }>,
 
-  setPriority: ((store, { personId, priority }) => {
+  setPriority: ((store, { personId, priority }, show) => {
     const next = priority == null ? undefined : clampPriority(priority);
     patchWhoIsByPerson(store, personId, (cur) => ({ ...cur, person: { ...cur.person, priority: next } }));
     patchListedPerson(store, personId, (row) => ({ ...row, priority: next }));
-    patchDmConversations(store, personId, (row) => {
+    patchDmConversations(store, show, personId, (row) => {
       const base = { ...(row.crm ?? { tags: [] }) };
       if (next === undefined) delete base.priority;
       else base.priority = next;
       return { ...row, crm: base };
     });
-  }) satisfies OptimisticUpdate<{ personId: string; priority?: Priority | null }>,
+  }) satisfies RowChangingUpdate<{ personId: string; priority?: Priority | null }>,
 
-  addTag: ((store, { personId, tag }) => {
+  addTag: ((store, { personId, tag }, show) => {
     const normalized = tag.trim().toLowerCase();
     if (!normalized) return;
     let added = false;
@@ -287,15 +284,15 @@ export const identityOptimistic = {
       added = true;
       return { ...row, tags: [...current, normalized].sort() };
     });
-    patchDmConversations(store, personId, (row) => {
+    patchDmConversations(store, show, personId, (row) => {
       const current = row.crm?.tags ?? [];
       if (current.includes(normalized)) return row;
       return { ...row, crm: { ...(row.crm ?? { tags: [] }), tags: [...current, normalized].sort() } };
     });
     if (added) adjustTagCount(store, normalized, 1);
-  }) satisfies OptimisticUpdate<{ personId: string; tag: string }>,
+  }) satisfies RowChangingUpdate<{ personId: string; tag: string }>,
 
-  removeTag: ((store, { personId, tag }) => {
+  removeTag: ((store, { personId, tag }, show) => {
     const normalized = tag.trim().toLowerCase();
     let removed = false;
     patchWhoIsByPerson(store, personId, (cur) => {
@@ -309,13 +306,13 @@ export const identityOptimistic = {
       removed = true;
       return { ...row, tags: current.filter((t) => t !== normalized) };
     });
-    patchDmConversations(store, personId, (row) => {
+    patchDmConversations(store, show, personId, (row) => {
       const current = row.crm?.tags ?? [];
       if (!current.includes(normalized)) return row;
       return { ...row, crm: { ...(row.crm ?? { tags: [] }), tags: current.filter((t) => t !== normalized) } };
     });
     if (removed) adjustTagCount(store, normalized, -1);
-  }) satisfies OptimisticUpdate<{ personId: string; tag: string }>,
+  }) satisfies RowChangingUpdate<{ personId: string; tag: string }>,
 
   setNotes: ((store, { personId, notes }) => {
     const next = notes.trim() || undefined;
@@ -468,44 +465,44 @@ export const identityOptimistic = {
     store.setQuery(peopleRef, {}, next);
   }) satisfies OptimisticUpdate<{ personId: string; otherId: string }>,
 
-  setChatFavorite: ((store, { conversationId, is_favorite }) => {
-    patchConversationCrm(store, conversationId, (crm) => ({ ...crm, is_favorite }));
-  }) satisfies OptimisticUpdate<{ conversationId: ConversationId; is_favorite: boolean }>,
+  setChatFavorite: ((store, { conversationId, is_favorite }, show) => {
+    patchConversationCrm(store, show, conversationId, (crm) => ({ ...crm, is_favorite }));
+  }) satisfies RowChangingUpdate<{ conversationId: ConversationId; is_favorite: boolean }>,
 
-  setChatPriority: ((store, { conversationId, priority }) => {
+  setChatPriority: ((store, { conversationId, priority }, show) => {
     const next = priority == null ? undefined : clampPriority(priority);
-    patchConversationCrm(store, conversationId, (crm) => {
+    patchConversationCrm(store, show, conversationId, (crm) => {
       const updated = { ...crm };
       if (next === undefined) delete updated.priority;
       else updated.priority = next;
       return updated;
     });
-  }) satisfies OptimisticUpdate<{ conversationId: ConversationId; priority?: Priority | null }>,
+  }) satisfies RowChangingUpdate<{ conversationId: ConversationId; priority?: Priority | null }>,
 
-  addChatTag: ((store, { conversationId, tag }) => {
+  addChatTag: ((store, { conversationId, tag }, show) => {
     const normalized = tag.trim().toLowerCase();
     if (!normalized) return;
     let added = false;
-    patchConversationCrm(store, conversationId, (crm) => {
+    patchConversationCrm(store, show, conversationId, (crm) => {
       if (crm.tags.includes(normalized)) return crm;
       added = true;
       return { ...crm, tags: [...crm.tags, normalized].sort() };
     });
     if (added) adjustTagCount(store, normalized, 1);
-  }) satisfies OptimisticUpdate<{ conversationId: ConversationId; tag: string }>,
+  }) satisfies RowChangingUpdate<{ conversationId: ConversationId; tag: string }>,
 
-  removeChatTag: ((store, { conversationId, tag }) => {
+  removeChatTag: ((store, { conversationId, tag }, show) => {
     const normalized = tag.trim().toLowerCase();
     let removed = false;
-    patchConversationCrm(store, conversationId, (crm) => {
+    patchConversationCrm(store, show, conversationId, (crm) => {
       if (!crm.tags.includes(normalized)) return crm;
       removed = true;
       return { ...crm, tags: crm.tags.filter((t) => t !== normalized) };
     });
     if (removed) adjustTagCount(store, normalized, -1);
-  }) satisfies OptimisticUpdate<{ conversationId: ConversationId; tag: string }>,
+  }) satisfies RowChangingUpdate<{ conversationId: ConversationId; tag: string }>,
 
-  linkEvent: ((store, { personId, conversationId, airtable_event_id, event_name, start_date }) => {
+  linkEvent: ((store, { personId, conversationId, airtable_event_id, event_name, start_date }, show) => {
     const link: EventLink = {
       id: airtable_event_id,
       name: event_name,
@@ -521,9 +518,9 @@ export const identityOptimistic = {
       patchWhoIsByPerson(store, personId, (cur) => ({ ...cur, events: upsert(cur.events) }));
       patchListedPerson(store, personId, (row) => ({ ...row, events: upsert(row.events ?? []) }));
     } else if (conversationId) {
-      patchConversationCrm(store, conversationId, (crm) => ({ ...crm, events: upsert(crm.events) }));
+      patchConversationCrm(store, show, conversationId, (crm) => ({ ...crm, events: upsert(crm.events) }));
     }
-  }) satisfies OptimisticUpdate<{
+  }) satisfies RowChangingUpdate<{
     personId?: string;
     conversationId?: ConversationId;
     airtable_event_id: string;

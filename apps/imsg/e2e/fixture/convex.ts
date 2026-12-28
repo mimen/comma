@@ -5,9 +5,11 @@ import type { Hono } from "hono";
 import type { GenericId, Infer } from "convex/values";
 import { isAiKind, type attachmentDoc, type conversationDoc, type draftView, type messageDoc, type scheduledDoc, type CommaOutboxLane, type CommaOutboxPayload, type CommaReaction, type CommaReactionState, type CommandResult } from "../../../../convex/schema/comma/validators";
 import { handleKey, imessage, routeFor } from "../../../../convex/comma/conversationIdentity";
+import { SHARDS } from "../../../../convex/comma/followed";
 import { compactConversationView, type CompactConversationInput } from "../../../../convex/comma/conversationView";
 import { resolveConversationNames } from "../../../../convex/comma/names";
 import { formatAddress } from "../../shared/address";
+import { normalizedAddress } from "../../../../convex/comma/personLookup";
 import { fixtureChatGuid, fixtureConversationId } from "../../shared/fixture-ids";
 import { profileRoute, unsupportedReason } from "../../../../convex/comma/routeSupport";
 import { messageService } from "../../shared/platform-profile";
@@ -36,7 +38,7 @@ import { AGENT_SEED, fixtureSeed, FIXTURE_NOW, type FixtureIdentity } from "./wo
 type Conversation = Infer<typeof conversationDoc> & Pick<ChatSummary, "flags" | "unreadCount"> & { groupPhotoUrl: string | null };
 type ConvexMessage = Omit<Infer<typeof messageDoc>, "reactions"> & { reactions: CommaReaction[] }
   & { attachments: Array<Infer<typeof attachmentDoc> & { thumbUrl: string | null; originalUrl: string | null }> };
-type Pagination = { numItems: number; cursor: string | null };
+type Pagination = { numItems: number; cursor: string | null; endCursor?: string };
 
 function id<Table extends string>(value: string): GenericId<Table> {
   return value as GenericId<Table>;
@@ -137,13 +139,16 @@ function withConversationIds(value: unknown): unknown {
   return out;
 }
 
-export function paginate<T>(rows: readonly T[], options: Pagination) {
-  const start = options.cursor === null ? 0 : Number(options.cursor);
-  if (!Number.isInteger(start) || start < 0 || !Number.isInteger(options.numItems) || options.numItems < 1) {
+/** A cursor names the row a page ended on, so a row that arrives above never shifts the pages below it. */
+export function paginate<T extends { _id: string }>(rows: readonly T[], options: Pagination) {
+  const start = options.cursor === null ? 0 : rows.findIndex((row) => row._id === options.cursor) + 1;
+  if ((options.cursor !== null && start === 0) || !Number.isInteger(options.numItems) || options.numItems < 1) {
     throw new FixtureError("Invalid pagination options", 400);
   }
-  const end = start + options.numItems;
-  return { page: rows.slice(start, end), isDone: end >= rows.length, continueCursor: String(Math.min(end, rows.length)) };
+  const end = options.endCursor ? rows.findIndex((row) => row._id === options.endCursor) + 1 : start + options.numItems;
+  if (end < start) throw new FixtureError("InvalidCursor: page ended before it started", 400);
+  const page = rows.slice(start, end);
+  return { page, isDone: end >= rows.length, continueCursor: page.at(-1)?._id ?? options.cursor ?? "" };
 }
 
 class FixtureError extends Error {
@@ -680,6 +685,38 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
         seen.add(a.guid);
         return [{ guid: a.guid, mimeType: a.mimeType ?? null, filename: a.filename ?? null, isImage, isVideo, dateCreated: message.dateCreated, thumbUrl: a.thumbUrl, originalUrl: a.originalUrl }];
       })).slice(0, cap);
+    },
+    // The offline browser fixture fills a copy of this made-up inbox before cutting its network.
+    "comma/copy:follow": async () => ({ version: 1, place: Array<number>(SHARDS).fill(0), rows: [], urls: {}, more: false, refill: false }),
+    "comma/copy:fill": async (args) => {
+      const rows = await (async (): Promise<readonly { _id: string }[]> => {
+        if (args.table === "comma_conversations") return await conversations();
+        if (args.table === "people" || args.table === "identities") {
+          const people = new Map((await conversations()).flatMap(({ participants }) => participants.flatMap(({ address }) => {
+            const person = names.person(address);
+            return person ? [[person.id, person] as const] : [];
+          })));
+          if (args.table === "people") {
+            return [...people.values()].map(({ id, addresses: _addresses, ...person }) => ({
+              _id: id, _creationTime: FIXTURE_NOW, ...person,
+            }));
+          }
+          return [...people.values()].flatMap(({ id, addresses }) => addresses.map((address) => ({
+            _id: `fixture-contact-${address}`, _creationTime: FIXTURE_NOW, normalized: normalizedAddress(address),
+            source: "apple_contact", person_id: id,
+          })));
+        }
+        if (args.table === "comma_messages" || args.table === "comma_attachments") {
+          const withAttachments = (await Promise.all((await conversations()).map((row) => messages(row.primaryChatGuid ?? row._id)))).flat();
+          if (args.table === "comma_attachments") {
+            return [...new Map(withAttachments.flatMap(({ attachments }) => attachments.map((row) => [row._id, row] as const))).values()];
+          }
+          return withAttachments.map(({ attachments: _attachments, ...row }) => row);
+        }
+        return [];
+      })();
+      const { page, isDone, continueCursor } = paginate(rows, { numItems: 200, cursor: args.cursor as string | null });
+      return { rows: page, urls: {}, done: isDone, cursor: continueCursor };
     },
     "comma/queries:listConversations": async (args) => {
       const rows = [...slackWorld.listed(), ...await conversations()].map((row) =>

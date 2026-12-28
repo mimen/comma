@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import type { ChatSummary, ConversationId } from "@shared/types";
+import type { ConvexConversation } from "@/lib/convex-adapters";
 
 if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
   test("the settle gesture writes what the conversation's state calls for", async () => {
@@ -17,6 +18,7 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
 } else {
   const { getFunctionName } = await import("convex/server");
   const { matchesFilters } = await import("@shared/chat-state");
+  const { applyCopyOverlayToRow, getCopyOverlays, resetCopyOverlaysForTests } = await import("@/lib/copy-overlays");
   type Ref = Parameters<typeof getFunctionName>[0];
   type Args = { conversationId: string; anchor?: string };
   type Row = { _id: string; primaryChatGuid: string; lastMessage?: ChatSummary["lastMessage"]; lastMessageAt: number; unreadCount: number; flags: ChatSummary["flags"] };
@@ -67,7 +69,11 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
       agentChats: (results.get("comma/agent:listAgentChats") as { conversationId: string }[]).map((c) => c.conversationId),
     };
   }
-  const inNeedsYou = (chat: ChatSummary) => matchesFilters({ ...chat, flags: view().row(chat.conversationId!).flags }, "unresponded", "all");
+  const inNeedsYou = (chat: ChatSummary) => {
+    const row = view().row(chat.conversationId) as unknown as ConvexConversation;
+    const shown = applyCopyOverlayToRow(row, getCopyOverlays());
+    return matchesFilters({ ...chat, flags: flags(shown?.flags) }, "unresponded", "all");
+  };
 
   mock.module("@/lib/toast", () => ({
     showToast: (message: string, action?: { onPress: () => void }) => toasts.push({ message, ...(action ? { onPress: action.onPress } : {}) }),
@@ -137,6 +143,7 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     held = Promise.resolve();
     resetUndoForTests();
     resetTriageWritesForTests();
+    resetCopyOverlaysForTests();
   });
 
   test("a settle leaves To review and becomes a done gap in Today before Convex answers, and stays gone after", async () => {

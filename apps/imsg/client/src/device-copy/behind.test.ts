@@ -1,10 +1,9 @@
 /** What the screens do with the real copy while it can't take in what the server has already answered. */
 import { expect, test } from "bun:test";
-import { createCopyRuntime } from "./boot";
+import { fakeServer, runtimeForLink } from "./fakes";
 import { createDeviceCopy } from "./index";
 import type { CopyLink } from "./link";
 import type { DeviceServer, DeviceStorage, Question, StoredWrite } from "./port";
-import { createSideBySide } from "./side-by-side";
 
 type Row = Record<string, unknown> & { _id: string };
 const PAGE = 400;
@@ -141,7 +140,7 @@ test("a connection lost while the further pages are read leaves on screen, and l
   copy.stop();
 }, 30_000);
 
-test("a change whose further page the server can't give for half a minute is no difference, and the copy is used again once it is in", async () => {
+test("after a slow log page, the copy takes over again when it has caught up", async () => {
   const { now, after, pass } = movedClock();
   const server = madeUpServer();
   server.write(5);
@@ -151,39 +150,28 @@ test("a change whose further page the server can't give for half a minute is no 
   const truth = createDeviceCopy({ server: server.device(), storage: memory(), cipher, now, after });
   await Promise.all([copy.start(), truth.start()]);
   await settled();
-  const beside = createSideBySide({ store: null, now, after, flushAfterMs: 0 });
+  const live = fakeServer();
   const link: CopyLink = { ask: (question) => copy.ask(question), act: (act) => copy.act(act), follow: (question, onAnswer) => copy.follow(question, onAnswer),
-    status: () => copy.status(), onStatus: (run) => copy.onStatus(run) };
-  const runtime = createCopyRuntime(link, beside, () => true);
+    status: () => copy.status(), onStatus: (run) => copy.onStatus(run), settled: () => copy.idle() };
+  const runtime = runtimeForLink(link, { server: live.answers, after });
   const question: Question = { ask: "messages", conversationId: "c1", count: 50 };
   const key = JSON.stringify(question);
   runtime.subscribeFollow(key, () => {});
   await settled();
-  /** What a screen does on every change of either answer. */
-  const usesCopy = async () => {
-    const live = await truth.ask(question);
-    expect(live.complete).toBe(true);
-    const mine = runtime.getFollow(key);
-    return runtime.shouldUseCopy({ key, copyValue: mine?.value, liveValue: live.value }) && mine?.complete === true;
-  };
-  expect(await usesCopy()).toBe(true);
-
+  expect(runtime.isCopyReady()).toBe(true);
   failing = true;
   server.write(PAGE + 20);
   await settled();
-  const used: boolean[] = [];
-  for (let i = 0; i < 30; i++) {
-    used.push(await usesCopy());
-    await pass(1);
-  }
-  expect({ used: used.filter(Boolean).length, caughtUp: copy.status().caughtUp }).toEqual({ used: 0, caughtUp: false });
+  await pass(3);
+  live.say(question, (await truth.ask(question)).value);
+  expect(runtime.isCopyReady()).toBe(false);
+  expect(runtime.getFollow(key)?.value).toEqual((await truth.ask(question)).value);
+  expect(copy.status().caughtUp).toBe(false);
+
   failing = false;
   await pass(32);
-  expect(await usesCopy()).toBe(true);
-  expect((await copy.ask(question)).value).toEqual((await truth.ask(question)).value);
-  const days = Object.values(beside.readRecord().days);
-  expect({ long: days.reduce((sum, day) => sum + day.longDiffs, 0), gaveWay: days.reduce((sum, day) => sum + (day.gaveWay ?? 0), 0), forGood: beside.isFallenBack(), leftBehind: beside.isLeftBehind() })
-    .toEqual({ long: 0, gaveWay: 1, forGood: false, leftBehind: false });
+  expect(runtime.isCopyReady()).toBe(true);
+  expect(runtime.getFollow(key)?.value).toEqual((await truth.ask(question)).value);
   runtime.dispose();
   copy.stop();
   truth.stop();

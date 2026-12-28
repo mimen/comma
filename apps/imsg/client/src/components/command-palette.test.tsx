@@ -48,9 +48,9 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
   }));
   let askServer: () => Promise<unknown[]> = async () => [];
   const contactsAsked: string[] = [];
-  mock.module("@/lib/api", () => ({ api: { contacts: async (query: string) => { contactsAsked.push(query); return []; }, search: () => askServer() } }));
+  mock.module("@/lib/api", () => ({ api: { contacts: async (query: string) => { contactsAsked.push(query); return []; } } }));
 
-  const { createCopyRuntime } = await import("@/device-copy/boot");
+  const { runtimeForLink, fakeServer } = await import("@/device-copy/fakes");
   const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const { CommandPalette } = await import("./command-palette");
 
@@ -59,7 +59,7 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
   const listeners = new Set<() => void>();
   const link: CopyLink = {
     ask: async () => ({ value: { rows: [{ guid: held, _id: held, _creationTime: 1, text: held, conversationId: "c-1", dateCreated: 1_000, isFromMe: true, reactions: [], mentions: [], attachmentGuids: [] }], total: 1, conversationIds: ["c-1"] }, complete: true }),
-    act: async () => null, follow: () => nothing, status: () => status,
+    act: async () => null, settled: async () => undefined, follow: () => nothing, status: () => status,
     onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
   };
   const key = (query: string) => act(async () => { type(query); for (let i = 0; i < 8; i++) await Promise.resolve(); });
@@ -76,7 +76,11 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     jest.useFakeTimers();
     status = { loaded: true, filled: true, caughtUp: false };
     held = "lantern, unsent overnight";
-    setCopyRuntimeForTests(createCopyRuntime(link, null));
+    const server = fakeServer().answers;
+    setCopyRuntimeForTests(runtimeForLink(link, { server: { ...server, async search() {
+      const rows = await askServer();
+      return { value: { rows, total: rows.length, conversationIds: [] }, complete: false };
+    } } }));
     const node = dom.window.document.getElementById("root")!;
     const root = createRoot(node);
     await act(async () => {
@@ -102,7 +106,11 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
     status = { loaded: true, filled: false, caughtUp: false };
     held = "the lantern";
     askServer = () => new Promise(() => undefined);
-    setCopyRuntimeForTests(createCopyRuntime(link, null));
+    const server = fakeServer().answers;
+    setCopyRuntimeForTests(runtimeForLink(link, { server: { ...server, async search() {
+      const rows = await askServer();
+      return { value: { rows, total: rows.length, conversationIds: [] }, complete: false };
+    } } }));
     const node = dom.window.document.getElementById("root")!;
     const root = createRoot(node);
     await act(async () => {

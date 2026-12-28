@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationId } from "@shared/types";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { runtimeForLink } from "@/device-copy/fakes";
 import type { Answer, Question } from "@/device-copy/port";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { ChatDirectoryContext } from "./use-chat-directory";
@@ -27,16 +27,17 @@ async function offline(use: () => { shown: number; more: () => void }, run: (thr
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   let held = true;
   const follows = new Map<Question, (answer: Answer) => void>();
+  const statusListeners = new Set<() => void>();
   const answer = (question: Question): Answer => question.ask === "messages" && held
     ? { value: { rows: rows.slice(0, question.count), done: question.count >= rows.length }, complete: true } : { value: { rows: [], done: false }, complete: false };
-  setCopyRuntimeForTests(createCopyRuntime({
-    ask: async (question) => answer(question), act: async () => null, status: () => ({ loaded: true, filled: held, caughtUp: false }), onStatus: () => () => undefined,
+  setCopyRuntimeForTests(runtimeForLink({
+    ask: async (question) => answer(question), act: async () => null, settled: async () => undefined, status: () => ({ loaded: true, filled: held, caughtUp: false }), onStatus: (run) => { statusListeners.add(run); return () => { statusListeners.delete(run); }; },
     follow: (question, onAnswer) => {
       follows.set(question, onAnswer);
       const timer = setTimeout(() => onAnswer(answer(question)), 5);
       return () => { clearTimeout(timer); follows.delete(question); };
     },
-  }, null));
+  }));
   const client = { watchQuery: () => ({ onUpdate: () => () => undefined, localQueryResult: () => undefined, journal: () => undefined }) } as unknown as ConvexReactClient;
   const shown: number[] = [];
   let more!: () => void;
@@ -54,7 +55,7 @@ async function offline(use: () => { shown: number; more: () => void }, run: (thr
     await run({
       shown,
       more: async () => { await act(async () => { more(); }); await wait(); },
-      erase: () => act(async () => { held = false; for (const [question, onAnswer] of follows) onAnswer(answer(question)); }),
+      erase: () => act(async () => { held = false; for (const run of statusListeners) run(); }),
     });
   } finally {
     await act(async () => { root.unmount(); });

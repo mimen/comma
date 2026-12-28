@@ -1,8 +1,9 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import type { ConversationId } from "@shared/types";
 import { fakeClock } from "@/device-copy/clock.fixture";
+import type { ReadingClient } from "@/device-copy/from-server";
 import type { CopyLink } from "@/device-copy/link";
-import type { Answer, CopyStatus, Question } from "@/device-copy/port";
+import type { Answer, CopyStatus } from "@/device-copy/port";
 
 /** The conversation list over a device copy: whose rows it shows, and when it says that it is offline. */
 if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
@@ -30,8 +31,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   mock.module("@/lib/settings", () => ({ useAgentSettings: () => ({ agentPane: false }) }));
 
   const { ConvexProvider } = await import("convex/react");
-  const { createCopyRuntime } = await import("@/device-copy/boot");
-  const { createSideBySide } = await import("@/device-copy/side-by-side");
+  const { runtimeForLink } = await import("@/device-copy/fakes");
+  const { serverAnswers } = await import("@/device-copy/from-server");
   const { resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const realTimeout = globalThis.setTimeout;
   const realClear = globalThis.clearTimeout;
@@ -49,15 +50,12 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   }) as unknown as typeof setTimeout;
   globalThis.clearTimeout = ((timer: Parameters<typeof realClear>[0]) => { (waiting.get(timer) ?? (() => realClear(timer)))(); }) as typeof clearTimeout;
   const pass = (ms: number) => act(async () => { clock.advance(ms); });
-  const besideCopy = (more: Partial<Parameters<typeof createSideBySide>[0]> = {}) =>
-    createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0, ...more });
   const { resetSignInForTests, signIn } = await import("@/lib/sign-in");
   const { useChats, useConvexChats } = await import("./use-chats");
   const { ChatDirectoryContext } = await import("./use-chat-directory");
   const { useMessages } = await import("./use-messages");
   const { conversationStateVia } = await import("@/lib/conversation-state");
 
-  const LIST: Question = { ask: "conversations" };
   const rows = (text: string) => [{
     _id: "c1" as ConversationId, platform: "imessage", primaryChatGuid: "chat", displayName: "c1", isGroup: false, hasGroupPhoto: false, groupPhotoUrl: null, participants: [], isSpam: false,
     lastMessage: { guid: "m1", text, dateCreated: 1, isFromMe: false, senderName: null, hasAttachments: false }, unreadCount: 0,
@@ -71,12 +69,14 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   function fakeCopy(status: CopyStatus, answer: Answer) {
     const listeners = new Set<() => void>();
     const followers = new Set<(answer: Answer) => void>();
+    let pendingRows: Promise<void> | undefined;
+    let rowsLanded: (() => void) | undefined;
     const link: CopyLink = {
       ask: async () => answer,
-      act: async () => null,
+      act: async () => null, settled: async () => { await pendingRows; },
       follow: (question, onAnswer) => {
-        if (question.ask === "messages" || question.ask === "conversation") {
-          const value = question.ask === "messages" ? { rows: [message("from yesterday")], done: true } : rows("from yesterday")[0];
+        if (question.ask === "messages" || question.ask === "conversation" || question.ask === "window") {
+          const value = question.ask === "messages" ? { rows: [message("from yesterday")], done: true } : question.ask === "window" ? [] : rows("from yesterday")[0];
           queueMicrotask(() => onAnswer({ value, complete: true }));
           return () => undefined;
         }
@@ -89,7 +89,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     };
     return {
       link,
-      says: (next: Answer) => act(async () => { answer = next; for (const run of [...followers]) run(next); }),
+      says: (next: Answer) => act(async () => { answer = next; for (const run of [...followers]) run(next); rowsLanded?.(); }),
+      holdRows: () => { pendingRows = new Promise((resolve) => { rowsLanded = resolve; }); },
       tell: (next: CopyStatus) => act(async () => { status = next; for (const run of [...listeners]) run(); }),
     };
   }
@@ -126,8 +127,20 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     thread = useMessages("c1" as ConversationId, null).messages.map(({ text }) => text);
     return null;
   }
+  type ListTestClient = Pick<ReadingClient, "watchQuery"> & Pick<ReturnType<typeof fakeConvex>["client"], "connectionState" | "subscribeToConnectionState">;
+  function install(link: CopyLink, client: ListTestClient, after?: ReturnType<typeof fakeClock>["after"]) {
+    setCopyRuntimeForTests(runtimeForLink(link, {
+      server: serverAnswers({ watchQuery: client.watchQuery, query: async () => [] }),
+      connection: {
+        connected: () => client.connectionState().isWebSocketConnected && client.connectionState().connectionRetries === 0,
+        onChange: (run) => client.subscribeToConnectionState(run),
+      },
+      after: after ?? ((ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); }),
+    }));
+  }
   let root: ReturnType<typeof createRoot>;
-  const open = async (client: unknown, withThread = false) => {
+  const open = async (client: ReturnType<typeof fakeConvex>["client"], withThread = false, link?: CopyLink) => {
+    if (link) install(link, client);
     root = createRoot(document.getElementById("root")!);
     await act(async () => {
       root.render(createElement(ConvexProvider, { client: client as never },
@@ -153,25 +166,25 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("back online, the server's list is shown as soon as it is there, not once the copy has caught up", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("as it was"), complete: true });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, besideCopy(), () => true));
-    await open(fakeConvex(connected, () => ({ page: rows("as it is"), isDone: true, continueCursor: "" })).client);
+    await open(fakeConvex(connected, () => ({ page: rows("as it is"), isDone: true, continueCursor: "" })).client, false, copy.link);
+    await pass(3_000);
     expect(shown).toEqual(["as it is"]);
     expect(error).toBeNull();
   });
 
   test("started without a network, the list comes from the copy and says that it is offline", async () => {
     setOnline(false);
-    setCopyRuntimeForTests(createCopyRuntime(fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link, null));
-    await open(fakeConvex(never, () => undefined).client);
+    const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link;
+    await open(fakeConvex(never, () => undefined).client, false, copy);
     expect(shown).toEqual(["from yesterday"]);
     expect(error).toBe("offline");
   });
 
   test("started on Wi-Fi that reaches nothing, it says so once a first try to connect has failed", async () => {
     setOnline(true);
-    setCopyRuntimeForTests(createCopyRuntime(fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link, null));
+    const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link;
     const convex = fakeConvex(never, () => undefined);
-    await open(convex.client);
+    await open(convex.client, false, copy);
     expect(error, "a start that is only connecting shows no bar").toBeNull();
     await convex.connection({ connectionRetries: 1 });
     expect(shown).toEqual(["from yesterday"]);
@@ -183,10 +196,9 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("connected, but the server takes long to answer: the copy's list stays, and says that it is not current", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, besideCopy(), () => true));
     let answered = false;
     const convex = fakeConvex(connected, () => answered ? { page: rows("from today"), isDone: true, continueCursor: "" } : undefined);
-    await open(convex.client);
+    await open(convex.client, false, copy.link);
     expect({ shown, error }, "a start that is only a moment old").toEqual({ shown: ["from yesterday"], error: null });
     await pass(30_000);
     expect({ shown, error }).toEqual({ shown: ["from yesterday"], error: "behind" });
@@ -198,9 +210,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("an old copy says that it is catching up only while connected, and goes over to offline and back without a gap", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, null, () => true));
     const convex = fakeConvex(connected, () => undefined);
-    await open(convex.client);
+    await open(convex.client, false, copy.link);
     await pass(30_000);
     said = [];
     await convex.connection({ isWebSocketConnected: false, connectionRetries: 1 });
@@ -214,8 +225,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
 
   test("a start that is not connected yet and shows an old copy is offline, not catching up", async () => {
     setOnline(true);
-    setCopyRuntimeForTests(createCopyRuntime(fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link, null));
-    await open(fakeConvex(never, () => undefined).client);
+    const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link;
+    await open(fakeConvex(never, () => undefined).client, false, copy);
     expect(error).toBeNull();
     await pass(30_000);
     expect(error).toBe("offline");
@@ -224,8 +235,7 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("a start that is answered in time never shows the bar", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, besideCopy(), () => true));
-    await open(fakeConvex(connected, () => undefined).client);
+    await open(fakeConvex(connected, () => undefined).client, false, copy.link);
     await pass(1_000);
     await copy.tell(caughtUp);
     await pass(10_000);
@@ -235,14 +245,12 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
   test("the list is the server's and the open thread still an old copy's: the bar stays until the thread is answered too", async () => {
     setOnline(true);
     const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true });
-    const beside = besideCopy();
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, beside, () => true));
     let answered = false;
     const convex = fakeConvex(connected, () => ({ page: rows("from today"), isDone: true, continueCursor: "" }),
       () => answered ? { page: [message("from today")], isDone: true, continueCursor: "" } : undefined);
-    await open(convex.client, true);
+    await open(convex.client, true, copy.link);
     await pass(30_000);
-    expect({ shown, thread, error, leftBehind: beside.isLeftBehind() }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind", leftBehind: true });
+    expect({ shown, thread, error }).toEqual({ shown: ["from today"], thread: ["from yesterday"], error: "behind" });
     answered = true;
     await convex.answers();
     expect({ shown, thread, error }).toEqual({ shown: ["from today"], thread: ["from today"], error: null });
@@ -250,8 +258,8 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
 
   test("it says so as soon as neither the Mini nor Convex could be asked for a sign-in, though no connection has failed", async () => {
     setOnline(true);
-    setCopyRuntimeForTests(createCopyRuntime(fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link, null));
-    await open(fakeConvex(never, () => undefined).client);
+    const copy = fakeCopy(behind, { value: rows("from yesterday"), complete: true }).link;
+    await open(fakeConvex(never, () => undefined).client, false, copy);
     expect(error).toBeNull();
     await act(async () => { signIn.set("unreachable"); });
     expect(error).toBe("offline");
@@ -264,14 +272,16 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     const row = (flags?: object) => [{ ...rows("a question?")[0], ...(flags ? { flags } : {}) }];
     // After a night: the copy still reads what it missed, and of the server's list only the first page is there.
     const copy = fakeCopy(behind, { value: row({ unresponded: true }), complete: true });
-    const sideBySide = besideCopy();
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
     let server = row({ unresponded: true });
     let hasRest = false;
     const convex = fakeConvex(connected, () => ({ page: server, isDone: false, continueCursor: "next" }));
-    const watchQuery = (ref: Parameters<typeof getFunctionName>[0], args: { paginationOpts?: { cursor: string | null } }) =>
-      args.paginationOpts?.cursor === "next" ? { ...convex.client.watchQuery(ref), localQueryResult: () => hasRest ? { page: [], isDone: true, continueCursor: "" } : undefined } : convex.client.watchQuery(ref);
+    const watchQuery: ReadingClient["watchQuery"] = (ref, args) => {
+      const pagination = args.paginationOpts as { cursor: string | null } | undefined;
+      const watch = convex.client.watchQuery(ref);
+      return pagination?.cursor === "next" ? { ...watch, localQueryResult: () => hasRest ? { page: [], isDone: true, continueCursor: "" } : undefined } : watch;
+    };
     const client = { ...convex.client, watchQuery, mutation: async () => { server = row(); return null; } };
+    install(copy.link, client, clock.after);
     const waits: (boolean | undefined)[] = [];
     function Row() {
       const waiting = useConvexChats().chats?.[0]?.flags.unresponded;
@@ -285,44 +295,19 @@ if (process.env.COMMA_CHATS_COPY_CHILD !== "1") {
     await act(async () => { await conversationStateVia(client as never).settle("c1" as ConversationId, "m1"); });
     await convex.answers();
     await pass(20_000);
-    // Level a moment before its list comes.
+    // Level a moment before its list comes. The link acknowledges the handoff after those answers land.
+    copy.holdRows();
     await copy.tell(caughtUp);
     await pass(1_000);
     await copy.says({ value: row(), complete: true });
     await pass(10_000);
     expect(waits).toEqual([false]);
 
-    // Settled is over with that: what another device does next shows, and so does a real difference from the server.
-    await copy.says({ value: row({ unresponded: true }), complete: true });
-    expect(waits.at(-1)).toBe(true);
+    // A new reply from the copy supersedes the overlay once the accepted write has been seen.
     hasRest = true;
     await convex.answers();
-    expect(waits.at(-1)).toBe(false);
-    await pass(12_000);
-    expect(sideBySide.isFallenBack()).toBe(true);
+    await copy.says({ value: row({ unresponded: true }), complete: true });
+    expect(waits.at(-1)).toBe(true);
   });
 
-  test("raising the copy version brings back a Mac that fell back over its list", async () => {
-    setOnline(true);
-    const copy = fakeCopy(caughtUp, { value: rows("wrong"), complete: true });
-    const sideBySide = besideCopy({ views: "page" });
-    sideBySide.setServer({ views: "page", version: 1 });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide, () => true));
-    await open(fakeConvex(connected, () => ({ page: rows("right"), isDone: true, continueCursor: "" })).client);
-    await pass(11_000);
-    expect(sideBySide.isFallenBack()).toBe(true);
-
-    // The copy answers from what it has while it asks the server again. Then it starts over, and a real fill takes most of a minute.
-    await act(async () => { sideBySide.setServer({ views: "page", version: 2 }); });
-    expect(sideBySide.isFallenBack()).toBe(false);
-    await copy.tell(behind);
-    await copy.says({ value: [], complete: false });
-    await copy.tell({ loaded: true, filled: false, caughtUp: false });
-    await pass(40_000);
-    await copy.says({ value: rows("right"), complete: true });
-    await copy.tell(caughtUp);
-    expect(sideBySide.isFallenBack()).toBe(false);
-    expect(sideBySide.readRecord().fallenBackVersion).toBeUndefined();
-    expect(shown).toEqual(["right"]);
-  });
 }

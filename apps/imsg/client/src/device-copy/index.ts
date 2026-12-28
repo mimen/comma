@@ -208,6 +208,7 @@ class Copy implements DeviceCopy {
   private readonly cleanups: (() => void)[] = [];
   private readonly overlays = new Set<{ conversationId: string; apply: (row: unknown) => unknown }>();
   private readonly followers = new Set<{ question: Question; onAnswer: (answer: Answer) => void; last: string | null }>();
+  private readonly telling = new Set<Promise<void>>();
   private readonly statusListeners = new Set<() => void>();
   private saveViewsSoon: (() => void) | null = null;
 
@@ -1152,8 +1153,13 @@ class Copy implements DeviceCopy {
   follow(question: Question, onAnswer: (answer: Answer) => void): () => void {
     const follower = { question, onAnswer, last: null as string | null };
     this.followers.add(follower);
-    void this.tell(follower);
+    this.tellSoon(follower);
     return () => { this.followers.delete(follower); };
+  }
+
+  private tellSoon(follower: { question: Question; onAnswer: (answer: Answer) => void; last: string | null }): void {
+    const told = this.tell(follower).finally(() => { this.telling.delete(told); });
+    this.telling.add(told);
   }
 
   private async tell(follower: { question: Question; onAnswer: (answer: Answer) => void; last: string | null }): Promise<void> {
@@ -1162,7 +1168,7 @@ class Copy implements DeviceCopy {
       answer = await this.ask(follower.question);
     } catch {
       // The disk could not be read just now, and nothing else asks for this until something changes.
-      this.cleanups.push(this.deps.after(RETRY_MS, () => { if (this.followers.has(follower)) void this.tell(follower); }));
+      this.cleanups.push(this.deps.after(RETRY_MS, () => { if (this.followers.has(follower)) this.tellSoon(follower); }));
       return;
     }
     const text = JSON.stringify(answer);
@@ -1173,7 +1179,7 @@ class Copy implements DeviceCopy {
 
   private changed(): void {
     if (this.stopped) return;
-    for (const follower of this.followers) void this.tell(follower);
+    for (const follower of this.followers) this.tellSoon(follower);
     this.statusChanged();
     this.saveViewsLater();
   }
@@ -1260,6 +1266,7 @@ class Copy implements DeviceCopy {
     while (!this.stopped) {
       const queue = this.queue;
       await queue;
+      await Promise.allSettled(this.telling);
       if (queue !== this.queue) continue;
       const retrying = [...this.waiting].some(({ refused }) => !refused);
       if ((!retrying || !this.deps.server.connected()) && !this.saveAgainSoon) return;

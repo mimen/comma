@@ -1,10 +1,8 @@
 import type { MentionAnnotation } from "@shared/mentions";
-import { messageToMessage } from "./convex-adapters";
 import { scheduledSendsApi } from "./convex-api";
 import { runCommand } from "./convex-commands";
 import { createMessagingApi } from "./messaging-api";
 import { convexClient } from "./identity";
-import { searchMessages } from "./history-api";
 import { contactSearchArgs, identityApi } from "./identity-api";
 import { createAiApi } from "./ai-api";
 import { mediaApi, storedAttachmentUrl, storedAttachmentThumbnailUrl, type GalleryAttachment } from "./media-api";
@@ -12,10 +10,8 @@ import type {
   AttachmentSummary,
   ChatSummary,
   Contact,
-  GalleryItem,
   ConversationId,
   Message,
-  Platform,
   TranscriptState,
 } from "@shared/types";
 import type { GenericId } from "convex/values";
@@ -29,9 +25,6 @@ function scheduledConversation(item: ScheduledItem): ConversationId {
 const commaScheduledId = (item: ScheduledItem) => item.id as GenericId<"comma_scheduled">;
 
 const messagingApi = createMessagingApi(runCommand);
-
-/** A search result names the conversation it belongs to. */
-export type SearchHit = Message & { conversationId: ConversationId };
 
 export const api = {
   sendText: messagingApi.sendText,
@@ -47,16 +40,6 @@ export const api = {
     return result;
   },
   newChat: messagingApi.newChat,
-  async search(q: string, opts: { conversationId?: ConversationId; from?: "me" | "them"; platform?: Platform; exceptPlatform?: Platform } = {}): Promise<SearchHit[]> {
-    const rows = await convexClient.query(searchMessages, {
-      query: q,
-      ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
-      ...(opts.from ? { from: opts.from } : {}),
-      ...(opts.platform ? { platform: opts.platform } : {}),
-      ...(opts.exceptPlatform ? { exceptPlatform: opts.exceptPlatform } : {}),
-    });
-    return rows.map((row) => ({ ...messageToMessage(row), conversationId: row.conversationId }));
-  },
   gallery(conversationId: ConversationId): Promise<GalleryAttachment[]> {
     return convexClient.query(mediaApi.gallery, { conversationId });
   },

@@ -38,11 +38,15 @@ if (process.env.COMMA_CHAT_DIRECTORY_CHILD !== "1") {
   mock.module("react-native", () => ({ Platform: { OS: "web" } }));
   mock.module("@/lib/settings", () => ({ useAgentSettings: () => ({ agentPane: true }) }));
   mock.module("convex/react", () => ({
-    usePaginatedQuery: () => ({ results, status: "Exhausted", loadMore: () => undefined }),
     useQuery: (ref: Parameters<typeof getFunctionName>[0]) => getFunctionName(ref) === "comma/agent:listAgentChats" ? agentChats : drafts,
     useConvex: () => ({ connectionState: () => ({ isWebSocketConnected: true, hasEverConnected: true, connectionRetries: 0 }), subscribeToConnectionState: () => () => undefined }),
     useConvexAuth: () => ({ isLoading: false, isAuthenticated: true }),
   }));
+  const { fakeRuntime } = await import("@/device-copy/fakes");
+  const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
+  const { runtime, server } = fakeRuntime({ copy: null });
+  server.say({ ask: "conversations" }, results);
+  setCopyRuntimeForTests(runtime);
   const { ChatDirectoryProvider } = await import("./use-chats");
   const { useChatDirectory } = await import("./use-chat-directory");
 

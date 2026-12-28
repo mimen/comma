@@ -68,6 +68,10 @@ if (process.env.COMMA_CHAT_PAGES_CHILD !== "1") {
     },
   };
 
+  const { runtimeForLink } = await import("@/device-copy/fakes");
+  const { serverAnswers } = await import("@/device-copy/from-server");
+  const { setCopyRuntimeForTests } = await import("@/lib/copy-start");
+  setCopyRuntimeForTests(runtimeForLink(null, { server: serverAnswers(client as never) }));
   const { useConvexChats } = await import("./use-chats");
   let loaded = 0;
   function Probe() {

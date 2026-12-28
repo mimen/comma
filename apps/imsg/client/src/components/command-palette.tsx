@@ -8,8 +8,8 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
-import { searchMessagesFromCopy } from "@/device-copy/search-client";
-import { api, type SearchHit } from "@/lib/api";
+import { searchMessages, type SearchHit } from "@/device-copy/search-client";
+import { api } from "@/lib/api";
 import { createTurns, isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
 import {
@@ -190,7 +190,7 @@ function PaletteRoot({
     const run = () => {
       const seq = ++searchSeqRef.current;
       // Message search runs independently of api.contacts so copy hits paint immediately even offline.
-      void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search, () => { if (seq === searchSeqRef.current) setSearch("asking-server"); }, turns)
+      void searchMessages(nextSearch, { count: 50 }, () => { if (seq === searchSeqRef.current) setSearch("asking-server"); }, turns)
         .then((result) => {
           if (seq !== searchSeqRef.current) return;
           setMessages(result.hits);

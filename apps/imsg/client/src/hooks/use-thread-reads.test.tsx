@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import type { ConversationId, Message } from "@shared/types";
-import { fakeClock } from "@/device-copy/clock.fixture";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
 
@@ -61,14 +60,19 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
       };
       if (server.connected) land(); else server.waiting.push(land);
     }),
-    watchQuery: (ref: Ref, args: { conversationId: ConversationId; after?: number }) => ({
+    watchQuery: (ref: Ref, args: { conversationId: ConversationId; before?: number; after?: number }) => ({
       onUpdate: (run: () => void) => { server.watchers.add(run); return () => { server.watchers.delete(run); }; },
       journal: () => undefined,
       localQueryResult: () => {
         const name = getFunctionName(ref);
         if (name === "comma/outbox:getCommand") return { status: "sent", result: { kind: "markRead", ok: true } };
-        if (name !== "comma/history:messageWindow" || args.after === undefined || !server.connected || server.silent) return undefined;
-        return server.of(args.conversationId).filter((row) => row.dateCreated > args.after!).map(asRow);
+        if (!server.connected || server.silent) return undefined;
+        const rows = server.of(args.conversationId);
+        if (name === "comma/history:messageWindow") return rows.filter((row) =>
+          row.dateCreated < (args.before ?? Infinity) && row.dateCreated > (args.after ?? -Infinity)).map(asRow);
+        if (name === "comma/queries:listMessages") return { page: rows.map(asRow).reverse(), isDone: true, continueCursor: "" };
+        if (name === "comma/queries:getConversation") return copy.conversation(args.conversationId, [...rows].reverse(), server.readAt);
+        return undefined;
       },
     }),
   };
@@ -82,8 +86,11 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   mock.module("@/lib/identity", () => ({ convexClient: client }));
 
   const { ConvexProvider } = await import("convex/react");
-  const { createCopyRuntime } = await import("@/device-copy/boot");
-  const { createSideBySide } = await import("@/device-copy/side-by-side");
+  const { runtimeForLink } = await import("@/device-copy/fakes");
+  const { serverAnswers } = await import("@/device-copy/from-server");
+  const fallback = serverAnswers(client as never);
+  const connection = { connected: () => server.connected, onChange: client.subscribeToConnectionState };
+  const reading = { server: fallback, connection };
   const { resetCopyForTests, setCopyRuntimeForTests } = await import("@/lib/copy-start");
   const { resetCopyOverlaysForTests } = await import("@/lib/copy-overlays");
   const { markChatRead, markChatUnread } = await import("@/lib/chat-actions");
@@ -111,20 +118,28 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
       if (!("conversationId" in question)) return { value: [], complete: copy.status.filled };
       const id = question.conversationId as ConversationId;
       const rows = copy.rows.filter((row) => row.conversationId === id).sort((a, b) => b.dateCreated - a.dateCreated);
+      if (question.ask === "window") {
+        const before = question.before ?? Infinity;
+        const after = question.after ?? -Infinity;
+        return { complete: copy.status.filled, value: rows.filter((row) => row.dateCreated < before && row.dateCreated > after).map(asRow).reverse() };
+      }
       if (question.ask === "messages") return { value: { rows: (copy.oldPage ?? rows).map(asRow), done: true }, complete: copy.status.filled };
+      return { complete: copy.status.filled, value: copy.conversation(id, rows, copy.readAt) };
+    },
+    conversation(id: ConversationId, rows: Row[], readAt: Map<ConversationId, number>) {
       const last = rows[0];
-      const unreadCount = rows.filter((row) => !row.isFromMe && row.dateCreated > (copy.readAt.get(id) ?? 0)).length;
-      return { complete: copy.status.filled, value: {
+      const unreadCount = rows.filter((row) => !row.isFromMe && row.dateCreated > (readAt.get(id) ?? 0)).length;
+      return {
         _id: id, platform: "imessage", primaryChatGuid: "chat", displayName: id, isGroup: false, hasGroupPhoto: false, groupPhotoUrl: null,
         participants: [{ address: "+15550001111", name: id }], isSpam: false,
         ...(last ? { lastMessage: { guid: last.guid, text: last.guid, dateCreated: last.dateCreated, isFromMe: last.isFromMe } } : {}),
         ...(unreadCount ? { unreadCount, flags: { unread: true } } : {}),
-      } };
+      };
     },
   };
   const link: CopyLink = {
     ask: async (question) => copy.answer(question),
-    act: async () => null,
+    act: async () => null, settled: async () => undefined,
     follow: (question, onAnswer) => {
       const key = JSON.stringify(question);
       copy.followers.set(key, onAnswer);
@@ -205,7 +220,6 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     await settle();
   };
 
-  let sideBySide: ReturnType<typeof createSideBySide>;
   beforeEach(() => {
     server.rows = [
       { conversationId: A, guid: "a1", dateCreated: 1_000, isFromMe: false },
@@ -218,8 +232,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     Object.assign(eyes, { focused: true, visible: true, front: true });
     pull();
     copy.status = { loaded: true, filled: true, caughtUp: true };
-    sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
-    setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
+    setCopyRuntimeForTests(runtimeForLink(link, reading));
     root = createRoot(document.getElementById("root")!);
   });
   afterEach(async () => {
@@ -441,15 +454,16 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
 
   test("opened online at launch before the copy has loaded, then moved on: its old rows read nothing newer", async () => {
     copy.status = { loaded: false, filled: false, caughtUp: false };
-    setCopyRuntimeForTests(createCopyRuntime({
+    setCopyRuntimeForTests(runtimeForLink({
       ...link,
       // Messages wait for the copy to load; the list has its rows from the last launch.
       follow: (question, onAnswer) => {
+        if (question.ask === "window") return () => undefined;
         if (question.ask !== "messages") return link.follow(question, (answer) => onAnswer({ ...answer, complete: true }));
         copy.followers.set(JSON.stringify(question), onAnswer);
         return () => { copy.followers.delete(JSON.stringify(question)); };
       },
-    }, sideBySide));
+    }, reading));
     await arrives("a2", A, 2_000);
     await open(A);
     expect(seen).toEqual([]);
@@ -463,14 +477,6 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
     expect(server.unread(A)).toEqual(["a1", "a2"]);
   });
 
-  test("a held read counts no difference between the copy and the server", async () => {
-    await drop();
-    await open(A);
-    await open(null);
-    await reconnect();
-    await catchUp();
-    expect(Object.values(sideBySide.readRecord().days).reduce((sum, day) => sum + day.shortDiffs + day.longDiffs, 0)).toBe(0);
-  });
 
   for (const [name, away, back] of [
     ["the window is behind another app", { focused: false }, { focused: true }],
@@ -703,12 +709,7 @@ if (process.env.COMMA_THREAD_READS_TEST_CHILD !== "1") {
   });
 
   test("after a fall back to the server's own answers, offline too, a read is sent as before", async () => {
-    const clock = fakeClock();
-    sideBySide = createSideBySide({ store: null, now: clock.now, after: clock.after, flushAfterMs: 0 });
-    setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
-    sideBySide.compare({ key: "x", copyValue: 1, liveValue: 2, ready: true });
-    clock.advance(11_000);
-    expect(sideBySide.isFallenBack()).toBe(true);
+    setCopyRuntimeForTests(runtimeForLink(null, reading));
     await drop();
     const { conversationState } = await import("@/lib/conversation-state");
     void (await conversationState()).read(A, 1_000);

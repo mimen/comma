@@ -1,68 +1,108 @@
 import type { ConvexReactClient } from "convex/react";
 import { useCallback, useSyncExternalStore } from "react";
-import type { CopyRuntime } from "@/device-copy/boot";
-import type { CopyLink } from "@/device-copy/link";
-import type { Answer, CopyStatus, Question } from "@/device-copy/port";
-import type { CompareInput, SideBySide } from "@/device-copy/side-by-side";
+import type { FollowedQuestion, SearchQuestion } from "@/device-copy/from-server";
+import type { Answer } from "@/device-copy/port";
+import type { Connection, CopyRuntime, SearchOptions } from "@/device-copy/runtime";
+import { hasMessageCopyKey } from "./desktop-shell";
 import { isCaughtUp } from "./live-socket";
+import { signIn } from "./sign-in";
+import { clearRetiredKeys } from "./web-store";
 
-const IDLE: CopyStatus = { loaded: false, filled: false, caughtUp: false };
 const NOOP = () => undefined;
-const NO_SUBSCRIPTION = () => NOOP;
 
 let started = false;
-/** Whether it is known if this device has a copy. */
-let settled = false;
+let booting: Promise<void> | null = null;
 let runtime: CopyRuntime | null = null;
 const bootListeners = new Set<() => void>();
 
-const isAppRuntime = (): boolean =>
-  typeof document !== "undefined"
-  || (typeof navigator !== "undefined" && navigator.product === "ReactNative")
+const isNative = (): boolean =>
+  (typeof navigator !== "undefined" && navigator.product === "ReactNative")
   || "HermesInternal" in globalThis
   || "__turboModuleProxy" in globalThis;
 
-/** Starts the device copy on first reader/mount while keeping its runtime in a deferred chunk. */
-export function startCopyNow(): void {
-  if (started || !isAppRuntime()) return;
-  started = true;
-  void import("@/device-copy/boot")
-    .then(({ bootCopy }) => bootCopy())
-    .then((next) => {
-      if (!next) return;
-      runtime = next;
-      for (const fn of bootListeners) fn();
-    })
-    .catch(NOOP)
-    .finally(() => {
-      settled = true;
-      if (!runtime) for (const fn of bootListeners) fn();
-    });
+const later = (ms: number, run: () => void) => {
+  const timer = setTimeout(run, ms);
+  return () => clearTimeout(timer);
+};
+
+type ConnectedClient = Pick<ConvexReactClient, "connectionState" | "subscribeToConnectionState">;
+
+/** The browser hears of a lost network before the connection does. */
+export const isConnected = (client: Pick<ConvexReactClient, "connectionState">): boolean =>
+  isCaughtUp(client.connectionState()) && (typeof navigator === "undefined" || navigator.onLine !== false);
+
+export const connectionOf = (client: ConnectedClient): Connection => ({
+  connected: () => signIn.state() === "answered" && isConnected(client),
+  onChange: (listener) => {
+    // Convex also calls for every request on its way.
+    const connected = () => signIn.state() === "answered" && isConnected(client);
+    let was = connected();
+    const run = () => {
+      const now = connected();
+      if (now === was) return;
+      was = now;
+      listener();
+    };
+    const stop = client.subscribeToConnectionState(run);
+    const stopSignIn = signIn.subscribe(run);
+    const page = typeof window === "undefined" || typeof window.addEventListener !== "function" ? null : window;
+    for (const event of ["online", "offline"]) page?.addEventListener(event, run);
+    return () => {
+      stop();
+      stopSignIn();
+      for (const event of ["online", "offline"]) page?.removeEventListener(event, run);
+    };
+  },
+});
+
+function swap(next: CopyRuntime | null): void {
+  runtime?.dispose();
+  runtime = next;
+  for (const listener of [...bootListeners]) listener();
 }
 
-export const getCopyLink = (): CopyLink | null => runtime?.getLink() ?? null;
-export const isCopyCaughtUp = (): boolean => runtime?.getStatus().caughtUp ?? false;
-export const isCopyReady = (): boolean => runtime !== null && runtime.getStatus().filled && !runtime.isSetAside();
+/**
+ * Starts answering on the first reader. The copy itself loads in a deferred chunk; where there can't be one, or it
+ * won't start, the server answers instead.
+ */
+export function startCopyNow(): void {
+  if (started || !(typeof document !== "undefined" || isNative())) return;
+  started = true;
+  if (!isNative()) clearRetiredKeys();
+  booting = Promise.all([
+    import("./identity"),
+    import("@/device-copy/runtime"),
+  ]).then(([{ convexClient }, { startReading }]) => {
+    const mine = startReading(convexClient, { connection: connectionOf(convexClient), after: later });
+    if (!isNative() && !hasMessageCopyKey()) {
+      mine.attach(null);
+      swap(mine);
+      return;
+    }
+    swap(mine);
+    import("@/device-copy/boot").then(({ bootCopy }) => bootCopy(convexClient)).then((link) => mine.attach(link), (error: unknown) => {
+      console.warn(`[comma] no device copy: ${error instanceof Error ? error.message : String(error)}`);
+      mine.attach(null);
+    });
+    // Without the client nothing in the app has started, and its provider has already said so.
+  }).catch(NOOP);
+}
 
-function subscribeState(listener: () => void): () => void {
+/** Subscribes to the runtime, now or once it has started. */
+function whenRunning(subscribe: (running: CopyRuntime) => () => void, listener: () => void): () => void {
   startCopyNow();
-  let unsubRuntime = runtime?.subscribeState(listener) ?? null;
+  let stop = runtime ? subscribe(runtime) : NOOP;
   const onBoot = () => {
-    unsubRuntime?.();
-    unsubRuntime = runtime?.subscribeState(listener) ?? null;
+    stop();
+    stop = runtime ? subscribe(runtime) : NOOP;
     listener();
   };
   bootListeners.add(onBoot);
   return () => {
     bootListeners.delete(onBoot);
-    unsubRuntime?.();
+    stop();
   };
 }
-
-export const useCopyLink = (): CopyLink | null => useSyncExternalStore(subscribeState, getCopyLink, () => null);
-export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeState, () => runtime?.getStatus() ?? IDLE, () => IDLE);
-export const useSideBySideFallenBack = (): boolean =>
-  useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
 /** The longest a search waits for the one before it, should that one never be answered. */
 const TURN_AT_MOST_MS = 1_000;
@@ -103,138 +143,101 @@ export function createTurns(): Turns {
   };
 }
 
-/**
- * The one way to ask the copy something that is not followed. Null when the server is to be asked instead: the copy isn't
- * ready, can't answer, or lacks something the server has told this page. A search `waits` for that, because the copy has it
- * a moment later. `inTurn` may hold the question back until it is its turn.
- */
-export async function askCopy(question: Question, waits: boolean, inTurn: (ask: () => Promise<Answer | null>) => Promise<Answer | null> = (ask) => ask()): Promise<Answer | null> {
-  const asked = runtime;
-  if (!asked || !isCopyReady() || !await asked.mayAsk(waits)) return null;
-  return await inTurn(async () => await asked.getLink()?.ask(question).catch(() => null) ?? null);
-}
-
-/** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
-export const onCopyState = subscribeState;
-
-/**
- * Runs `again` whenever a search has a better answer than the one it got: the copy was behind and has caught up, so a
- * message may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the
- * server may be out of reach. Searches are asked once, not followed, so without this one typed after a night asleep keeps
- * its old answer. Returns a function that stops it. It is here because the list needs it from the start, while the
- * searches themselves load with the screens that ask them.
- */
+/** Searches are one-shot. Re-run one when the copy catches up or the answering source changes. */
 export function onSearchOutdated(again: () => void): () => void {
   let ready = isCopyReady();
-  let behind = ready && !isCopyCaughtUp();
-  return subscribeState(() => {
-    const was = ready;
-    ready = isCopyReady();
-    const wasBehind = behind;
-    behind = ready && !isCopyCaughtUp();
-    if (was !== ready || (wasBehind && !behind)) again();
+  let current = runtime?.isCopyCurrent() ?? false;
+  return onCopyState(() => {
+    const nextReady = isCopyReady();
+    const nextCurrent = runtime?.isCopyCurrent() ?? false;
+    const changed = ready !== nextReady || (!current && nextCurrent);
+    ready = nextReady;
+    current = nextCurrent;
+    if (changed) again();
   });
 }
 
-/** Every query has the server's answer as of now. The browser can know of a lost network before the connection does. */
-export const isConnected = (client: Pick<ConvexReactClient, "connectionState">): boolean =>
-  isCaughtUp(client.connectionState()) && (typeof navigator === "undefined" || navigator.onLine !== false);
+/** The device's copy is whole, so it answers on every key and without a connection. */
+export const isCopyReady = (): boolean => runtime?.isCopyReady() ?? false;
 
-/**
- * Whether the screens may lack something the server has. They may while the copy has not caught up, and before a copy
- * has loaded, when they show the list saved at the last launch. The page learns of a lost connection before the copy's
- * own status does. Without a copy, while it first fills and after a fall back, the screens show the server's own answers.
- */
+const subscribeReady = (listener: () => void) => whenRunning((running) => running.subscribeState(listener), listener);
+export const useCopyReady = (): boolean => useSyncExternalStore(subscribeReady, isCopyReady, () => false);
+
+/** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
+export const onCopyState = subscribeReady;
+
+/** Whether the screens may lack something the server has (runtime.ts, `isCopyBehind`). */
 export function copyIsBehind(client: Pick<ConvexReactClient, "connectionState">): boolean {
-  if (!runtime) return started && !settled && !isConnected(client);
-  if (runtime.isFallenBack()) return false;
-  const { loaded, filled, caughtUp } = runtime.getStatus();
-  if (filled) return !caughtUp || !isConnected(client);
-  return !loaded && !isConnected(client);
+  const connected = () => isConnected(client);
+  return runtime ? runtime.isCopyBehind(connected) : started && !connected();
 }
 
-/** Every start shows the copy for a moment before the server has answered. Older than that, it has to say so. */
-const OLD_AFTER_MS = 3_000;
-let showing = 0;
-let oldTimer: ReturnType<typeof setTimeout>;
-let isOld = false;
-const oldListeners = new Set<() => void>();
-function setOld(next: boolean): void {
-  if (isOld === next) return;
-  isOld = next;
-  for (const fn of oldListeners) fn();
-}
-function onOld(run: () => void): () => void {
-  oldListeners.add(run);
-  return () => { oldListeners.delete(run); };
-}
-function countShowing(): () => void {
-  if (showing++ === 0) oldTimer = setTimeout(setOld, OLD_AFTER_MS, true);
-  return () => {
-    if (--showing > 0) return;
-    clearTimeout(oldTimer);
-    setOld(false);
-  };
-}
-const nothing = () => 0;
+/** Whether a copy may still put older rows on a screen that shows nothing yet. */
+export const copyIsLoading = (): boolean => runtime?.isCopyLoading() ?? started;
 
-/** Called by whatever shows rows, with whether they are the copy's. While the copy is behind, they count as old. */
-export function useShowsCopy(shows: boolean): void {
-  const { caughtUp } = useCopyStatus();
-  useSyncExternalStore(shows && !caughtUp ? countShowing : NO_SUBSCRIPTION, nothing, nothing);
-}
+/** False once it is known that this device keeps no copy. */
+export const hasCopy = (): boolean => runtime?.hasCopy() ?? started;
 
-/** Whether something on screen comes from a copy that is behind, connected or not. The offline bar says so. */
-export const useOldOnScreen = (): boolean => useSyncExternalStore(onOld, () => isOld, () => false);
-
-/** Whether there is a copy that has not said yet how far it is: its rows may still replace what a screen shows, with older ones. */
-export function copyIsLoading(): boolean {
-  if (!runtime || runtime.isFallenBack()) return false;
-  const { loaded, filled } = runtime.getStatus();
-  return !loaded && !filled;
-}
-
-/** Follows one question on the device copy via useSyncExternalStore (zero useEffects). */
-export function useCopyFollow(question: Question | null): Answer | null {
+/** The answer to a question, kept current, from the device's copy or from the server while there is no whole copy. */
+export function useAnswer(question: FollowedQuestion | null): Answer | null {
   const key = question ? JSON.stringify(question) : null;
-  const subscribe = useCallback((listener: () => void) => {
-    if (!key) return NOOP;
-    startCopyNow();
-    let unsubFollow = runtime?.subscribeFollow(key, listener) ?? null;
-    const onBoot = () => {
-      unsubFollow?.();
-      unsubFollow = runtime?.subscribeFollow(key, listener) ?? null;
-      listener();
-    };
-    bootListeners.add(onBoot);
-    return () => {
-      bootListeners.delete(onBoot);
-      unsubFollow?.();
-    };
-  }, [key]);
+  const subscribe = useCallback((listener: () => void) =>
+    key ? whenRunning((running) => running.subscribeFollow(key, listener), listener) : NOOP, [key]);
   const snapshot = useCallback(() => (key ? runtime?.getFollow(key) ?? null : null), [key]);
   return useSyncExternalStore(subscribe, snapshot, () => null);
 }
 
-/** Compares copy vs live answer when ready and caught up; returns true when the screen should display the copy. */
-export function shouldUseCopy(input: Omit<CompareInput, "ready"> & { ready?: boolean }): boolean {
-  return runtime ? runtime.shouldUseCopy(input) : true;
+/** Whether what a question shows may be old, for longer than a start or a reconnect takes. */
+export function useIsOld(question?: FollowedQuestion): boolean {
+  const key = question && JSON.stringify(question);
+  return useSyncExternalStore(subscribeReady, () => runtime?.isOld(key) ?? false, () => false);
+}
+
+/**
+ * The same outside React, for a question asked on a gesture. An answer that is already there comes before this returns,
+ * and a refused one never comes.
+ */
+export function followAnswer(question: FollowedQuestion, onAnswer: (answer: Answer) => void, onError?: () => void): () => void {
+  const key = JSON.stringify(question);
+  let last: Answer | null = null;
+  const tell = () => {
+    let answer: Answer | null = null;
+    try {
+      answer = runtime?.getFollow(key) ?? null;
+    } catch {
+      onError?.();
+      return;
+    }
+    if (answer === null || answer === last || !answer.complete) return;
+    last = answer;
+    onAnswer(answer);
+  };
+  const stop = whenRunning((running) => running.subscribeFollow(key, tell), tell);
+  let watching = true;
+  queueMicrotask(() => { if (watching) tell(); });
+  return () => { watching = false; stop(); };
+}
+
+export async function askSearch(question: SearchQuestion, options?: SearchOptions): Promise<Answer> {
+  startCopyNow();
+  if (!runtime) await booting;
+  return runtime ? await runtime.search(question, options) : { value: null, complete: false };
+}
+
+/** Resolves once the answers include everything this page has heard from the server so far. */
+export async function answersSettled(): Promise<void> {
+  await runtime?.settled();
 }
 
 export function setCopyRuntimeForTests(next: CopyRuntime | null): void {
-  runtime?.dispose();
   started = true;
-  settled = true;
-  runtime = next;
-  for (const fn of bootListeners) fn();
+  swap(next);
 }
 
 export function resetCopyForTests(): void {
-  runtime?.dispose();
   started = false;
-  settled = false;
-  runtime = null;
-  for (const fn of bootListeners) fn();
+  booting = null;
+  swap(null);
 }
 
 /** Wipes the encrypted thumbnail cache alongside a device-copy wipe or revocation. */
@@ -243,12 +246,9 @@ export function clearCopyThumbnails(): Promise<void> {
     .then(({ clearThumbnailCache }) => clearThumbnailCache())
     .catch(() => undefined);
 }
-
 /** Drops the kept thumbnails of messages that were deleted or unsent. */
 export function dropCopyThumbnails(guids: readonly string[]): Promise<void> {
   return import("@/device-copy/thumbnail-cache")
     .then(({ sharedThumbnailCache }) => sharedThumbnailCache().drop(guids))
     .catch(() => undefined);
 }
-
-export type { CopyLink, SideBySide };

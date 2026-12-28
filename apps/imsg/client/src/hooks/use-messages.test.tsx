@@ -1,15 +1,26 @@
 import { expect, test } from "bun:test";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
-import { getFunctionName, type FunctionReference, type FunctionReturnType } from "convex/server";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 
-import type { messageWindow, MessageWindowArgs } from "../lib/history-api";
+type MessageWindowArgs = {
+  conversationId: ConversationId;
+  before?: number;
+  after?: number;
+  around?: number;
+};
 
 import { useMessageWindow } from "./use-message-window";
 
-type Rows = FunctionReturnType<typeof messageWindow>;
+import type { ConversationId } from "@shared/types";
+import { serverAnswers } from "@/device-copy/from-server";
+import { runtimeForLink } from "@/device-copy/fakes";
+import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
+import type { ConvexMessage } from "@/lib/convex-adapters";
+
+type Rows = ConvexMessage[];
 function row(date: number, guid = `m-${date}`): Rows[number] {
   return {
     _id: guid as Rows[number]["_id"], _creationTime: date, guid,
@@ -27,7 +38,6 @@ test("anchored history subscribes, pages once per direction, preserves local sen
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const listeners = new Set<() => void>();
   const snapshots = new Map<string, Rows>();
-  const queries: Array<{ name: string; args: MessageWindowArgs; resolve: (rows: Rows) => void }> = [];
   const subscriptions: Array<{ name: string; args: MessageWindowArgs }> = [];
   const client = {
     watchQuery: (ref: FunctionReference<"query">, args: MessageWindowArgs) => {
@@ -37,13 +47,15 @@ test("anchored history subscribes, pages once per direction, preserves local sen
         localQueryResult: () => snapshots.get(JSON.stringify(args)), journal: () => undefined,
       };
     },
-    query: (ref: FunctionReference<"query">, args: MessageWindowArgs) => new Promise<Rows>((resolve) => {
-      queries.push({ name: getFunctionName(ref), args, resolve });
-    }),
   } as unknown as ConvexReactClient;
+  setCopyRuntimeForTests(runtimeForLink(null, { server: serverAnswers(client) }));
+  const finish = (args: MessageWindowArgs, rows: Rows) => {
+    snapshots.set(JSON.stringify(args), rows);
+    for (const callback of listeners) callback();
+  };
   let result: ReturnType<typeof useMessageWindow> | undefined;
   function Thread({ conversationId = "one", around = 50 }: { conversationId?: string; around?: number }) {
-    result = useMessageWindow(conversationId as Rows[number]["conversationId"], { guid: `anchor-${around}`, dateCreated: around });
+    result = useMessageWindow(conversationId as ConversationId, { guid: `anchor-${around}`, dateCreated: around });
     return createElement("div", null, result.messages.map((m) => m.guid).join(","));
   }
   const root = createRoot(globalThis.document.getElementById("history-root")!);
@@ -63,8 +75,9 @@ test("anchored history subscribes, pages once per direction, preserves local sen
     expect(result?.hasNewer).toBe(true);
     expect(subscriptions.every((q) => q.name === "comma/history:messageWindow")).toBe(true);
     await act(async () => { result?.loadOlder(); result?.loadOlder(); result?.loadNewer(); result?.loadNewer(); });
-    expect(queries.map((q) => ({ ...q.args, conversationId: String(q.args.conversationId) }))).toEqual([{ conversationId: "one", before: 11 }, { conversationId: "one", after: 90 }]);
-    await act(async () => { queries[0].resolve([row(1)]); queries[1].resolve([row(100)]); });
+    const one = "one" as ConversationId;
+    expect(subscriptions.slice(1).map((q) => q.args)).toEqual([{ conversationId: one, before: 11 }, { conversationId: one, after: 90 }]);
+    await act(async () => { finish({ conversationId: "one" as ConversationId, before: 11 }, [row(1)]); finish({ conversationId: "one" as ConversationId, after: 90 }, [row(100)]); });
     expect(result?.messages[0].guid).toBe("m-1");
     expect(result?.messages.at(-1)?.guid).toBe("m-100");
     expect(result?.hasMore).toBe(false);
@@ -77,10 +90,10 @@ test("anchored history subscribes, pages once per direction, preserves local sen
     expect(result?.messages.some((m) => m.guid === "m-1")).toBe(true);
     expect(result?.messages.some((m) => m.guid === "temp-own")).toBe(true);
     await act(async () => { result?.loadOlder(); });
-    const stale = queries.at(-1)!;
+    const stale = subscriptions.at(-1)!;
     await render("two", 0);
     expect(result?.messages).toEqual([]);
-    await act(async () => { stale.resolve([row(-10)]); });
+    await act(async () => { finish(stale.args, [row(-10)]); });
     expect(result?.messages).toEqual([]);
     await publish([row(0, "two-anchor")], "two", 0);
     expect(result?.messages.map((m) => m.guid)).toEqual(["two-anchor"]);
@@ -88,6 +101,7 @@ test("anchored history subscribes, pages once per direction, preserves local sen
     expect(result?.messages).toEqual([]);
   } finally {
     await act(async () => { root.unmount(); });
+    resetCopyForTests();
     expect(listeners.size).toBe(0);
     Object.assign(globalThis, globals);
     dom.window.close();

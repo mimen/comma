@@ -12,7 +12,8 @@ export type ToWorker =
   | { type: "ask"; id: number; question: Question }
   | { type: "act"; id: number; act: Act }
   | { type: "follow"; id: number; question: Question }
-  | { type: "unfollow"; id: number };
+  | { type: "unfollow"; id: number }
+  | { type: "settle"; id: number };
 
 export type FromWorker =
   | { type: "query" | "mutate" | "watch_log"; id: number; name: string; args: Record<string, unknown> }
@@ -26,8 +27,8 @@ export type FromWorker =
   | { type: "erased" }
   /** Attachments, by guid, whose message was deleted or unsent. */
   | { type: "photos_gone"; guids: readonly string[] }
-  /** The copy can't run here, so nothing should wait for it. `neverOpens`: the database said so three times in a row. */
-  | { type: "unavailable"; message: string; neverOpens?: boolean };
+  /** The copy cannot answer yet. The server answers while the worker retries. */
+  | { type: "unavailable"; message: string };
 
 /** Splits an answer that is a list, or holds one, into its rows and the rest. */
 export function rowsOf(value: unknown): { rows: { _id: string }[]; rest: unknown } | null {

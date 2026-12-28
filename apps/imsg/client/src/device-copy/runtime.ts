@@ -1,208 +1,529 @@
+/**
+ * Decides who answers the app's questions, in one place, so a screen follows a question and never asks who spoke.
+ *
+ * The device's copy answers whenever it is whole. Until then the server does (from-server.ts): in a browser tab, which
+ * keeps no copy; while the shell is slow to hand over the key; during a first fill; and after the copy was erased. It
+ * also answers for a copy that stays behind while connected, or that no longer says anything.
+ *
+ * What is on screen never goes back in time. A copy takes over from the server only once it has caught up with everything
+ * the server had said by then, and an answer stays on screen until the next source has a better one. While what is on
+ * screen may be old, `isOld` says so.
+ */
+import { serverAnswers, type FollowedQuestion, type ReadingClient, type SearchQuestion, type ServerAnswers } from "./from-server";
+import type { Answer } from "./port";
 import type { CopyLink } from "./link";
 import type { Place } from "./place";
-import type { Answer, CopyStatus, Question } from "./port";
-import type { CompareInput, SideBySide } from "./side-by-side";
+
+export type { CopyLink } from "./link";
+
+/** A stored copy answers well inside this. One that hasn't is stuck on its key or its disk, so the server is asked too. */
+export const COPY_GRACE_MS = 500;
+/** How long a copy may leave a question, or stay behind while connected, before the server is asked instead. */
+export const COPY_PATIENCE_MS = 3_000;
+/** A copy with nothing new to say and one that died look the same, so it is asked for a sign of life this often. */
+export const COPY_PING_MS = 60_000;
+/** Answered from memory, connected or not. */
+const PING: FollowedQuestion = { ask: "conversation", conversationId: "" };
+
+/** The page's own connection to the server. */
+export interface Connection {
+  /** Connected, and everything asked for has been answered since. */
+  connected(): boolean;
+  onChange(run: () => void): () => void;
+}
+
+export interface RuntimeDeps {
+  readonly server: ServerAnswers;
+  readonly connection: Connection;
+  /** Runs once, later. Returns a function that cancels it. */
+  readonly after: (ms: number, run: () => void) => () => void;
+}
+
+/** Keeps the runtime and server adapter behind the same deferred import on the web. */
+export function startReading(client: ReadingClient, deps: Pick<RuntimeDeps, "connection" | "after">): CopyRuntime {
+  return createCopyRuntime({ ...deps, server: serverAnswers(client) });
+}
+
+export interface SearchOptions {
+  readonly onAskServer?: () => void;
+  readonly cancelled?: () => boolean;
+  readonly inTurn?: (ask: () => Promise<Answer | null>) => Promise<Answer | null>;
+}
 
 export interface CopyRuntime {
-  getLink(): CopyLink | null;
-  getStatus(): CopyStatus;
-  isFallenBack(): boolean;
+  /** The device's copy, once it runs, or null when this device can't have one. */
+  attach(link: CopyLink | null): void;
+  /** The copy is whole and answering. */
+  isCopyReady(): boolean;
+  isCopyCurrent(): boolean;
+  /** This device has a copy, or may yet have one. */
+  hasCopy(): boolean;
+  /** There may be a copy that has not said yet how far it is, whose older rows are what comes on screen first. */
+  isCopyLoading(): boolean;
   /**
-   * Whether the copy may be asked something now. If not, because the server has answered with something it doesn't have yet,
-   * the server's answer is to be waited for. Without a connection this waits for what the copy is just taking in, and with
-   * `waits` also with one: a search is asked at every key, and the copy has the change sooner than the server has searched.
+   * The screens may lack something the server has: they show a copy that has not caught up, or wait for one without a
+   * connection. Without a copy, while it first fills and once the server has answered for it, they show the server's own.
    */
-  mayAsk(waits?: boolean): Promise<boolean>;
-  /** Fallen back, or left behind for now. The server answers instead, with a connection and without. */
-  isSetAside(): boolean;
+  isCopyBehind(connected: () => boolean): boolean;
+  /** What a question shows may be old, and has been for longer than a start or a reconnect takes. */
+  isOld(key?: string): boolean;
   subscribeState(listener: () => void): () => void;
+  /** Follows a question, given as its JSON, for as long as anyone listens. */
   subscribeFollow(key: string, listener: () => void): () => void;
+  /** Its latest answer, null before the first. Throws what the server refused it with, as Convex's own hooks do. */
   getFollow(key: string): Answer | null;
-  shouldUseCopy(input: Omit<CompareInput, "ready"> & { ready?: boolean }): boolean;
+  search(question: SearchQuestion, options?: SearchOptions): Promise<Answer>;
+  /** Resolves once the answers include everything this page has heard from the server so far. */
+  settled(): Promise<void>;
   dispose(): void;
 }
 
+type Source = "waiting" | "copy" | "convex";
+
 interface Slot {
-  /** What the server had told this page when the question was first asked, if that may matter to it. */
-  after: Place | null;
+  readonly key: string;
+  readonly question: FollowedQuestion;
+  readonly listeners: Set<() => void>;
+  readonly after: Place | null;
+  readonly hadLink: boolean;
+  /** What is on screen. It outlives the source it came from until the next one has something. */
   answer: Answer | null;
-  listeners: Set<() => void>;
+  showsCopy: boolean;
+  error: Error | null;
+  /** The server has answered all of it since it was last asked, so `answer` is as current as the connection. */
+  live: boolean;
+  /** Why the server won't answer. It reaches the screen only when there is no copy to show instead. */
+  refused: Error | null;
+  /** "settling" is between the two: the server has stopped, and the copy isn't known to have caught up with it yet. */
+  from: "copy" | "settling" | "convex" | null;
+  /** The server's latest answer, and the copy's while it stands in for what the server hasn't said. */
+  said: Answer | null;
+  held: Answer | null;
   stop: (() => void) | null;
+  stopStandIn: (() => void) | null;
+  stopPatience: (() => void) | null;
 }
 
-/** The longest anything that isn't followed waits for the copy. */
-const WAIT_AT_MOST_MS = 2_000;
-
-function sideBySideKeyOf(followKey: string): string | null {
-  try {
-    const q = JSON.parse(followKey) as Question;
-    switch (q.ask) {
-      case "conversations": return "conversations";
-      case "emailThreads": return "emailThreads";
-      case "conversation": return `conversation:${q.conversationId}`;
-      case "messages": return `messages:${q.conversationId}:${q.count}`;
-      case "window": return q.around !== undefined ? `window:${q.conversationId}:${q.around}` : null;
-      default: return null;
-    }
-  } catch {
-    return null;
-  }
+/** The first pages of a list from the server, and below them the rows only the copy has so far. */
+function joinedList(said: Answer, held: Answer): Answer {
+  if (!Array.isArray(said.value) || !Array.isArray(held.value)) return said;
+  const rows = said.value as { _id: string }[];
+  const listed = new Set(rows.map((row) => row._id));
+  return { value: [...rows, ...(held.value as { _id: string }[]).filter((row) => !listed.has(row._id))], complete: false };
 }
 
-/** The copy says how far it is a moment before its rows reach the page. Between two messages in a busy second there has to be room for it. */
-const ROWS_MS = 250;
-
-export function createCopyRuntime(link: CopyLink, sideBySide: SideBySide | null, connected: () => boolean = () => false, onDispose?: () => void): CopyRuntime {
-  let status: CopyStatus = link.status();
-  const stateListeners = new Set<() => void>();
-  const follows = new Map<string, Slot>();
-
-  const emit = (set: Set<() => void>) => {
-    for (const fn of set) fn();
-  };
-  const isFallenBack = () => sideBySide?.isFallenBack() ?? false;
-  /** For good after a lasting difference, or for as long as the copy is behind or in doubt. A lost connection doesn't change that. */
-  const isSetAside = () => isFallenBack() || (sideBySide?.isLeftBehind() ?? false);
-  /** The server has answered since the copy was last level with it. What a screen has from it is newer, also once the connection is gone. */
-  let answeredSince = false;
+export function createCopyRuntime({ server, connection, after }: RuntimeDeps): CopyRuntime {
+  let link: CopyLink | null = null;
+  let filled = false;
+  let erased = false;
+  let source: Source = "waiting";
+  let noCopy = false;
+  let late = false;
+  /** The copy left a question unanswered. Its next sign of life clears this. */
+  let silent = false;
+  /** The server's answers are on screen, so a copy behind them may not replace them. */
+  let serverSpoke = false;
   /**
-   * Whether the copy may answer a question that was first asked when the server had told `after`. Not while the server is
-   * ahead of it: a conversation opened now could show a message that is already gone from the list beside it. What was on
-   * screen before stays. Without a connection the copy is all there is, once it has taken in what it was told before that.
+   * What the server said since the copy last answered. A question asked again may not fall back on an older copy, where a
+   * message deleted since would be back. Not kept where no copy will ever take over.
    */
-  const mayAnswer = (after: Place | null): boolean => {
-    if (isSetAside()) return false;
-    if (connected() && answeredSince && !status.caughtUp) return false;
-    if (after === null || (link.hasTaken?.(after) ?? true)) return true;
-    return !connected() && !(link.isArriving?.() ?? false);
+  const remembered = new Map<string, Answer>();
+  /** Counts take-overs; the copy's answers are followed only once the latest one has settled. */
+  let takeover = 0;
+  let settling = false;
+  let taken: Promise<void> = Promise.resolve();
+  let disposed = false;
+  let stopStatus: (() => void) | null = null;
+  let stopErase: (() => void) | null = null;
+  const stateListeners = new Set<() => void>();
+  const slots = new Map<string, Slot>();
+
+  const emit = (listeners: ReadonlySet<() => void>) => { for (const listener of [...listeners]) listener(); };
+
+  const isFilled = () => !erased && (link?.status().filled ?? false);
+  const isBehind = () => isFilled() && (!link!.status().caughtUp || !hasTaken(link!.told?.() ?? null));
+  const hasTaken = (place: Place | null) => place === null || (link?.hasTaken?.(place) ?? true);
+  const neededFor = (question: FollowedQuestion) =>
+    "conversationId" in question && link?.concerns?.(question.conversationId) === false ? null : link?.told?.() ?? null;
+  // A question opened just after the page heard a deletion waits for that change. Triage of another conversation
+  // cannot affect it, and an offline copy that needs a connection has already given its best answer.
+  const canAnswer = (slot: Slot) => hasTaken(slot.hadLink ? slot.after : neededFor(slot.question)) ||
+    (!connection.connected() && !(link?.isArriving?.() ?? false));
+
+  /** Whether something has been so for COPY_PATIENCE_MS without a break. */
+  const lasting = (is: () => boolean) => {
+    let stop: (() => void) | null = null;
+    const state = {
+      lasted: false,
+      check() {
+        if (!is()) {
+          stop?.();
+          stop = null;
+          state.lasted = false;
+        } else if (!state.lasted) {
+          stop ??= after(COPY_PATIENCE_MS, () => {
+            stop = null;
+            state.lasted = true;
+            refresh();
+          });
+        }
+      },
+      stop: () => stop?.(),
+    };
+    return state;
   };
-  const toldNow = () => link.told?.() ?? null;
-  /** What a question first asked now waits for: nothing, if none of what the copy lacks can show in the conversation it is about. */
-  const waitsFor = (key: string): Place | null => {
-    const question = JSON.parse(key) as Question;
-    return "conversationId" in question && question.conversationId !== undefined && link.concerns?.(question.conversationId) === false ? null : toldNow();
+  /** Connected and still behind. The time without a connection doesn't count: a copy gets its chance to catch up. */
+  const stuck = lasting(() => connection.connected() && isBehind());
+  const cutOff = lasting(() => !connection.connected() || isBehind());
+
+  const choose = (): Source => {
+    const status = link?.status();
+    if (!erased && status?.filled && !silent) return !isBehind() || !(serverSpoke || stuck.lasted) ? "copy" : "convex";
+    return noCopy || late || silent || status?.loaded ? "convex" : "waiting";
   };
 
-  const attach = (key: string, slot: Slot) => {
-    slot.stop = link.follow(JSON.parse(key) as Question, (answer) => {
-      slot.answer = answer;
-      emit(slot.listeners);
-    });
-  };
-  /** Asks the copy what was held back, once it may answer. */
-  const attachFollows = () => {
-    for (const [key, slot] of follows) if (!slot.stop && mayAnswer(slot.after)) attach(key, slot);
-  };
-  const detachFollows = () => {
-    for (const slot of follows.values()) {
-      slot.stop?.();
-      slot.stop = null;
-      slot.answer = null;
-      emit(slot.listeners);
-    }
-  };
-
-  /** Counts how long the server has been ahead. A lost connection ends that, and the next one starts it anew. */
-  const watchBehind = () => {
-    if (answeredSince && !status.caughtUp && connected()) sideBySide?.behind(() => connected() && !status.caughtUp);
-  };
-
-  // A copy that is slow to take something in, on a busy disk or in a burst of messages, may differ without being wrong.
-  sideBySide?.countWhile(() => (link.levelFor?.() ?? ROWS_MS) >= ROWS_MS);
-
-  const stopStatus = link.onStatus(() => {
-    const last = status;
-    status = link.status();
-    if (status === last) {
-      watchBehind();
-      return attachFollows();
-    }
-    if (status.caughtUp) {
-      answeredSince = false;
-      sideBySide?.caughtUp();
-    }
-    // A copy that starts over or falls behind may never be compared again, so what differed before no longer counts.
-    if (!status.caughtUp) sideBySide?.setReady(false);
-    attachFollows();
-    emit(stateListeners);
-    for (const slot of follows.values()) emit(slot.listeners);
+  /** What the work comes to, or null if it fails or takes too long. */
+  const soon = <T>(work: Promise<T>) => new Promise<T | null>((resolve) => {
+    const stop = after(COPY_PATIENCE_MS, () => resolve(null));
+    const done = (value: T | null) => { stop(); resolve(value); };
+    work.then(done, () => done(null));
   });
 
-  const stopSideBySide = sideBySide?.subscribe(() => {
-    if (isFallenBack()) detachFollows();
-    else attachFollows();
+  const show = (slot: Slot, answer: Answer | null, error: Error | null = null, showsCopy = false) => {
+    slot.answer = answer;
+    slot.showsCopy = showsCopy;
+    slot.error = error;
+    emit(slot.listeners);
+  };
+
+  const giveUpOnCopy = () => {
+    silent = true;
+    refresh();
+  };
+
+  const letGo = (slot: Slot) => {
+    slot.stop?.();
+    slot.stopStandIn?.();
+    slot.stopPatience?.();
+    slot.stop = slot.stopStandIn = slot.stopPatience = null;
+    slot.said = slot.held = slot.refused = null;
+    slot.live = false;
+  };
+
+  /**
+   * The connection can drop after the server has answered some questions and before the copy has caught up. What the server
+   * never got to then comes from the copy, instead of waiting for a network that isn't there.
+   */
+  const standIn = (slot: Slot) => {
+    if (slot.from !== "convex" || slot.stopStandIn || slot.said?.complete || !isFilled() || !canAnswer(slot)) return;
+    slot.stopStandIn = link!.follow(slot.question, (answer) => {
+      if (!slot.stopStandIn || !answer.complete) return;
+      slot.held = answer;
+      show(slot, slot.said ? joinedList(slot.said, answer) : answer, null, true);
+      if (silent) {
+        silent = false;
+        refresh();
+      }
+    });
+  };
+
+  const followServer = (slot: Slot) => {
+    const before = remembered.get(slot.key);
+    if (before && !slot.answer) {
+      slot.said = before;
+      show(slot, before);
+    }
+    // If the copy already showed more of the inbox, the server must answer at least that much on handoff.
+    const question = slot.question.ask === "emailThreads" && Array.isArray(slot.answer?.value)
+      ? { ...slot.question, count: Math.max(slot.question.count ?? 0, slot.answer.value.length) } : slot.question;
+    slot.stop = server.follow(question, (answer) => {
+      if (slot.from !== "convex") return;
+      serverSpoke = true;
+      // Part of a list says less than the whole one it said before.
+      if (!answer.complete && (slot.said?.complete || slot.answer?.complete)) return;
+      slot.said = answer;
+      slot.refused = null;
+      const news = answer.complete && !slot.live;
+      if (answer.complete) {
+        slot.live = true;
+        if (!noCopy) remembered.set(slot.key, answer);
+        slot.stopStandIn?.();
+        slot.stopStandIn = slot.held = null;
+      }
+      show(slot, slot.held ? joinedList(answer, slot.held) : answer, null, slot.held !== null);
+      if (news) emit(stateListeners);
+    }, (error) => {
+      if (slot.from !== "convex") return;
+      slot.refused = error;
+      slot.live = false;
+      surface(slot);
+    });
+    standIn(slot);
+  };
+
+  /** A refusal is an error screen, unless a whole copy still has something to show. An erased one doesn't. */
+  const surface = (slot: Slot) => {
+    if (slot.refused && slot.error !== slot.refused && (!isFilled() || (silent && !slot.answer))) {
+      show(slot, null, slot.refused);
+    }
+  };
+
+  const discardCopyAnswers = () => {
+    for (const slot of slots.values()) {
+      if (slot.showsCopy) show(slot, slot.said ?? { value: null, complete: false });
+    }
+  };
+
+  const followCopy = (slot: Slot) => {
+    slot.stop = link!.follow(slot.question, (answer) => {
+      // An answer with a gap is not shown: the copy says next that it isn't whole, and the server takes over.
+      if (slot.from !== "copy" || !answer.complete) return;
+      slot.stopPatience?.();
+      slot.stopPatience = null;
+      show(slot, answer, null, true);
+    });
+  };
+
+  /** Points a slot at the current source. Its last answer stays until that source has one. */
+  const aim = (slot: Slot) => {
+    const from = source === "convex" ? "convex" : !link ? null : settling ? "settling" : "copy";
+    if (slot.from === from) {
+      surface(slot);
+      if (from === "copy" && !slot.stop && canAnswer(slot)) followCopy(slot);
+      return standIn(slot);
+    }
+    letGo(slot);
+    slot.from = from;
+    if (from === "convex") return followServer(slot);
+    if (from === null) return;
+    slot.stopPatience = after(COPY_PATIENCE_MS, giveUpOnCopy);
+    if (from === "copy" && canAnswer(slot)) followCopy(slot);
+  };
+
+  const aimAll = () => { for (const slot of [...slots.values()]) aim(slot); };
+
+  /** Resolves once every slot follows the copy, or once another change of source has overruled this one. */
+  const takeOver = async (next: CopyLink, mine: number): Promise<void> => {
+    const settled = await soon(next.settled().then(() => true));
+    if (disposed || mine !== takeover) return;
+    settling = false;
+    if (!settled || isBehind()) return giveUpOnCopy();
+    remembered.clear();
+    aimAll();
+  };
+
+  function refresh(): void {
+    if (disposed) return;
+    stuck.check();
+    cutOff.check();
+    const next = choose();
+    if (next !== source) {
+      const mine = ++takeover;
+      // The server's answers stop here. Whatever the page heard by now has already been passed on to the copy, so once
+      // that is settled the copy is at or past everything on screen.
+      settling = next === "copy" && serverSpoke;
+      source = next;
+      if (next === "copy") serverSpoke = false;
+      taken = settling ? takeOver(link!, mine) : Promise.resolve();
+    }
+    aimAll();
     emit(stateListeners);
-  }) ?? null;
+  }
+
+  const stopGrace = after(COPY_GRACE_MS, () => {
+    late = true;
+    refresh();
+  });
+
+  const stopConnection = connection.onChange(refresh);
+
+  let stopPing = () => {};
+  /**
+   * Finds out that a copy died, or that one given up on was only slow. It takes two misses in a row: right after the
+   * machine slept, the wait can end before the answer that was there is read.
+   */
+  const ping = () => {
+    stopPing = after(COPY_PING_MS, () => {
+      const asked = link;
+      if (!asked || !(silent || source === "copy")) return ping();
+      void (async () => await soon(asked.ask(PING)) ?? await soon(asked.ask(PING)))().then((sign) => {
+        if (disposed) return;
+        if (asked === link && (sign ? silent : source === "copy")) {
+          silent = !sign;
+          refresh();
+        }
+        ping();
+      });
+    });
+  };
+  ping();
+
+  const drop = (slot: Slot) => {
+    if (slot.listeners.size > 0 || slots.get(slot.key) !== slot) return;
+    letGo(slot);
+    slots.delete(slot.key);
+    emit(stateListeners);
+  };
+
+  const noSearch: Answer = { value: null, complete: false };
+  function waitForPlace(asked: CopyLink, place: Place | null, current = false): Promise<boolean> {
+    const ready = () => asked === link && isFilled() && hasTaken(place) && (!current || asked.status().caughtUp);
+    if (ready()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const finish = (took: boolean) => { stopStatus(); stopTimer(); resolve(took); };
+      const stopStatus = asked.onStatus(() => {
+        if (ready()) finish(true);
+      });
+      const stopTimer = after(COPY_PATIENCE_MS, () => finish(false));
+    });
+  }
+
+  async function askCopy(question: SearchQuestion): Promise<Answer | null> {
+    const asked = link;
+    if (!asked || !isFilled()) return null;
+    const place = neededFor({ ask: "conversations" });
+    if (!hasTaken(place) && (connection.connected() || asked.isArriving?.())) {
+      if (!await waitForPlace(asked, place)) return null;
+    }
+    const answer = await soon(asked.ask(question));
+    return answer?.complete && asked === link ? answer : null;
+  }
 
   return {
-    getLink: () => link,
-    getStatus: () => status,
-    isFallenBack,
-    isSetAside,
-    mayAsk: (waits = false) => new Promise((resolve) => {
-      const after = toldNow();
-      const isWorthWaiting = () => !mayAnswer(after) && !isSetAside() && (waits || !connected()) && (link.isArriving?.() ?? false);
-      if (!isWorthWaiting()) return resolve(mayAnswer(after));
-      const end = () => {
-        stop();
-        clearInterval(looking);
-        clearTimeout(atMost);
-        resolve(mayAnswer(after));
-      };
-      const look = () => { if (!isWorthWaiting()) end(); };
-      const stop = link.onStatus(look);
-      // With a connection nothing says that the copy has had its time, and every new change would give it more.
-      const looking = setInterval(look, 100);
-      const atMost = setTimeout(end, WAIT_AT_MOST_MS);
-    }),
+    attach(next) {
+      if (disposed) return next?.dispose?.();
+      stopStatus?.();
+      stopErase?.();
+      if (next !== link) link?.dispose?.();
+      erased = false;
+      link = next;
+      noCopy = next === null;
+      if (noCopy) remembered.clear();
+      filled = isFilled();
+      stopErase = next?.onErase?.(() => {
+        erased = true;
+        discardCopyAnswers();
+        refresh();
+      }) ?? null;
+      stopStatus = next ? next.onStatus(() => {
+        const wasFilled = filled;
+        const status = next.status();
+        filled = status.filled;
+        // Erasure is announced just before the worker reports an incomplete copy.
+        if (erased && !filled) erased = false;
+        if (!next.onErase && wasFilled && !filled) discardCopyAnswers();
+        if (filled && !wasFilled) silent = false;
+        refresh();
+      }) : null;
+      refresh();
+    },
+    isCopyReady: () => source === "copy" && isFilled(),
+    isCopyCurrent: () => source === "copy" && !settling && !isBehind(),
+    hasCopy: () => !noCopy,
+    isCopyLoading: () => !noCopy && !silent && !link?.status().loaded,
+    isCopyBehind(connected) {
+      if (noCopy) return false;
+      if (silent) return [...slots.values()].some((slot) => slot.answer?.complete && !slot.live);
+      // The server answers for a copy that is stuck, and what is on screen is its own once it has.
+      if (stuck.lasted && connected()) return [...slots.values()].some((slot) => !slot.live);
+      if (isFilled()) return isBehind() || !connected() || settling;
+      return !link?.status().loaded && !connected();
+    },
+    isOld(key) {
+      if (!cutOff.lasted) return false;
+      const isOld = (slot: Slot) => slot.answer?.value != null &&
+        (!connection.connected() || (slot.from === "convex" ? !slot.live : isBehind() || settling));
+      if (key === undefined) return [...slots.values()].some((slot) =>
+        (slot.question.ask === "conversations" || slot.question.ask === "messages" ||
+          (slot.question.ask === "window" && slot.question.around !== undefined)) && isOld(slot));
+      const slot = slots.get(key);
+      return slot ? isOld(slot) : false;
+    },
     subscribeState(listener) {
       stateListeners.add(listener);
       return () => { stateListeners.delete(listener); };
     },
     subscribeFollow(key, listener) {
-      let slot = follows.get(key);
+      let slot = slots.get(key);
       if (!slot) {
-        slot = { after: waitsFor(key), answer: null, listeners: new Set(), stop: null };
-        follows.set(key, slot);
-        if (mayAnswer(slot.after)) attach(key, slot);
+        const question = JSON.parse(key) as FollowedQuestion;
+        slot = { key, question, after: neededFor(question), hadLink: link !== null, listeners: new Set(), answer: null, showsCopy: false, error: null, live: false, refused: null, from: null,
+          said: null, held: null, stop: null, stopStandIn: null, stopPatience: null };
+        slots.set(key, slot);
+        aim(slot);
       }
-      slot.listeners.add(listener);
+      const mine = slot;
+      mine.listeners.add(listener);
       return () => {
-        const current = follows.get(key);
-        if (!current) return;
-        current.listeners.delete(listener);
-        if (current.listeners.size === 0) {
-          current.stop?.();
-          follows.delete(key);
-          const sbsKey = sideBySideKeyOf(key);
-          if (sbsKey) sideBySide?.clearKey(sbsKey);
-        }
+        mine.listeners.delete(listener);
+        // Whoever asks for the next page asks in the same moment, and shares the pages this one already has.
+        if (mine.listeners.size === 0) after(0, () => drop(mine));
       };
     },
-    getFollow: (key) => (isFallenBack() ? null : follows.get(key)?.answer ?? null),
-    shouldUseCopy(input) {
-      if (isFallenBack()) return false;
-      if (!sideBySide) return true;
-      const ready = status.caughtUp && (input.ready ?? true);
-      if (!ready) {
-        sideBySide.setReady(false);
-        // Connected, the server's answer in hand is newer than a copy that is still catching up. Where the server has not
-        // answered yet nobody asks this, and the copy stays on screen.
-        if (!status.caughtUp && connected()) {
-          answeredSince = true;
-          watchBehind();
+    getFollow(key) {
+      const slot = slots.get(key);
+      if (slot?.error) throw slot.error;
+      return slot?.answer ?? null;
+    },
+    async search(question, { onAskServer, cancelled, inTurn = (ask) => ask() }: SearchOptions = {}) {
+      if (source === "copy") {
+        await taken;
+        if (source === "copy") {
+          const answer = await inTurn(() => askCopy(question));
+          if (answer && source === "copy") return answer;
         }
-        return !isSetAside() && !answeredSince && !connected();
       }
-      return sideBySide.compare({ ...input, ready: true }).useCopy;
+      if (cancelled?.()) return noSearch;
+      if (isFilled() && !connection.connected() && source !== "copy") {
+        const stored = await inTurn(() => askCopy(question));
+        if (stored || cancelled?.()) return stored ?? noSearch;
+      }
+      if (question.query.trim().length < 2) return noSearch;
+      onAskServer?.();
+      const asked = server.search(question).catch(() => noSearch);
+      if (isFilled() && source !== "copy" && connection.connected()) {
+        return await soon(asked) ?? await inTurn(() => askCopy(question)) ?? await asked;
+      }
+      return await asked;
+    },
+    async settled() {
+      while (!disposed) {
+        const current = link;
+        if (source === "copy" && current) {
+          await taken;
+          const place = current.told?.() ?? null;
+          if (source === "copy" && current === link) {
+            const caughtUp = await waitForPlace(current, place, connection.connected());
+            const ready = caughtUp && await soon(current.settled().then(() => true));
+            if (source === "copy" && current === link) {
+              if (ready && hasTaken(place)) return;
+              giveUpOnCopy();
+            }
+          }
+          continue;
+        }
+        // Convex resolves a mutation after advancing its watches. A watch just started for fallback may still be loading.
+        if (![...slots.values()].some((slot) => slot.from === "convex" && slot.answer?.complete && !slot.live)) return;
+        await new Promise<void>((resolve) => {
+          const changed = () => { stateListeners.delete(changed); resolve(); };
+          stateListeners.add(changed);
+        });
+      }
     },
     dispose() {
-      stopStatus();
-      stopSideBySide?.();
-      detachFollows();
-      follows.clear();
+      disposed = true;
+      stopGrace();
+      stopPing();
+      stopConnection();
+      stuck.stop();
+      cutOff.stop();
+      stopStatus?.();
+      stopErase?.();
+      for (const slot of slots.values()) letGo(slot);
+      link?.dispose?.();
+      slots.clear();
+      emit(stateListeners);
       stateListeners.clear();
-      onDispose?.();
     },
   };
 }

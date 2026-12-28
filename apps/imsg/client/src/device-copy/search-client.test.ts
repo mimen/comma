@@ -1,19 +1,18 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ChatSummary, Contact, ConversationId } from "@shared/types";
-import { createCopyRuntime } from "./boot";
+import { fakeClock, fakeServer, runtimeForLink } from "./fakes";
+import { serverAnswers } from "./from-server";
 import type { CopyLink } from "./link";
 import type { CopyStatus, Question } from "./port";
 import { SearchIndex, fold } from "./search";
 import {
   localDirectoryContacts,
   mergeContacts,
-  searchConversationIdsFromCopy,
-  searchMessagesFromCopy,
-  type ServerSearchFallback,
+  searchConversationIds,
+  searchMessages,
 } from "./search-client";
-import { createSideBySide, LONG_DIFF_MS } from "./side-by-side";
 import { createTurns, onSearchOutdated, resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
-import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
+import type { ConvexSearchMessage } from "@/lib/convex-adapters";
 
 function makeSearchRow(
   id: string,
@@ -51,7 +50,7 @@ function makeIndexedCopy(
     status?: CopyStatus;
     complete?: boolean;
     fail?: boolean;
-    fallenBack?: boolean;
+    server?: () => Promise<ConvexSearchMessage[]>;
   } = {},
 ) {
   const index = new SearchIndex();
@@ -96,29 +95,17 @@ function makeIndexedCopy(
         complete: true,
       };
     },
-    act: async () => null,
+    act: async () => null, settled: async () => undefined,
     follow: () => () => undefined,
     status: () => status,
     onStatus: () => () => undefined,
   };
 
-  let clock = 1_000;
-  const timers: Array<() => void> = [];
-  const sideBySide = createSideBySide({
-    // Its own, or a fall back planted here would last for every test file after this one.
-    store: null,
-    now: () => clock,
-    after: (_ms, run) => {
-      timers.push(run);
-      return () => undefined;
-    },
+  const server = serverAnswers({
+    query: opts.server ?? (async () => { throw new Error("no server"); }),
+    watchQuery: () => ({ onUpdate: () => () => undefined, localQueryResult: () => undefined }),
   });
-  if (opts.fallenBack) {
-    sideBySide.compare({ key: "k", copyValue: "a", liveValue: "b", ready: true });
-    clock += LONG_DIFF_MS + 1;
-    for (const run of timers.splice(0)) run();
-  }
-  const runtime = createCopyRuntime(link, sideBySide);
+  const runtime = runtimeForLink(link, { server });
   setCopyRuntimeForTests(runtime);
   return { asked, link, runtime };
 }
@@ -154,7 +141,7 @@ afterEach(() => {
   resetCopyForTests();
 });
 
-describe("searchMessagesFromCopy", () => {
+describe("searchMessages", () => {
   test("reads the device copy newest-first, matches every word on 1+ chars, and skips serverSearch", async () => {
     const rows = [
       makeSearchRow("m-old", "c-1", 1000, "lemon tart recipe"),
@@ -164,12 +151,12 @@ describe("searchMessagesFromCopy", () => {
     ];
     const { asked } = makeIndexedCopy(rows);
     let serverCalls = 0;
-    const serverFallback: ServerSearchFallback = async () => {
+    const serverFallback = async () => {
       serverCalls += 1;
       return [];
     };
 
-    const twoWords = await searchMessagesFromCopy("lemon tart", { count: 50 }, serverFallback);
+    const twoWords = await searchMessages("lemon tart", { count: 50 }, () => { void serverFallback(); });
     expect(twoWords.fromCopy).toBe(true);
     expect(serverCalls).toBe(0);
     expect(twoWords.total).toBe(3);
@@ -177,7 +164,7 @@ describe("searchMessagesFromCopy", () => {
     expect(twoWords.conversationIds).toEqual(["c-mail", "c-3", "c-1"] as ConversationId[]);
 
     // 1-char query works immediately on device copy without waiting for 2 chars
-    const singleChar = await searchMessagesFromCopy("z", { count: 50 }, serverFallback);
+    const singleChar = await searchMessages("z", { count: 50 }, () => { void serverFallback(); });
     expect(singleChar.fromCopy).toBe(true);
     expect(singleChar.hits.map((h) => h.guid)).toEqual(["m-new"]);
     expect(asked).toHaveLength(2);
@@ -189,7 +176,7 @@ describe("searchMessagesFromCopy", () => {
     );
     makeIndexedCopy(rows);
 
-    const page1 = await searchMessagesFromCopy("alpha beta", { count: 50 });
+    const page1 = await searchMessages("alpha beta", { count: 50 });
     expect(page1.fromCopy).toBe(true);
     expect(page1.total).toBe(120);
     expect(page1.hits).toHaveLength(50);
@@ -197,11 +184,11 @@ describe("searchMessagesFromCopy", () => {
     expect(page1.hits[49]?.guid).toBe("m-71");
     expect(page1.conversationIds).toHaveLength(70);
 
-    const page2 = await searchMessagesFromCopy("alpha beta", { count: 100 });
+    const page2 = await searchMessages("alpha beta", { count: 100 });
     expect(page2.hits).toHaveLength(100);
     expect(page2.hits[99]?.guid).toBe("m-21");
 
-    const all = await searchMessagesFromCopy("alpha beta", { count: 120 });
+    const all = await searchMessages("alpha beta", { count: 120 });
     expect(all.hits).toHaveLength(120);
     expect(all.hits[119]?.guid).toBe("m-1");
   });
@@ -214,85 +201,49 @@ describe("searchMessagesFromCopy", () => {
     ];
     makeIndexedCopy(rows);
 
-    const inThread = await searchMessagesFromCopy("concert", { count: 50, conversationId: "c-sl" as ConversationId });
+    const inThread = await searchMessages("concert", { count: 50, conversationId: "c-sl" as ConversationId });
     expect(inThread.hits.map((h) => h.guid)).toEqual(["m-sl"]);
 
-    const gmailOnly = await searchMessagesFromCopy("concert", { count: 50, platform: "gmail" });
+    const gmailOnly = await searchMessages("concert", { count: 50, platform: "gmail" });
     expect(gmailOnly.hits.map((h) => h.guid)).toEqual(["m-gm"]);
 
-    const nonMail = await searchMessagesFromCopy("concert", { count: 50, exceptPlatform: "gmail" });
+    const nonMail = await searchMessages("concert", { count: 50, exceptPlatform: "gmail" });
     expect(nonMail.hits.map((h) => h.guid)).toEqual(["m-im", "m-sl"]);
   });
 
-  test("falls back cleanly to serverSearch when copy is not filled, fallen back, incomplete, or errors", async () => {
-    const serverHit = {
-      ...makeSearchRow("srv-1", "c-srv", 9000, "server match"),
-      sender: null,
-      conversationId: "c-srv" as ConversationId,
-    };
-    const makeServer = () => {
+  test("uses the server during fill, or if the copy cannot answer", async () => {
+    const hit = makeSearchRow("srv-1", "c-srv", 9000, "server match");
+    for (const options of [
+      { status: { loaded: true, filled: false, caughtUp: false } },
+      { complete: false },
+      { fail: true },
+    ]) {
       let calls = 0;
-      const fn: ServerSearchFallback = async () => {
-        calls += 1;
-        return [serverHit as unknown as Awaited<ReturnType<ServerSearchFallback>>[number]];
-      };
-      return { fn, getCalls: () => calls };
-    };
-
-    // 1. Not filled
-    makeIndexedCopy([], { status: { loaded: true, filled: false, caughtUp: false } });
-    let srv = makeServer();
-    let res = await searchMessagesFromCopy("server", { count: 50 }, srv.fn);
-    expect(res.fromCopy).toBe(false);
-    expect(srv.getCalls()).toBe(1);
-    expect(res.hits.map((h) => h.guid)).toEqual(["srv-1"]);
-
-    // 2. Fallen back
-    makeIndexedCopy([], { fallenBack: true });
-    srv = makeServer();
-    res = await searchMessagesFromCopy("server", { count: 50 }, srv.fn);
-    expect(res.fromCopy).toBe(false);
-    expect(srv.getCalls()).toBe(1);
-
-    // 3. Incomplete answer from copy
-    makeIndexedCopy([], { complete: false });
-    srv = makeServer();
-    res = await searchMessagesFromCopy("server", { count: 50 }, srv.fn);
-    expect(res.fromCopy).toBe(false);
-    expect(srv.getCalls()).toBe(1);
-
-    // 4. Worker error
-    makeIndexedCopy([], { fail: true });
-    srv = makeServer();
-    res = await searchMessagesFromCopy("server", { count: 50 }, srv.fn);
-    expect(res.fromCopy).toBe(false);
-    expect(srv.getCalls()).toBe(1);
-
-    // 5. Server fallback still skips 1-char queries
-    srv = makeServer();
-    res = await searchMessagesFromCopy("s", { count: 50 }, srv.fn);
-    expect(res.fromCopy).toBe(false);
-    expect(srv.getCalls()).toBe(0);
-    expect(res.hits).toEqual([]);
-    expect(res.searched, "nobody looked for the one letter").toBe(false);
+      makeIndexedCopy([], { ...options, server: async () => { calls++; return [hit]; } });
+      const result = await searchMessages("server", { count: 50 });
+      expect([calls, result.fromCopy, result.hits.map((h) => h.guid)]).toEqual([1, false, ["srv-1"]]);
+      expect(await searchMessages("s", { count: 50 })).toMatchObject({ searched: false, hits: [] });
+      expect(calls).toBe(1);
+    }
   });
 
   test("tells an empty answer from none, and says when only the server can answer", async () => {
     let askedServer = 0;
-    const ask = (server: ServerSearchFallback) => searchMessagesFromCopy("lemon", { count: 50 }, server, () => { askedServer++; });
+    const ask = () => searchMessages("lemon", { count: 50 }, () => { askedServer++; });
     makeIndexedCopy([]);
-    expect(await ask(async () => [])).toMatchObject({ fromCopy: true, searched: true, hits: [] });
+    expect(await ask()).toMatchObject({ fromCopy: true, searched: true, hits: [] });
     expect(askedServer).toBe(0);
+    makeIndexedCopy([], { complete: false, server: async () => [] });
+    expect(await ask()).toMatchObject({ fromCopy: false, searched: true, hits: [] });
     makeIndexedCopy([], { complete: false });
-    expect(await ask(async () => [])).toMatchObject({ fromCopy: false, searched: true, hits: [] });
-    expect(await ask(async () => { throw new Error("the server failed"); })).toMatchObject({ searched: false, hits: [] });
+    expect(await ask()).toMatchObject({ searched: false, hits: [] });
     expect(askedServer).toBe(2);
   });
 
   test("shows newest first when the server answers, too", async () => {
     const ranked = [makeSearchRow("m-old", "c-1", 1000, "lemon lemon"), makeSearchRow("m-new", "c-2", 3000, "lemon"), makeSearchRow("m-mid", "c-1", 2000, "a lemon")];
-    makeIndexedCopy([], { complete: false });
-    const result = await searchMessagesFromCopy("lemon", { count: 50 }, async () => ranked.map((row) => ({ ...messageToMessage(row), conversationId: row.conversationId })));
+    makeIndexedCopy([], { complete: false, server: async () => ranked });
+    const result = await searchMessages("lemon", { count: 50 });
     expect(result.fromCopy).toBe(false);
     expect(result.hits.map((hit) => hit.guid)).toEqual(["m-new", "m-mid", "m-old"]);
     expect(result.conversationIds).toEqual(["c-2", "c-1"] as ConversationId[]);
@@ -314,7 +265,7 @@ describe("letters typed faster than the copy answers", () => {
     });
     const turns = createTurns();
     let askedServer = 0;
-    const search = (query: string) => searchMessagesFromCopy(query, { count: 50 }, async () => [], () => { askedServer++; }, turns);
+    const search = (query: string) => searchMessages(query, { count: 50 }, () => { askedServer++; }, turns);
     return { waiting, search, answerNow: (may: typeof mayAnswer) => { mayAnswer = may; }, askedServer: () => askedServer };
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -349,20 +300,20 @@ describe("letters typed faster than the copy answers", () => {
   test("two search fields don't wait for each other", async () => {
     const { waiting, search } = typed();
     void search("lemon");
-    void searchMessagesFromCopy("tart", { count: 50 }, undefined, undefined, createTurns());
+    void searchMessages("tart", { count: 50 }, undefined, createTurns());
     await settle();
     expect(waiting.map(({ query }) => query)).toEqual(["lemon", "tart"]);
   });
 });
 
-describe("searchConversationIdsFromCopy", () => {
+describe("searchConversationIds", () => {
   test("returns every matching conversation ID beyond 50 with count: 1", async () => {
     const rows = Array.from({ length: 75 }, (_, i) =>
       makeSearchRow(`gm-${i + 1}`, `thread-${i + 1}`, (i + 1) * 1000, "invoice paid", "gmail"),
     );
     const { asked } = makeIndexedCopy(rows);
 
-    const ids = await searchConversationIdsFromCopy("invoice", { platform: "gmail" });
+    const ids = await searchConversationIds("invoice", { platform: "gmail" });
     expect(ids).toHaveLength(75);
     expect(ids?.[0]).toBe("thread-75" as ConversationId);
     expect(ids?.[74]).toBe("thread-1" as ConversationId);
@@ -371,7 +322,7 @@ describe("searchConversationIdsFromCopy", () => {
 
   test("returns null when copy is incomplete or unavailable", async () => {
     makeIndexedCopy([], { complete: false });
-    expect(await searchConversationIdsFromCopy("invoice", { platform: "gmail" })).toBeNull();
+    expect(await searchConversationIds("invoice", { platform: "gmail" })).toBeNull();
   });
 });
 
@@ -389,32 +340,30 @@ describe("a search beside what the copy has yet to take in", () => {
         asked++;
         return { value: { rows, total: rows.length, conversationIds: rows.map((row) => row.conversationId) }, complete: true };
       },
-      act: async () => null, follow: () => () => undefined, status: () => status,
+      act: async () => null, settled: async () => undefined, follow: () => () => undefined, status: () => status,
       onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
       told: () => [told], hasTaken: ([seq]) => taken >= seq!, isArriving: () => arriving && taken < told,
     };
-    let time = 0;
-    const timers = new Map<() => void, number>();
-    const beside = createSideBySide({ store: null, flushAfterMs: 0, now: () => time, after: (ms, run) => { timers.set(run, time + ms); return () => { timers.delete(run); }; } });
-    const runtime = createCopyRuntime(link, beside, () => true);
-    setCopyRuntimeForTests(runtime);
+    const time = fakeClock();
+    const fallback = fakeServer().answers;
     const fromServer: string[] = [];
-    const server: ServerSearchFallback = async (query) => { fromServer.push(query); return []; };
+    const runtime = runtimeForLink(link, { after: time.after, server: {
+      ...fallback, async search({ query }) {
+        fromServer.push(query);
+        return { value: { rows: [], total: 0, conversationIds: [] }, complete: false };
+      },
+    } });
+    setCopyRuntimeForTests(runtime);
     return {
       asked: () => asked, fromServer,
-      search: () => searchMessagesFromCopy("lemon", { count: 50 }, server),
+      search: () => searchMessages("lemon", { count: 50 }),
       unsend: () => { told++; },
       takeIn: () => { taken = told; rows = []; tell(); },
-      refuse: () => { arriving = false; },
-      /** Behind for ten seconds while the server answers. */
+      refuse: () => { arriving = false; time.pass(3_000); },
       leaveBehind: () => {
         status = { ...status, caughtUp: false };
         tell();
-        runtime.shouldUseCopy({ key: "conversations", copyValue: ["old"], liveValue: ["new"] });
-        for (let i = 0; i < 10; i++) {
-          time += 1_000;
-          for (const [run, at] of [...timers]) if (at <= time && timers.delete(run)) run();
-        }
+        time.pass(3_000);
       },
     };
   }
@@ -423,7 +372,7 @@ describe("a search beside what the copy has yet to take in", () => {
     const copy = besideAChange();
     expect((await copy.search()).hits).toHaveLength(1);
     copy.unsend();
-    const [found, ids] = [copy.search(), searchConversationIdsFromCopy("lemon")];
+    const [found, ids] = [copy.search(), searchConversationIds("lemon", {})];
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(copy.asked()).toBe(1);
     copy.takeIn();
@@ -436,9 +385,9 @@ describe("a search beside what the copy has yet to take in", () => {
     const copy = besideAChange();
     copy.unsend();
     const found = copy.search();
+    await Promise.resolve();
     copy.refuse();
     expect(await found).toMatchObject({ fromCopy: false });
-    expect(await searchConversationIdsFromCopy("lemon")).toBeNull();
     expect({ asked: copy.asked(), fromServer: copy.fromServer }).toEqual({ asked: 0, fromServer: ["lemon"] });
   });
 

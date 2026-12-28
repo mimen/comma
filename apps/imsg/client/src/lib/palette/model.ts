@@ -1,6 +1,6 @@
 import { agentAttention } from "@shared/agent-attention";
 import type { ChatSummary, Contact, StateFilter, TypeFilter } from "@shared/types";
-import type { SearchHit } from "@/lib/api";
+import type { SearchHit } from "@/device-copy/search-client";
 import type { AgentChatSummary } from "@/lib/agent-api";
 import { ATTENTION_ORDER, viewOf } from "@/lib/inbox-model";
 import { shortcutFor } from "@/lib/keyboard/registry";

@@ -24,12 +24,12 @@ export function nativeLink(copy: DeviceCopy, server: Pick<NativeDeviceServer, "r
     ask: (question) => copy.ask(question),
     act: (act) => copy.act(act),
     follow: (question, onAnswer) => copy.follow(question, onAnswer),
+    settled: () => copy.idle(),
     status: () => status,
     told: reads.told,
     hasTaken: reads.hasTaken,
     concerns: reads.concerns,
     isArriving: reads.isArriving,
-    levelFor: reads.levelFor,
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };

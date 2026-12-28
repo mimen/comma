@@ -6,10 +6,10 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { pendingGuid } from "@shared/pending-send";
 import type { ConversationId } from "@shared/types";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { runtimeForLink } from "@/device-copy/fakes";
+import { serverAnswers } from "@/device-copy/from-server";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
-import { createSideBySide, LONG_DIFF_MS } from "@/device-copy/side-by-side";
 import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { resetCopyOverlaysForTests } from "@/lib/copy-overlays";
@@ -89,7 +89,7 @@ function deviceCopy(answer: (question: Question) => unknown, start: CopyStatus =
   };
   const link: CopyLink = {
     ask: async (question) => say(question),
-    act: async () => null,
+    act: async () => null, settled: async () => undefined,
     follow: (question, onAnswer) => {
       const follow = { question, onAnswer };
       follows.add(follow);
@@ -177,30 +177,33 @@ describe("the Mail list over the device copy", () => {
   /** Mail's list as the page shows it, over an inbox of 120 with the newest 50 live beside it. */
   async function withInbox(run: (inbox: {
     seen: () => ReturnType<typeof useToday>; server: ReturnType<typeof liveServer>; threads: ConvexConversation[];
-    copyShows: (rows: ConvexConversation[]) => void; time: ReturnType<typeof clock>; sideBySide: ReturnType<typeof createSideBySide>;
+    copyShows: (rows: ConvexConversation[]) => void; fallBack: () => void;
   }) => Promise<void>, threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i))) {
     const time = clock();
-    const sideBySide = createSideBySide({ store: null, now: time.now, after: time.after, flushAfterMs: 0 });
     let held = threads;
     const copy = deviceCopy((question) => question.ask === "emailThreads" ? held : undefined);
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
     const server = liveServer();
+    setCopyRuntimeForTests(runtimeForLink(copy.link, { server: serverAnswers(server.client), after: time.after }));
+    const fallBack = () => {
+      copy.setStatus({ loaded: true, filled: true, caughtUp: false });
+      time.advance(3_000);
+    };
     server.list(LIST, threads);
     let seen!: ReturnType<typeof useToday>;
     function Probe() { seen = useToday(); return null; }
     await withPage(async (render) => {
       await render(createElement(ConvexProviderWithAuth, { client: server.client, useAuth: signedIn },
         createElement(TodayProvider, null, createElement(Probe))));
-      await run({ seen: () => seen, server, threads, time, sideBySide, copyShows: (rows) => { held = rows; copy.moved(); } });
+      await run({ seen: () => seen, server, threads, fallBack, copyShows: (rows) => { held = rows; copy.moved(); } });
     });
   }
   const ids = (rows: readonly { _id: string }[]) => rows.map((row) => row._id);
 
   test("a new email the server shows first never takes the older threads off the list", async () => {
-    await withInbox(async ({ seen, server, threads, copyShows }) => {
+    await withInbox(async ({ seen, server, threads, copyShows, fallBack }) => {
       expect(seen().emailThreads).toHaveLength(120);
       const next = [thread("em-new", 2_000_000), ...threads];
-      await act(async () => { server.list(LIST, next); await settle(); });
+      await act(async () => { server.list(LIST, next); fallBack(); await settle(); });
       // The copy is a moment behind. The new thread shows, and every thread that was there still does.
       expect(ids(seen().emailThreads)).toEqual(ids(next));
       await act(async () => { copyShows(next); await settle(); });
@@ -209,22 +212,13 @@ describe("the Mail list over the device copy", () => {
   });
 
   test("a thread archived on the server leaves the list while the copy catches up, and only that thread", async () => {
-    await withInbox(async ({ seen, server, threads }) => {
+    await withInbox(async ({ seen, server, threads, fallBack }) => {
       const next = threads.filter((row) => row._id !== "em-3");
-      await act(async () => { server.list(LIST, next); await settle(); });
+      await act(async () => { server.list(LIST, next); fallBack(); await settle(); });
       expect(ids(seen().emailThreads)).toEqual(ids(next));
     });
   });
 
-  test("a wrong thread past the first 50 is found and falls back", async () => {
-    await withInbox(async ({ seen, time, sideBySide, copyShows, threads }) => {
-      const wrong = threads.map((row, i) => i === 80 ? { ...row, displayName: "stale name" } : row);
-      await act(async () => { copyShows(wrong); await settle(); });
-      for (let i = 0; i < 2; i++) await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
-      expect(seen().emailThreads[80]!.displayName).toBe("em-80");
-      expect(sideBySide.isFallenBack()).toBe(true);
-    });
-  });
 
   test("Today ranks the emails among the newest 50 threads, not the whole inbox the copy holds", async () => {
     await withInbox(async ({ seen, threads }) => {
@@ -256,17 +250,6 @@ describe("the Mail list over the device copy", () => {
     }, threads);
   });
 
-  test("a difference that lasts trips the 10 second fallback and shows the live list", async () => {
-    await withInbox(async ({ seen, time, sideBySide, copyShows, threads }) => {
-      await act(async () => { copyShows(threads.map((row, i) => i === 4 ? { ...row, displayName: "stale name" } : row)); await settle(); });
-      expect(seen().emailThreads[4]!.displayName).toBe("em-4");
-      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
-      expect(sideBySide.isFallenBack()).toBe(true);
-      expect(seen().emailThreads[4]!.displayName).toBe("em-4");
-      expect(seen().emailThreads).toHaveLength(120);
-      expect(seen().emailThreadsStatus).toBe("Exhausted");
-    });
-  });
 
 });
 
@@ -275,39 +258,31 @@ describe("an email thread over the device copy", () => {
   async function withThread(rows: ConvexMessage[], run: (reader: {
     seen: () => ReturnType<typeof useEmailThread>; renders: ReturnType<typeof useEmailThread>[]; server: ReturnType<typeof liveServer>;
     copy: ReturnType<typeof deviceCopy>; copyHolds: (rows: ConvexMessage[]) => void; time: ReturnType<typeof clock>;
-    sideBySide: ReturnType<typeof createSideBySide>; list: (row: ConvexConversation | undefined) => Promise<void>;
+    fallBack: () => void; list: (row: ConvexConversation | undefined) => Promise<void>;
   }) => Promise<void>, status?: CopyStatus, listed?: ConvexConversation) {
     const time = clock();
-    const sideBySide = createSideBySide({ store: null, now: time.now, after: time.after, flushAfterMs: 0 });
     let held = rows;
     const row = thread(MAIL, 5_000);
     const copy = deviceCopy((question) => question.ask === "messages" ? newest(held, question.count)
       : question.ask === "conversation" ? row : undefined, status);
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
     const server = liveServer();
+    setCopyRuntimeForTests(runtimeForLink(copy.link, { server: serverAnswers(server.client), after: time.after }));
+    const fallBack = () => {
+      copy.setStatus({ loaded: true, filled: true, caughtUp: false });
+      time.advance(3_000);
+    };
     server.list(MESSAGES, rows);
     const renders: ReturnType<typeof useEmailThread>[] = [];
     function Probe({ row: given }: { row: ConvexConversation | undefined }) { renders.push(useEmailThread(MAIL, given)); return null; }
     await withPage(async (render) => {
       const show = (given: ConvexConversation | undefined) => render(createElement(ConvexProvider, { client: server.client }, createElement(Probe, { row: given })));
       await show(listed);
-      await run({ seen: () => renders.at(-1)!, renders, server, copy, time, sideBySide, list: show, copyHolds: (next) => { held = next; copy.moved(); } });
+      await run({ seen: () => renders.at(-1)!, renders, server, copy, time, fallBack, list: show, copyHolds: (next) => { held = next; copy.moved(); } });
     });
   }
   const mails = (count: number) => Array.from({ length: count }, (_, i) => email(`e-${count - i}`, (count - i) * 1_000));
   const guids = (messages: readonly { guid: string }[]) => messages.map((message) => message.guid);
 
-  test("a wrong email is corrected at once and trips the fallback after 10 seconds", async () => {
-    const rows = mails(3);
-    await withThread(rows, async ({ seen, copyHolds, time, sideBySide }) => {
-      await act(async () => { copyHolds([email("ghost", 9_000), ...rows]); await settle(); });
-      expect(guids(seen().messages)).toEqual(["e-1", "e-2", "e-3"]);
-      expect(sideBySide.isFallenBack()).toBe(false);
-      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
-      expect(sideBySide.isFallenBack()).toBe(true);
-      expect(guids(seen().messages)).toEqual(["e-1", "e-2", "e-3"]);
-    });
-  });
 
   test("archiving the open thread never leaves the reader without its conversation", async () => {
     const listed = thread(MAIL, 5_000);
@@ -334,7 +309,7 @@ describe("an email thread over the device copy", () => {
 
   test("rows the server has answered are still corrected after the copy has paged further back", async () => {
     const rows = mails(120);
-    await withThread(rows, async ({ seen, server, copyHolds, time, sideBySide }) => {
+    await withThread(rows, async ({ seen, server, copyHolds, fallBack }) => {
       server.held.add(`${MESSAGES}:e-96`);
       // Two presses while the server's second page is on its way: the copy answers both, the server hears one.
       await act(async () => { seen().loadMore(25); await settle(); });
@@ -344,10 +319,8 @@ describe("an email thread over the device copy", () => {
       await act(async () => { server.tell(); await settle(); });
       // The copy now misses an edit the server has.
       const edited = rows.map((row, i) => i === 1 ? email(row.guid, row.dateCreated, { text: "edited" }) : row);
-      await act(async () => { server.list(MESSAGES, edited); copyHolds(rows); await settle(); });
+      await act(async () => { server.list(MESSAGES, edited); copyHolds(rows); fallBack(); await settle(); });
       expect(seen().messages.find((message) => message.guid === "e-119")!.text).toBe("edited");
-      await act(async () => { time.advance(LONG_DIFF_MS + 100); await settle(); });
-      expect(sideBySide.isFallenBack()).toBe(true);
     });
   });
 

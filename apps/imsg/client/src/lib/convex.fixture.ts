@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
 import { getFunctionName, makeFunctionReference, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
 import type { Value } from "convex/values";
-import type { PaginatedQueryArgs, PaginatedQueryReference } from "convex/react";
 import { fixtureCommandWatch } from "./fixture-command-watch";
 
 type Query = FunctionReference<"query">;
@@ -117,10 +116,11 @@ function drop(layer: Layer): void {
 }
 
 /** One server transition: every live query refreshed, applied in one rebuild without the landed update. */
-async function transition(landed: Layer): Promise<void> {
+async function transition(landed: Layer | null): Promise<void> {
   const fetched = await Promise.all([...live].map(async ([key, { name, args }]) => [key, name, args, await fetchFresh(name, args)] as const));
   for (const [key, name, args, value] of fetched) if (live.has(key)) keep(key, name, args, value);
-  drop(landed);
+  if (landed) drop(landed);
+  else rebuild();
 }
 
 async function mutation<Ref extends Mutation>(ref: Ref, args: FunctionArgs<Ref>,
@@ -139,7 +139,7 @@ async function mutation<Ref extends Mutation>(ref: Ref, args: FunctionArgs<Ref>,
     throw error;
   }
   saves++;
-  if (layer) await transition(layer);
+  await transition(layer);
   return value;
 }
 
@@ -156,7 +156,19 @@ function subscribeToConnectionState(callback: () => void): () => void {
 }
 
 export const convexClient = { query: call, mutation, action: call,
-  watchQuery: <Ref extends Query>(ref: Ref, args: FunctionArgs<Ref>) => fixtureCommandWatch(() => call(ref, args)),
+  watchQuery: <Ref extends Query>(ref: Ref, args: FunctionArgs<Ref>) => {
+    const name = getFunctionName(ref);
+    if (name.startsWith("comma/outbox:")) return fixtureCommandWatch(() => call(ref, args));
+    const key = queryKey(name, args);
+    return {
+      localQueryResult: () => view.get(key) as FunctionReturnType<Ref> | undefined,
+      onUpdate: (callback: () => void) => {
+        const unlisten = subscribe(callback);
+        const unwatch = watch(name, args);
+        return () => { unlisten(); unwatch(); };
+      },
+    };
+  },
   connectionState: () => ({ isWebSocketConnected: online(), hasEverConnected: true, connectionRetries: 0 }),
   subscribeToConnectionState,
 };
@@ -184,25 +196,6 @@ export function useQuery<Ref extends Query>(ref: Ref, args: FunctionArgs<Ref> | 
     return () => { unlisten(); unwatch(); };
   }, [key, name, argsJson]);
   return (key === null ? undefined : shown.key === key ? shown.value : view.get(key)) as FunctionReturnType<Ref> | undefined;
-}
-
-export function usePaginatedQuery<Ref extends PaginatedQueryReference>(ref: Ref, args: PaginatedQueryArgs<Ref> | "skip", options: { initialNumItems: number }) {
-  const [limit, setLimit] = useState(options.initialNumItems);
-  const result = useQuery(ref, args === "skip" ? "skip" : {
-    ...args, paginationOpts: { numItems: limit, cursor: null },
-  } as FunctionArgs<Ref>);
-  const loadMore = useCallback((count: number) => setLimit((value) => value + count), []);
-  // Convex keeps the loaded pages on screen while the next one loads (LoadingMore).
-  const argsKey = JSON.stringify(args);
-  const loaded = useRef<{ argsKey: string; value: NonNullable<typeof result> }>(undefined);
-  if (result !== undefined) loaded.current = { argsKey, value: result };
-  const held = result ?? (loaded.current?.argsKey === argsKey ? loaded.current.value : undefined);
-  return {
-    results: held?.page ?? [],
-    status: held === undefined ? "LoadingFirstPage" as const : result === undefined ? "LoadingMore" as const
-      : result.isDone ? "Exhausted" as const : "CanLoadMore" as const,
-    loadMore,
-  };
 }
 
 export function useConvex() {

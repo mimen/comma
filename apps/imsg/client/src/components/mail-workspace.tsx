@@ -52,8 +52,7 @@ import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { pressAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openAgentPane } from "@/lib/agent-pane";
-import { searchConversationIdsFromCopy } from "@/device-copy/search-client";
-import { api } from "@/lib/api";
+import { searchConversationIds } from "@/device-copy/search-client";
 import { isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import { startWait } from "@/lib/timings";
 import { markChatUnread, undoLastAction } from "@/lib/chat-actions";
@@ -166,44 +165,22 @@ export function MailWorkspace({ wide, active = false }: {
     const landed = startWait("search");
     // An answer already shown stays when the same words are asked again.
     const unlessAnswered = (next: DeepSearchState) => setDeep((now) => now.kind === "ready" ? now : next);
-    const runServer = (seq: number) => {
-      if (nextNeedle.length < 2) {
-        if (seq === searchSeqRef.current) {
-          unlessAnswered({ kind: "failed", query: nextNeedle });
-          landed();
-        }
-        return;
-      }
-      unlessAnswered({ kind: "pending", query: nextNeedle, asksServer: true });
-      api.search(nextNeedle, { platform: "gmail" })
-        .then((hits) => {
-          if (seq === searchSeqRef.current) {
-            setDeep({ kind: "ready", query: nextNeedle, conversations: new Set(hits.filter((hit) => hasEveryWord(hit.text, nextNeedle)).map((hit) => hit.conversationId)) });
-            landed();
-          }
-        })
-        .catch(() => { if (seq === searchSeqRef.current) unlessAnswered({ kind: "failed", query: nextNeedle }); });
+    const ask = () => {
+      const seq = ++searchSeqRef.current;
+      void searchConversationIds(nextNeedle, { platform: "gmail" }, () => {
+        if (seq === searchSeqRef.current) unlessAnswered({ kind: "pending", query: nextNeedle, asksServer: true });
+      }).then((ids) => {
+        if (seq !== searchSeqRef.current) return;
+        if (ids) setDeep({ kind: "ready", query: nextNeedle, conversations: new Set(ids) });
+        else unlessAnswered({ kind: "failed", query: nextNeedle });
+        landed();
+      });
     };
-    if (copyReady) {
-      const ask = () => {
-        const seq = ++searchSeqRef.current;
-        void searchConversationIdsFromCopy(nextNeedle, { platform: "gmail" }).then((ids) => {
-          if (seq !== searchSeqRef.current) return;
-          if (ids === null) {
-            runServer(seq);
-            return;
-          }
-          setDeep({ kind: "ready", query: nextNeedle, conversations: new Set(ids) });
-          landed();
-        });
-      };
-      ask();
-      stopWatchingRef.current = onSearchOutdated(ask);
-      return;
-    }
+    stopWatchingRef.current = onSearchOutdated(ask);
+    if (copyReady) return ask();
     searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null;
-      runServer(searchSeqRef.current);
+      ask();
     }, 250);
   }, [cancelDeepSearch]);
   const deepIds: ReadonlySet<string> | null = deep.kind === "ready" && deep.query === needle ? deep.conversations : null;

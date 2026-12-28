@@ -2,7 +2,6 @@
 import type { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 
-import { clearPlaintextSnapshots, forgetChatSnapshot, keepChatSnapshot } from "@/lib/chat-snapshot";
 import { clearCopyThumbnails, dropCopyThumbnails } from "@/lib/copy-start";
 import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
@@ -13,14 +12,17 @@ import { createLogReads, type LogReads } from "./log-reads";
 import type { Act, Answer, CopyStatus, Question } from "./port";
 import { joined, type FromWorker, type ToWorker } from "./wire";
 
-/** What the screens ask the copy through. `told` to `levelFor` say what it still has to take in; of a link that can't say them, nobody waits for anything. */
-export interface CopyLink extends Partial<Pick<LogReads, "told" | "hasTaken" | "concerns" | "isArriving" | "levelFor">> {
+/** What the screens ask the copy through. `told` and `hasTaken` say what it still has to take in; of a link that can't say them, nobody waits for anything. */
+export interface CopyLink extends Partial<Pick<LogReads, "told" | "hasTaken" | "concerns" | "isArriving">> {
   ask(question: Question): Promise<Answer>;
   act(act: Act): Promise<unknown>;
   follow(question: Question, onAnswer: (answer: Answer) => void): () => void;
   status(): CopyStatus;
   /** Runs `run` on every change of the status, whenever the copy has taken something in, and when the connection comes or goes. */
   onStatus(run: () => void): () => void;
+  settled(): Promise<void>;
+  onErase?(run: () => void): () => void;
+  dispose?(): void;
   /** A copy says this, and a copy is no link: what it keeps to itself can have the name of something above. */
   place?: never;
 }
@@ -37,7 +39,6 @@ const IDLE: CopyStatus = { loaded: false, filled: false, caughtUp: false };
 export async function startCopy(client: ConvexReactClient, WorkerClass = typeof Worker === "undefined" ? undefined : Worker): Promise<CopyLink | null> {
   const url = typeof document === "undefined" ? null : document.querySelector<HTMLMetaElement>('meta[name="comma-copy-worker"]')?.content;
   if (!url || !WorkerClass) return null;
-  clearPlaintextSnapshots();
   const key = await messageCopyKey();
   if (typeof key === "string") return null;
   // Asked once; without it a browser short of space may drop the copy, which would then fill again.
@@ -48,7 +49,10 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
   let next = 0;
   let status = IDLE;
   const listeners = new Set<() => void>();
+  const erased = new Set<() => void>();
   const waiting = new Map<number, { resolve: (value: never) => void; reject: (error: Error) => void }>();
+  /** The runtime passes over a silent worker. Drop the request here too, even if that worker never replies. */
+  const REPLY_MS = 3_000;
   const follows = new Map<number, { onAnswer: (answer: Answer) => void; rows: Map<string, unknown> }>();
   const watches = new Map<number, () => void>();
   const tellListeners = () => { for (const listener of listeners) listener(); };
@@ -77,7 +81,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       case "status": {
         if (message.status.filled && !status.filled) {
-          keepChatSnapshot();
           keepTodaySnapshot();
         }
         const { loaded, filled, caughtUp } = message.status;
@@ -106,9 +109,11 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         waiting.delete(message.id);
         return;
       case "erased":
+        status = { ...status, filled: false, caughtUp: false };
         reads.letGo();
+        for (const run of erased) run();
+        tellListeners();
         void clearCopyThumbnails();
-        void forgetChatSnapshot();
         void forgetTodaySnapshot();
         return;
       case "photos_gone":
@@ -116,7 +121,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);
-        if (message.neverOpens) void import("./side-by-side").then(({ sharedSideBySide }) => sharedSideBySide().count("neverOpens"));
         reads.letGo();
         status = IDLE;
         tellListeners();
@@ -132,16 +136,23 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     reads.setConnected(connected);
     tellListeners();
   };
-  client.subscribeToConnectionState(connection);
+  const stopConnection = client.subscribeToConnectionState(connection);
   connection();
 
-  const request = <T>(message: (id: number) => ToWorker) => new Promise<T>((resolve, reject) => {
+  const request = <T>(message: (id: number) => ToWorker, wait?: number) => new Promise<T>((resolve, reject) => {
     const id = next++;
-    waiting.set(id, { resolve, reject });
+    const timer = wait === undefined ? undefined : setTimeout(() => {
+      waiting.delete(id);
+      reject(new Error("Device copy did not answer"));
+    }, wait);
+    waiting.set(id, {
+      resolve: (value) => { clearTimeout(timer); resolve(value); },
+      reject: (error) => { clearTimeout(timer); reject(error); },
+    });
     send(message(id));
   });
   return {
-    ask: (question) => request<Answer>((id) => ({ type: "ask", id, question })),
+    ask: (question) => request<Answer>((id) => ({ type: "ask", id, question }), REPLY_MS),
     act: async (act) => (await request<Answer>((id) => ({ type: "act", id, act }))).value,
     follow: (question, onAnswer) => {
       const id = next++;
@@ -152,12 +163,23 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         send({ type: "unfollow", id });
       };
     },
+    settled: async () => { await request<Answer>((id) => ({ type: "settle", id }), REPLY_MS); },
+    onErase(run) {
+      erased.add(run);
+      return () => { erased.delete(run); };
+    },
+    dispose() {
+      stopConnection();
+      reads.dispose();
+      worker.terminate();
+      for (const pending of waiting.values()) pending.reject(new Error("Device copy stopped"));
+      waiting.clear();
+    },
     status: () => status,
     told: reads.told,
     hasTaken: reads.hasTaken,
     concerns: reads.concerns,
     isArriving: reads.isArriving,
-    levelFor: reads.levelFor,
     onStatus: (run) => {
       listeners.add(run);
       return () => { listeners.delete(run); };

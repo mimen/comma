@@ -190,11 +190,16 @@ export const MESSAGE_COPY_KEY_COMMAND = "message_copy_key";
 const KEY_TIMEOUT_MS = 5_000;
 const KEY_BYTES = 32;
 
+/** Whether anything here could hold the key. A browser tab has no shell, so it doesn't wait to find out. */
+export function hasMessageCopyKey(win: DesktopShellWindow | undefined = defaultWindow()): boolean {
+  return tauriGlobal(win)?.core?.invoke !== undefined;
+}
+
 /**
  * The key this Mac's copy of the messages is sealed with. The shell keeps it in the login keychain.
  * - "none": a browser, or a shell from before it kept one. Nothing here can be sealed.
  * - "failed": the keychain is locked or doesn't answer. Nothing private may be written until it does.
- * Either way the app reads from the server as before.
+ * In either case the server answers for as long as the page lives.
  */
 export async function messageCopyKey(win: DesktopShellWindow | undefined = defaultWindow(), timeoutMs = KEY_TIMEOUT_MS): Promise<Uint8Array | "none" | "failed"> {
   const invoke = tauriGlobal(win)?.core?.invoke;

@@ -6,7 +6,6 @@ import { SHARDS } from "../../../../../convex/comma/followed";
 import { fakeIndexedDb } from "./indexed-db.fixture";
 import { startCopy } from "./link";
 import type { Answer } from "./port";
-import { sharedSideBySide } from "./side-by-side";
 import type { FromWorker, ToWorker } from "./wire";
 
 const replaced = new Map<string, PropertyDescriptor | undefined>();
@@ -19,8 +18,6 @@ afterEach(() => {
   replaced.clear();
 });
 
-/** What the day's record says, which is not kept in the database. */
-const neverOpened = () => Object.values(sharedSideBySide().readRecord().days).reduce((sum, day) => sum + (day.neverOpens ?? 0), 0);
 
 const METADATA = "Database metadata version on disk () cannot be converted to unsigned 64-bit integer", VERSION = "Stored database version () is not valid integer", NAME = "Stored database name does not match requested name";
 const OTHER = "An internal error was encountered in the Indexed Database server", NUMBERS = "Stored database version (3) is not valid integer";
@@ -30,10 +27,9 @@ for (const { refused, counted } of [
   { refused: [OTHER, NUMBERS, NUMBERS, NUMBERS], counted: 0 },
   { refused: [METADATA, METADATA, OTHER, VERSION, NAME], counted: 0 },
   { refused: [METADATA, VERSION, NAME, METADATA], counted: 1 },
-]) test(`a database that can't be opened at first is tried again, what was asked meanwhile is answered from the copy, and only three times never in a row is counted: ${counted} of ${refused.length}`, async () => {
+]) test(`a database that can't be opened at first is tried again, what was asked meanwhile is answered from the copy, and three consecutive permanent errors are logged: ${counted} of ${refused.length}`, async () => {
   const idb = fakeIndexedDb();
   idb.refuseOpens([...refused]);
-  const already = neverOpened();
   replaceGlobal("indexedDB", idb.api);
   replaceGlobal("window", { __TAURI__: { core: { invoke: async () => btoa("k".repeat(32)) } }, localStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined } });
   replaceGlobal("document", { querySelector: () => ({ content: "/copy-worker.js" }) });
@@ -77,7 +73,6 @@ for (const { refused, counted } of [
   expect(answers.at(-1)).toEqual({ value: [], complete: true });
   expect(link.status()).toEqual({ loaded: true, filled: true, caughtUp: true });
   expect(waits.slice(0, 3)).toEqual([1_000, 2_000, 4_000]);
-  expect(warned, "said once, and once more when it is counted").toHaveBeenCalledTimes(1 + counted);
-  expect(neverOpened() - already).toBe(counted);
+  expect(warned, "said once, and once more after three permanent errors").toHaveBeenCalledTimes(1 + counted);
   warned.mockRestore();
 }, 30_000);

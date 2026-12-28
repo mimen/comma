@@ -1,10 +1,11 @@
 import { ConvexReactClient, useAction, useMutation, useQuery } from "convex/react";
-import { makeFunctionReference } from "convex/server";
+import { makeFunctionReference, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
 import { useCallback } from "react";
 import type { ConversationId } from "@shared/types";
 
 import { bootWebSocket } from "./boot-handoff";
-import { identityOptimistic } from "./identity-optimistic";
+import { withRowPatch } from "./copy-overlays";
+import { identityOptimistic, type RowChangingUpdate } from "./identity-optimistic";
 import { browserHost, isCaughtUp, liveWebSocket } from "./live-socket";
 import { requireConvexUrl } from "./public-env";
 import { signIn } from "./sign-in";
@@ -338,6 +339,13 @@ const addToGuestListRef = makeFunctionReference<
   GuestAddResult
 >("identity/guestList:addToGuestList");
 
+/** A mutation that shows at once in Convex's cached queries and in the listed conversations, whoever answered with those. */
+function useRowChange<Ref extends FunctionReference<"mutation">>(ref: Ref, update: RowChangingUpdate<FunctionArgs<Ref>>) {
+  const mutate = useMutation(ref);
+  return (args: FunctionArgs<Ref>): Promise<FunctionReturnType<Ref>> =>
+    withRowPatch((show) => mutate.withOptimisticUpdate((store, sent) => { update(store, sent, show); })(args));
+}
+
 export function useWhoIs(handle: string | null): WhoIsResult | undefined {
   return useQuery(whoIsRef, handle ? { handle } : "skip");
 }
@@ -378,7 +386,7 @@ export function useAddPersonFromAirtable() {
 }
 
 export function useRenamePerson() {
-  const mutate = useMutation(renamePersonRef).withOptimisticUpdate(identityOptimistic.renamePerson);
+  const mutate = useRowChange(renamePersonRef, identityOptimistic.renamePerson);
   return (args: {
     personId: string;
     display_name?: string;
@@ -390,22 +398,22 @@ export function useRenamePerson() {
 }
 
 export function useSetFavorite() {
-  const mutate = useMutation(setFavoriteRef).withOptimisticUpdate(identityOptimistic.setFavorite);
+  const mutate = useRowChange(setFavoriteRef, identityOptimistic.setFavorite);
   return (args: { personId: string; is_favorite: boolean }) => mutate(args);
 }
 
 export function useSetPriority() {
-  const mutate = useMutation(setPriorityRef).withOptimisticUpdate(identityOptimistic.setPriority);
+  const mutate = useRowChange(setPriorityRef, identityOptimistic.setPriority);
   return (args: { personId: string; priority?: Priority | null }) => mutate(args);
 }
 
 export function useAddTag() {
-  const mutate = useMutation(addTagRef).withOptimisticUpdate(identityOptimistic.addTag);
+  const mutate = useRowChange(addTagRef, identityOptimistic.addTag);
   return (args: { personId: string; tag: string }) => mutate(args);
 }
 
 export function useRemoveTag() {
-  const mutate = useMutation(removeTagRef).withOptimisticUpdate(identityOptimistic.removeTag);
+  const mutate = useRowChange(removeTagRef, identityOptimistic.removeTag);
   return (args: { personId: string; tag: string }) => mutate(args);
 }
 
@@ -423,22 +431,22 @@ export function useChatCrm(conversationId: ConversationId | null): ChatCrm | und
 }
 
 export function useSetChatFavorite() {
-  const mutate = useMutation(setChatFavoriteRef).withOptimisticUpdate(identityOptimistic.setChatFavorite);
+  const mutate = useRowChange(setChatFavoriteRef, identityOptimistic.setChatFavorite);
   return (args: { conversationId: ConversationId; is_favorite: boolean }) => mutate(args);
 }
 
 export function useSetChatPriority() {
-  const mutate = useMutation(setChatPriorityRef).withOptimisticUpdate(identityOptimistic.setChatPriority);
+  const mutate = useRowChange(setChatPriorityRef, identityOptimistic.setChatPriority);
   return (args: { conversationId: ConversationId; priority?: Priority | null }) => mutate(args);
 }
 
 export function useAddChatTag() {
-  const mutate = useMutation(addChatTagRef).withOptimisticUpdate(identityOptimistic.addChatTag);
+  const mutate = useRowChange(addChatTagRef, identityOptimistic.addChatTag);
   return (args: { conversationId: ConversationId; tag: string }) => mutate(args);
 }
 
 export function useRemoveChatTag() {
-  const mutate = useMutation(removeChatTagRef).withOptimisticUpdate(identityOptimistic.removeChatTag);
+  const mutate = useRowChange(removeChatTagRef, identityOptimistic.removeChatTag);
   return (args: { conversationId: ConversationId; tag: string }) => mutate(args);
 }
 
@@ -448,7 +456,7 @@ export function useSearchEvents() {
 }
 
 export function useLinkEvent() {
-  const mutate = useMutation(linkEventRef).withOptimisticUpdate(identityOptimistic.linkEvent);
+  const mutate = useRowChange(linkEventRef, identityOptimistic.linkEvent);
   return (args: { personId?: string; conversationId?: ConversationId; airtable_event_id: string; event_name: string; start_date?: string }) =>
     mutate(args);
 }

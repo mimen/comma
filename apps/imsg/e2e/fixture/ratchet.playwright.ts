@@ -488,8 +488,8 @@ async function landOlderPage(desk: Desk): Promise<{ renders: Renders; moved: num
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let asked = false;
   await page.route("**/__fixture/convex", async (route) => {
-    const body = route.request().postDataJSON() as { name: string; args: { paginationOpts?: { numItems: number } } };
-    if (body.name === "comma/queries:listMessages" && body.args.paginationOpts?.numItems === 100) {
+    const body = route.request().postDataJSON() as { name: string; args: { paginationOpts?: { cursor: string | null } } };
+    if (body.name === "comma/queries:listMessages" && body.args.paginationOpts?.cursor) {
       asked = true;
       await gate;
     }
@@ -546,8 +546,8 @@ test("ratchet: reading up a long thread at a steady pace never waits at the end 
   const page = desk.page;
   // Each older page takes 300 ms, a tailnet round trip with room to spare.
   await page.route("**/__fixture/convex", async (route) => {
-    const body = route.request().postDataJSON() as { name: string; args: { paginationOpts?: { numItems: number } } };
-    if (body.name === "comma/queries:listMessages" && (body.args.paginationOpts?.numItems ?? 0) > FIRST_PAGE) {
+    const body = route.request().postDataJSON() as { name: string; args: { paginationOpts?: { cursor: string | null } } };
+    if (body.name === "comma/queries:listMessages" && body.args.paginationOpts?.cursor) {
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
     await continueHeld(route);

@@ -1,11 +1,10 @@
 import { useCallback, useMemo, useReducer, useRef } from "react";
 import type { ConversationId } from "@shared/types";
 
-import { api, type SearchHit } from "@/lib/api";
-import { askCopy, isCopyReady, onSearchOutdated } from "@/lib/copy-start";
+import { searchConversationIds } from "@/device-copy/search-client";
+import { isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import {
   conversationSearchReducer,
-  hasEveryWord,
   INITIAL_CONVERSATION_SEARCH,
   mailMatches,
   normalizeSearchQuery,
@@ -79,43 +78,22 @@ export function useConversationSearch(args: {
     scheduledQueryRef.current = nextNormalized;
     cancelDeepSearch();
     const q = nextNormalized;
-    const runServer = (landed: () => void, seq: number, again: boolean) => {
-      if (q.length < 2) {
-        dispatch({ type: "deep-failed", query: q });
-        landed();
-        return;
-      }
-      dispatch({ type: "deep-pending", query: q, asksServer: true, again });
-      // Email lists in Mail, not here: searched apart, so a busy mailbox never crowds out the list's own hits.
-      const matching = (messages: readonly SearchHit[]) => new Set(messages.filter((m) => hasEveryWord(m.text, q)).map((m) => m.conversationId));
-      Promise.all([api.search(q, { exceptPlatform: "gmail" }), api.search(q, { platform: "gmail" }).catch(() => [])])
-        .then(([messages, mail]) => {
-          if (seq !== seqRef.current) return;
-          dispatch({ type: "deep-ready", query: q, conversations: matching(messages), mail: matching(mail).size });
-          landed();
-        })
-        .catch(() => { if (seq === seqRef.current) dispatch({ type: "deep-failed", query: q, again }); });
-    };
     const ask = (landed: () => void, again: boolean) => {
       const seq = ++seqRef.current;
-      if (!isCopyReady()) return runServer(landed, seq, again);
-      dispatch({ type: "deep-pending", query: q, asksServer: false, again });
-      Promise.all([
-        askCopy({ ask: "search", query: q, count: 1, exceptPlatform: "gmail" }, true),
-        askCopy({ ask: "search", query: q, count: 1, platform: "gmail" }, true),
-      ])
-        .then(([nonMail, mail]) => {
-          if (seq !== seqRef.current) return;
-          if (!nonMail?.complete) {
-            runServer(landed, seq, again);
-            return;
-          }
-          const ids = (nonMail.value as { conversationIds: ConversationId[] }).conversationIds;
-          const mailCount = mail?.complete ? (mail.value as { conversationIds: string[] }).conversationIds.length : 0;
-          dispatch({ type: "deep-ready", query: q, conversations: new Set(ids), mail: mailCount });
-          landed();
-        })
-        .catch(() => { if (seq === seqRef.current) runServer(landed, seq, again); });
+      const pending = (asksServer: boolean) => {
+        if (seq === seqRef.current) dispatch({ type: "deep-pending", query: q, asksServer, again });
+      };
+      pending(!isCopyReady());
+      // Mail ranks independently so a busy inbox cannot crowd out the list's own hits.
+      void Promise.all([
+        searchConversationIds(q, { exceptPlatform: "gmail" }, () => pending(true)),
+        searchConversationIds(q, { platform: "gmail" }),
+      ]).then(([messages, mail]) => {
+        if (seq !== seqRef.current) return;
+        if (messages) dispatch({ type: "deep-ready", query: q, conversations: new Set(messages), mail: mail?.length ?? 0 });
+        else dispatch({ type: "deep-failed", query: q, again });
+        landed();
+      });
     };
     if (q.length < 1) return;
     stopWatchingRef.current = onSearchOutdated(() => ask(() => undefined, true));

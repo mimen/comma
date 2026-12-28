@@ -6,7 +6,8 @@ import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { pendingGuid } from "@shared/pending-send";
 import type { ChatSummary, ConversationId, Message } from "@shared/types";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { runtimeForLink } from "@/device-copy/fakes";
+import { serverAnswers } from "@/device-copy/from-server";
 import type { Answer, Question } from "@/device-copy/port";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { pendingSends, useDirectoryWithPendingSends } from "@/lib/pending-sends";
@@ -40,10 +41,10 @@ test("a message sent from an old search hit shows under the newest ones, and the
   const before = { window: globalThis.window, document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame };
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, requestAnimationFrame: (run: FrameRequestCallback) => { run(0); return 1; } });
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-  setCopyRuntimeForTests(createCopyRuntime({
-    ask: async (question) => answer(question), act: async () => null, status: () => ({ loaded: true, filled: true, caughtUp: false }), onStatus: () => () => undefined,
+  setCopyRuntimeForTests(runtimeForLink({
+    ask: async (question) => answer(question), act: async () => null, settled: async () => undefined, status: () => ({ loaded: true, filled: true, caughtUp: false }), onStatus: () => () => undefined,
     follow: (question, onAnswer) => { queueMicrotask(() => onAnswer(answer(question))); return () => undefined; },
-  }, null));
+  }));
   const client = { watchQuery: () => ({ onUpdate: () => () => undefined, localQueryResult: () => undefined, journal: () => undefined }) } as unknown as ConvexReactClient;
   let shown: Message[] = [];
   let leave!: () => void;
@@ -105,6 +106,7 @@ for (const kind of ["file", "text"] as const) {
     };
     const client = { watchQuery: (ref: FunctionReference<"query">, args: { around?: number; before?: number }) =>
       ({ onUpdate: () => () => undefined, localQueryResult: () => held(ref, args), journal: () => undefined }) } as unknown as ConvexReactClient;
+    setCopyRuntimeForTests(runtimeForLink(null, { server: serverAnswers(client) }));
     let thread!: ThreadMessages;
     let leave!: () => void;
     /** What was on screen after each draw since the hit was left. */

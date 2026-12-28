@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
 import type { FunctionArgs, FunctionReference } from "convex/server";
-import type { GenericId } from "convex/values";
+import type { ConvexMessage } from "./convex-adapters";
+import { applyMessagesOverlays, getCopyOverlays } from "./copy-overlays";
 import { pendingGuid } from "@shared/pending-send";
-import { commaApi, pendingSendsApi } from "./convex-api";
 import { mailSendActionsVia, type MailSendClient } from "./mail-send-optimistic";
 
 interface FakePage {
@@ -13,56 +12,21 @@ interface FakePage {
 }
 
 function makeHarness(initial: FakePage) {
-  const queryArgs = { conversationId: "conv-mail" as GenericId<"comma_conversations">, paginationOpts: { numItems: 25, cursor: null } };
-  let committed: FakePage = initial;
-  let visible: FakePage = initial;
-  const pending: { args: unknown; resolve: () => void; reject: (err: Error) => void; rollback: () => void }[] = [];
-
-  const store = {
-    getAllQueries(ref: unknown) {
-      return ref === commaApi.listMessages ? [{ args: queryArgs, value: visible }] : [];
-    },
-    getQuery: () => undefined,
-    setQuery(ref: unknown, _args: unknown, value: unknown) {
-      if (ref === commaApi.listMessages) visible = value as FakePage;
-    },
-  } as unknown as OptimisticLocalStore;
-
+  let committed = initial.page as ConvexMessage[];
+  const pending: { args: unknown; resolve: () => void; reject: (err: Error) => void }[] = [];
+  const messages = () => applyMessagesOverlays(committed, getCopyOverlays());
   const client: MailSendClient = {
-    mutation<Ref extends FunctionReference<"mutation">>(
-      ref: Ref,
-      args: FunctionArgs<Ref>,
-      options?: { optimisticUpdate?: OptimisticUpdate<FunctionArgs<Ref>> },
-    ) {
-      const snapshot = visible;
-      options?.optimisticUpdate?.(store, args);
+    mutation<Ref extends FunctionReference<"mutation">>(_ref: Ref, args: FunctionArgs<Ref>) {
       return new Promise((resolve, reject) => {
         pending.push({
           args,
-          resolve: () => {
-            committed = visible;
-            resolve(null as never);
-          },
-          reject: (err) => {
-            visible = snapshot;
-            committed = snapshot;
-            reject(err);
-          },
-          rollback: () => {
-            visible = snapshot;
-          },
+          resolve: () => { committed = messages(); resolve(null as never); },
+          reject,
         });
       });
     },
   };
-
-  return {
-    actions: mailSendActionsVia(client),
-    messages: () => visible.page,
-    committed: () => committed.page,
-    pending,
-    ref: { cancel: pendingSendsApi.cancelSend, retry: pendingSendsApi.retrySend },
-  };
+  return { actions: mailSendActionsVia(client), messages, committed: () => committed, pending };
 }
 
 describe("optimisticMailSend", () => {

@@ -28,7 +28,7 @@ interface OpenThread {
 }
 
 /**
- * An open thread, from the device copy and the server at once, and its read. Everything it returns stays the object it was
+ * An open thread and its read. Everything it returns stays the object it was
  * until something the thread shows has changed, so a body behind a memo is not drawn again for its own read, nor for a
  * server that says what the copy did.
  */

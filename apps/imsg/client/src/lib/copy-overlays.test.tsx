@@ -1,14 +1,12 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { ConvexProvider, type ConvexReactClient } from "convex/react";
-import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { ConversationId } from "@shared/types";
-import { createCopyRuntime } from "@/device-copy/boot";
+import { fakeCopy, runtimeForLink } from "@/device-copy/fakes";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
-import { createSideBySide } from "@/device-copy/side-by-side";
 import { ChatDirectoryContext, useConversation } from "@/hooks/use-chat-directory";
 import type { ConvexConversation } from "./convex-adapters";
 import { conversationStateVia } from "./conversation-state";
@@ -39,7 +37,7 @@ afterEach(() => {
 });
 
 describe("copy-overlays + conversationStateVia", () => {
-  test("in-flight settle, unsettle, pin, markUnread, snooze, unsnooze, followUp, clearFollowUp, and read match Convex optimistic store with 0 sideBySide shortDiffs", async () => {
+  test("in-flight settle, unsettle, pin, markUnread, snooze, unsnooze, followUp, clearFollowUp, and read are shown while in flight and retire after confirmation", async () => {
     const initialA = makeRow({
       _id: "conv-a" as ConversationId,
       lastMessage: { guid: "m1", text: "inbound", dateCreated: 100 },
@@ -54,40 +52,14 @@ describe("copy-overlays + conversationStateVia", () => {
     });
 
     let committedRows: ConvexConversation[] = [initialA, initialB];
-    let liveRows: ConvexConversation[] = committedRows;
-    const rawCopyRows = () => committedRows;
-
-    const sbs = createSideBySide({ store: null, flushAfterMs: 0, now: () => 1_750_000_000_000 });
-
-    type Ref = FunctionReference<"query"> | FunctionReference<"mutation">;
-    const makeStore = () => ({
-      getQuery: () => undefined,
-      getAllQueries: (ref: Ref) =>
-        getFunctionName(ref) === "comma/queries:listConversations"
-          ? [{ args: { paginationOpts: { numItems: 50, cursor: null } }, value: { page: liveRows, isDone: true, continueCursor: "" } }]
-          : [],
-      setQuery: (ref: Ref, _args: unknown, value: { page: ConvexConversation[] }) => {
-        if (getFunctionName(ref) === "comma/queries:listConversations") liveRows = value.page;
-      },
-    });
-
-    let inflight: { resolve: () => void; reject: (err: Error) => void } | null = null;
+    let inflight!: () => void;
     const client = {
       watchQuery: () => ({
         onUpdate: () => () => undefined,
         localQueryResult: () => ({ status: "sent", commandId: "cmd-1", clientKey: "k-1", result: { kind: "markRead" } }),
       }),
-      mutation: async (_ref: unknown, args: unknown, options?: { optimisticUpdate?: (s: unknown, a: unknown) => void }) => {
-        options?.optimisticUpdate?.(makeStore(), args);
-        try {
-          await new Promise<void>((resolve, reject) => {
-            inflight = { resolve, reject };
-          });
-          committedRows = liveRows;
-        } catch (err) {
-          liveRows = committedRows;
-          throw err;
-        }
+      mutation: async () => {
+        await new Promise<void>((resolve) => { inflight = resolve; });
         return null;
       },
     };
@@ -100,18 +72,12 @@ describe("copy-overlays + conversationStateVia", () => {
       assertOverlay: (patched: ConvexConversation[]) => void,
     ) => {
       const promise = start();
-      const copyWithOverlays = applyCopyOverlays(rawCopyRows(), getCopyOverlays())!;
-      assertOverlay(copyWithOverlays);
-      const cmp = sbs.compare({
-        key: "conversations",
-        conversationIds: copyWithOverlays.map((r) => r._id),
-        copyValue: copyWithOverlays,
-        liveValue: liveRows,
-        ready: true,
-      });
-      expect(cmp, `${label} in-flight comparison`).toEqual({ useCopy: true, differed: false, fallenBack: false });
-      inflight!.resolve();
+      const shown = applyCopyOverlays(committedRows, getCopyOverlays())!;
+      assertOverlay(shown);
+      committedRows = shown;
+      inflight();
       await promise;
+      await Promise.resolve();
       expect(getCopyOverlays().length, `${label} overlay cleaned up`).toBe(0);
     };
 
@@ -146,11 +112,6 @@ describe("copy-overlays + conversationStateVia", () => {
       expect(rows[1]!.later?.followUp).toBeUndefined();
     });
 
-    const record = sbs.readRecord();
-    const totalShortDiffs = Object.values(record.days).reduce((sum, d) => sum + d.shortDiffs, 0);
-    const totalLongDiffs = Object.values(record.days).reduce((sum, d) => sum + d.longDiffs, 0);
-    expect(totalShortDiffs).toBe(0);
-    expect(totalLongDiffs).toBe(0);
   });
 
   test("rejected mutations remove only their own token and roll back copyRows immediately while concurrent overlays stay intact", async () => {
@@ -191,103 +152,81 @@ describe("copy-overlays + conversationStateVia", () => {
     expect(applyCopyOverlayToRow(base, getCopyOverlays())).toBe(base);
   });
 
-  /** A copy whose status the test sets, a clock it moves, and a server that confirms or refuses at once. */
-  function besideACopy(caughtUp: boolean) {
-    jest.useFakeTimers();
-    let status: CopyStatus = { loaded: true, filled: true, caughtUp };
-    const listeners = new Set<() => void>();
-    setCopyRuntimeForTests(createCopyRuntime({
-      ask: async () => ({ value: null, complete: true }), act: async () => null, follow: () => () => undefined,
-      status: () => status, onStatus: (run) => { listeners.add(run); return () => { listeners.delete(run); }; },
-    }, null));
-    let refuses = false;
+  /** An accepted write can be held back from the copy's answers after the mutation completes. */
+  function overAHeldCopy() {
+    const copy = fakeCopy();
+    const release = copy.lag();
+    setCopyRuntimeForTests(runtimeForLink(copy.link));
+    const pending: { resolves: () => void; refuses: (error: Error) => void }[] = [];
     const state = conversationStateVia({
-      watchQuery: () => { throw new Error("unused"); },
-      mutation: async () => { if (refuses) throw new Error("refused"); return null; },
+      mutation: () => new Promise<void>((resolves, refuses) => { pending.push({ resolves, refuses }); }),
     } as never);
-    return {
-      state,
-      level: (next: boolean) => { status = { ...status, caughtUp: next }; for (const run of listeners) run(); },
-      refuse: () => { refuses = true; },
-      /** The copy's own row, as a screen shows it. */
-      shown: (row: ConvexConversation) => applyCopyOverlayToRow(row, getCopyOverlays())!.flags ?? {},
-      held: () => getCopyOverlays().length,
+    const shown = (row: ConvexConversation) => applyCopyOverlayToRow(row, getCopyOverlays())!;
+    const finish = async () => {
+      release();
+      for (let step = 0; step < 10; step++) await Promise.resolve();
     };
+    return { state, pending, shown, finish };
   }
 
-  test("a confirmed change stays on the copy's row until the copy has been level for five seconds, also over a lost connection", async () => {
-    const before = makeRow({ flags: { unresponded: true } });
-    const { state, level, shown, held } = besideACopy(false);
-    try {
-      await state.settle(before._id, "m1");
-      jest.advanceTimersByTime(3_600_000);
-      expect(shown(before), "the copy is behind").toEqual({});
-      level(true);
-      jest.advanceTimersByTime(4_900);
-      expect(shown(before), "level, but its list may still be on its way").toEqual({});
-      level(false);
-      jest.advanceTimersByTime(3_600_000);
-      expect(shown(before), "the connection was lost before that").toEqual({});
-      level(true);
-      jest.advanceTimersByTime(5_000);
-      expect(held()).toBe(0);
-      expect(jest.getTimerCount()).toBe(0);
-    } finally {
-      jest.useRealTimers();
-    }
+  test("a confirmed change stays over the row until the copy includes the write", async () => {
+    const base = makeRow({ flags: { unresponded: true } });
+    const { state, pending, shown, finish } = overAHeldCopy();
+    const action = state.settle(base._id, "m1");
+    pending[0]!.resolves();
+    await action;
+    expect(shown(base).flags?.unresponded).toBeUndefined();
+    await finish();
+    expect(getCopyOverlays()).toEqual([]);
   });
 
   test("a newer change from another device shows once the copy is level, though the copy's row never said what this device did", async () => {
-    const { state, level, shown } = besideACopy(false);
-    try {
-      const unpinnedSince = makeRow({ flags: { unread: true } });
-      await state.pin(unpinnedSince._id, true);
-      level(true);
-      jest.advanceTimersByTime(5_000);
-      expect(shown(unpinnedSince)).toEqual({ unread: true });
-    } finally {
-      jest.useRealTimers();
-    }
+    const base = makeRow({ flags: { unread: true } });
+    const { state, pending, shown, finish } = overAHeldCopy();
+    const action = state.pin(base._id, true);
+    pending[0]!.resolves();
+    await action;
+    expect(shown(base).flags?.pinned).toBe(true);
+    await finish();
+    expect(shown(base)).toBe(base);
   });
 
   test("what the user did last holds, whichever of two confirmed changes ends first", async () => {
-    const { state, shown } = besideACopy(true);
-    try {
-      const row = makeRow({ flags: { unread: true } });
-      await state.pin(row._id, true);
-      jest.advanceTimersByTime(3_000);
-      await state.pin(row._id, false);
-      expect(shown(row)).toEqual({ unread: true });
-      jest.advanceTimersByTime(2_000);
-      expect(shown(row)).toEqual({ unread: true });
-    } finally {
-      jest.useRealTimers();
+    for (const first of [0, 1]) {
+      const base = makeRow({ flags: { unread: true } });
+      const { state, pending, shown, finish } = overAHeldCopy();
+      const actions = [state.pin(base._id, true), state.pin(base._id, false)];
+      pending[first]!.resolves();
+      await actions[first];
+      await finish();
+      expect(shown(base)).toMatchObject({ flags: { unread: true } });
+      expect(shown(base).flags?.pinned).toBeUndefined();
+      pending[1 - first]!.resolves();
+      await actions[1 - first];
+      await finish();
+      expect(getCopyOverlays()).toEqual([]);
     }
   });
 
   test("once the copy's row says it itself, the change leaves the row the object it is", async () => {
-    const { state, held } = besideACopy(true);
-    try {
-      const pinned = makeRow({ flags: { unread: true, pinned: true } });
-      const rows = [makeRow({ _id: "conv-2" as ConversationId }), pinned];
-      await state.pin(pinned._id, true);
-      expect(held()).toBe(1);
-      expect(applyCopyOverlays(rows, getCopyOverlays())).toBe(rows);
-    } finally {
-      jest.useRealTimers();
-    }
+    const { state, pending, finish } = overAHeldCopy();
+    const pinned = makeRow({ flags: { unread: true, pinned: true } });
+    const rows = [makeRow({ _id: "conv-2" as ConversationId }), pinned];
+    const action = state.pin(pinned._id, true);
+    expect(applyCopyOverlays(rows, getCopyOverlays())).toBe(rows);
+    pending[0]!.resolves();
+    await action;
+    await finish();
   });
 
   test("a change the server refuses goes at once, though the copy is behind", async () => {
     const row = makeRow({ flags: { unresponded: true } });
-    const { state, refuse, shown, held } = besideACopy(false);
-    try {
-      refuse();
-      await expect(state.settle(row._id, "m1")).rejects.toThrow("refused");
-      expect({ shown: shown(row), held: held() }).toEqual({ shown: { unresponded: true }, held: 0 });
-    } finally {
-      jest.useRealTimers();
-    }
+    const { state, pending, shown, finish } = overAHeldCopy();
+    const action = state.settle(row._id, "m1");
+    pending[0]!.refuses(new Error("refused"));
+    await expect(action).rejects.toThrow("refused");
+    expect(shown(row)).toBe(row);
+    await finish();
   });
 
   test("applyCopyEmailOverlays restores a known archived Gmail thread on unsettle and rolls back on refusal", async () => {
@@ -326,7 +265,7 @@ describe("copy-overlays + conversationStateVia", () => {
     expect(rolledBack.map((r) => r._id as string)).toEqual(["mail-inbox"]);
   });
 
-  test("useConversation reflects in-flight copy overlay immediately and rolls back on refusal with zero shortDiffs", async () => {
+  test("useConversation reflects in-flight copy overlay immediately and rolls back on refusal on the current read path", async () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
     const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
     const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -338,12 +277,11 @@ describe("copy-overlays + conversationStateVia", () => {
     const baseRow = makeRow({ _id: "conv-live" as ConversationId, flags: { unresponded: true } });
     let liveQueryVal: ConvexConversation | null = baseRow;
     const queryListeners = new Set<() => void>();
-    const sbs = createSideBySide({ store: null, flushAfterMs: 0, now: () => 1_750_000_000_000 });
 
     const status: CopyStatus = { loaded: true, filled: true, caughtUp: true };
     const copyLink: CopyLink = {
       ask: async () => ({ value: baseRow, complete: true }),
-      act: async () => null,
+      act: async () => null, settled: async () => undefined,
       follow: (_q: Question, onAnswer: (a: Answer) => void) => {
         onAnswer({ value: baseRow, complete: true });
         return () => undefined;
@@ -351,7 +289,7 @@ describe("copy-overlays + conversationStateVia", () => {
       status: () => status,
       onStatus: () => () => undefined,
     };
-    setCopyRuntimeForTests(createCopyRuntime(copyLink, sbs));
+    setCopyRuntimeForTests(runtimeForLink(copyLink));
 
     let rejectPin!: (err: Error) => void;
     const fakeClient = {
@@ -417,9 +355,6 @@ describe("copy-overlays + conversationStateVia", () => {
       });
       expect(seenPinned).toBe(false);
 
-      const record = sbs.readRecord();
-      const shortDiffs = Object.values(record.days).reduce((sum, d) => sum + d.shortDiffs, 0);
-      expect(shortDiffs).toBe(0);
     } finally {
       await act(async () => { root.unmount(); });
       const restore = (key: string, desc: PropertyDescriptor | undefined) => {
