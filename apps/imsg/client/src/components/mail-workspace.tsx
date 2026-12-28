@@ -43,14 +43,18 @@ import { IconButton } from "@/components/ui/icon-button";
 import { TriageGeometry } from "@/constants/triage-theme";
 import { useAgentEnabled } from "@/hooks/use-agent";
 import { useConversation } from "@/hooks/use-chat-directory";
+import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
 import { useToday } from "@/hooks/use-today";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { pressAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openAgentPane } from "@/lib/agent-pane";
+import { searchConversationIdsFromCopy } from "@/device-copy/search-client";
 import { api } from "@/lib/api";
+import { isCopyReady, onSearchOutdated } from "@/lib/copy-start";
+import { startWait } from "@/lib/timings";
 import { markChatUnread, readChat, undoLastAction } from "@/lib/chat-actions";
-import { hasEveryWord, normalizeSearchQuery } from "@/lib/conversation-search";
+import { emptySearchText, hasEveryWord, normalizeSearchQuery, type DeepSearchState } from "@/lib/conversation-search";
 import { conversationToChat } from "@/lib/convex-adapters";
 import { commaApi } from "@/lib/convex-api";
 import { mailSendActionsVia } from "@/lib/mail-send-optimistic";
@@ -136,13 +140,17 @@ export function MailWorkspace({ wide, active = false }: {
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const lastNeedleRef = useRef("");
-  const [deep, setDeep] = useState<{ query: string; ids: ReadonlySet<string> } | null>(null);
+  const stopWatchingRef = useRef<(() => void) | null>(null);
+  const [deep, setDeep] = useState<DeepSearchState>({ kind: "idle" });
+  const offline = useOffline();
   const cancelDeepSearch = useCallback(() => {
     if (searchTimerRef.current !== null) {
       clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
     }
     searchSeqRef.current += 1;
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
   }, []);
   const handleQueryChange = useCallback((next: string) => {
     setQuery(next);
@@ -150,20 +158,53 @@ export function MailWorkspace({ wide, active = false }: {
     if (nextNeedle === lastNeedleRef.current) return;
     lastNeedleRef.current = nextNeedle;
     cancelDeepSearch();
-    if (nextNeedle.length < 2) return;
-    const seq = searchSeqRef.current;
-    searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null;
+    const copyReady = isCopyReady();
+    if (nextNeedle.length < (copyReady ? 1 : 2)) return setDeep({ kind: "idle" });
+    setDeep({ kind: "pending", query: nextNeedle, asksServer: !copyReady });
+    const landed = startWait("search");
+    // An answer already shown stays when the same words are asked again.
+    const unlessAnswered = (next: DeepSearchState) => setDeep((now) => now.kind === "ready" ? now : next);
+    const runServer = (seq: number) => {
+      if (nextNeedle.length < 2) {
+        if (seq === searchSeqRef.current) {
+          unlessAnswered({ kind: "failed", query: nextNeedle });
+          landed();
+        }
+        return;
+      }
+      unlessAnswered({ kind: "pending", query: nextNeedle, asksServer: true });
       api.search(nextNeedle, { platform: "gmail" })
         .then((hits) => {
           if (seq === searchSeqRef.current) {
-            setDeep({ query: nextNeedle, ids: new Set(hits.filter((hit) => hasEveryWord(hit.text, nextNeedle)).map((hit) => hit.conversationId)) });
+            setDeep({ kind: "ready", query: nextNeedle, conversations: new Set(hits.filter((hit) => hasEveryWord(hit.text, nextNeedle)).map((hit) => hit.conversationId)) });
+            landed();
           }
         })
-        .catch(() => undefined);
+        .catch(() => { if (seq === searchSeqRef.current) unlessAnswered({ kind: "failed", query: nextNeedle }); });
+    };
+    if (copyReady) {
+      const ask = () => {
+        const seq = ++searchSeqRef.current;
+        void searchConversationIdsFromCopy(nextNeedle, { platform: "gmail" }).then((ids) => {
+          if (seq !== searchSeqRef.current) return;
+          if (ids === null) {
+            runServer(seq);
+            return;
+          }
+          setDeep({ kind: "ready", query: nextNeedle, conversations: new Set(ids) });
+          landed();
+        });
+      };
+      ask();
+      stopWatchingRef.current = onSearchOutdated(ask);
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      searchTimerRef.current = null;
+      runServer(searchSeqRef.current);
     }, 250);
   }, [cancelDeepSearch]);
-  const deepIds = deep?.query === needle ? deep.ids : null;
+  const deepIds: ReadonlySet<string> | null = deep.kind === "ready" && deep.query === needle ? deep.conversations : null;
 
   // ponytail: narrows the loaded pages on the client; a server-side filter when one mailbox's threads sit pages deep.
   const listed = (inMailbox: string | null, inThisLens: MailLens) =>
@@ -391,7 +432,7 @@ export function MailWorkspace({ wide, active = false }: {
           ) : null}
           ListEmptyComponent={
             <Text style={[styles.empty, { color: theme.textTertiary }]}>
-              {needle ? "No matches." : lens === "people" ? "No one is waiting on a reply." : "The inbox is empty."}
+              {needle ? emptySearchText(deep, offline, "No matches.") : lens === "people" ? "No one is waiting on a reply." : "The inbox is empty."}
             </Text>
           }
           onEndReached={() => status === "CanLoadMore" && loadMore(50)}

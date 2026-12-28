@@ -268,8 +268,7 @@ export async function messagePage(ctx: QueryCtx, conversationId: Id<"comma_conve
     .filter(shownInThread)
     .paginate(paginationOpts);
   const conversation = await ctx.db.get(conversationId);
-  const thread = conversation?.slack?.threadTs ? conversation.slack : null;
-  const rootGuid = thread ? slack.messageGuid(thread.channel, thread.threadTs!) : null;
+  const rootGuid = threadRootGuid(conversation);
   // A thread's root lives in its channel or DM; the thread shows it first, under its replies' last page.
   const root = result.isDone && conversation && rootGuid && !result.page.some((message) => message.guid === rootGuid)
     ? await findMessage(ctx, scopeOf(conversation), rootGuid) : null;
@@ -282,14 +281,21 @@ export async function messagesPage(ctx: QueryCtx, id: string, paginationOpts: Pa
   if (!conversationId) return { page: [], isDone: true, continueCursor: "" };
   const { result, conversation, rootGuid, rows } = await messagePage(ctx, conversationId, paginationOpts);
   const read = listReader(ctx);
-  const page = await Promise.all(rows.map(async (message) => {
-    const view = await withMessageAttachments(ctx, message, read);
-    if (!message.replyCount || message.guid === rootGuid || !conversation) return view;
-    const threadConversation = await findByKey(ctx, scopeOf(conversation),
-      slack.conversationKey({ type: "thread", channel: conversation.slack!.channel, threadTs: message.guid.slice(conversation.slack!.channel.length + 1) }));
-    return threadConversation ? { ...view, thread: { conversationId: threadConversation._id, replyCount: message.replyCount } } : view;
-  }));
+  const page = await Promise.all(rows.map((message) => threadedMessage(ctx, message, conversation, rootGuid, read)));
   return { ...result, page };
+}
+
+/** The message a Slack thread's conversation hangs from; null for any other conversation. */
+const threadRootGuid = (conversation: Doc<"comma_conversations"> | null): string | null =>
+  conversation?.slack?.threadTs ? slack.messageGuid(conversation.slack.channel, conversation.slack.threadTs) : null;
+
+/** A message as its conversation shows it: one with replies in Slack leads to their thread, except inside that thread. */
+async function threadedMessage(ctx: QueryCtx, message: Doc<"comma_messages">, conversation: Doc<"comma_conversations"> | null, rootGuid: string | null, read: ListReader) {
+  const view = await withMessageAttachments(ctx, message, read);
+  if (!message.replyCount || message.guid === rootGuid || !conversation) return view;
+  const thread = await findByKey(ctx, scopeOf(conversation),
+    slack.conversationKey({ type: "thread", channel: conversation.slack!.channel, threadTs: message.guid.slice(conversation.slack!.channel.length + 1) }));
+  return thread ? { ...view, thread: { conversationId: thread._id, replyCount: message.replyCount } } : view;
 }
 
 /** The messages around, before or after a moment, oldest first. */
@@ -316,5 +322,8 @@ export async function messageWindowRows(ctx: QueryCtx, args: { conversationId: s
     : args.before !== undefined ? (await window("before", args.before)).reverse()
       : await window("after", args.after!);
   const read = listReader(ctx);
-  return await Promise.all(rows.map((message) => withMessageAttachments(ctx, message, read)));
+  // Only a message with replies asks which conversation it is in, and few windows have one.
+  const conversation = rows.some((message) => message.replyCount) ? await ctx.db.get(conversationId) : null;
+  const rootGuid = threadRootGuid(conversation);
+  return await Promise.all(rows.map((message) => threadedMessage(ctx, message, conversation, rootGuid, read)));
 }

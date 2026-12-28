@@ -1,7 +1,5 @@
-import type { ConnectionState } from "convex/browser";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Platform } from "react-native";
 import { bridgeSnapshot, getSealedChatSnapshot, saveChatSnapshot, subscribeSealedChatSnapshot } from "@/lib/chat-snapshot";
 import { agentApi } from "@/lib/agent-api";
 import { conversationToChat, type ConvexConversation, withAgents, withDrafts, withTalk } from "@/lib/convex-adapters";
@@ -13,13 +11,13 @@ import type { Question } from "@/device-copy/port";
 import { usePendingRenames } from "@/lib/pending-renames";
 import { useDirectoryWithPendingSends } from "@/lib/pending-sends";
 import { useAgentSettings } from "@/lib/settings";
-import { signIn } from "@/lib/sign-in";
 import { listCounts } from "@/lib/list-counts";
 import { sharedBy } from "@/lib/same-rows";
 import { matchesFilters } from "@shared/chat-state";
 import type { ChatSummary, StateCounts, StateFilter, TypeFilter } from "@shared/types";
 import { ChatDirectoryContext, useChatDirectory } from "./use-chat-directory";
 import { useConnection } from "./use-connection";
+import { useBrowserOnline, useOffline } from "./use-offline";
 import { useSameList } from "./use-same-list";
 
 interface UseChatsResult {
@@ -85,8 +83,6 @@ export function useConvexChats(): { chats: ChatSummary[] | null } {
   return { chats: useSameList(useCopy && copyChats ? copyChats : status === "LoadingFirstPage" ? snapshot : bridged) };
 }
 
-const hasTried = (state: ConnectionState) => state.hasEverConnected || state.connectionRetries > 0;
-
 /**
  * Owns the app's one listConversations subscription. Each paginated query carries its own id,
  * so every hook that subscribed separately re-read all ~1,000 conversations, and a thread open
@@ -115,15 +111,8 @@ export function useChats(state: StateFilter, type: TypeFilter, freezeMembership 
   const all = useMemo(() => directory ?? [], [directory]);
   const loading = directory === null;
   const refresh = useCallback(() => undefined, []);
-  // Convex reconnects on its own; this only surfaces the outage it is already riding out, until
-  // the list has caught up. The browser notices a lost network first.
   const old = useOldOnScreen();
-  const away = useConnection((state) => (old || hasTried(state)) && !isCaughtUp(state));
-  const browserOnline = useBrowserOnline();
-  // Without a network the device copy still fills the screen, so a start on a plane says so too, and so does one on
-  // Wi-Fi that reaches nothing, once a first try to connect has failed.
-  const unreachable = useSyncExternalStore(signIn.subscribe, () => signIn.state() === "unreachable", () => false);
-  const offline = !browserOnline || unreachable || away;
+  const offline = useOffline(old);
   const error = offline ? "offline" : old ? "behind" : null;
 
   // Passive review lenses (Unread, Settled) freeze membership so an item does
@@ -153,22 +142,4 @@ export function useChats(state: StateFilter, type: TypeFilter, freezeMembership 
   const counts = useMemo(() => (directory === null ? null : listCounts(all, type)), [directory, all, type]);
 
   return { chats, allChats: all, counts, loading, error, refresh };
-}
-
-function subscribeOnline(onChange: () => void): () => void {
-  if (Platform.OS !== "web" || typeof window === "undefined") return () => undefined;
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
-  return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
-  };
-}
-
-function useBrowserOnline(): boolean {
-  return useSyncExternalStore(
-    subscribeOnline,
-    () => Platform.OS !== "web" || typeof navigator === "undefined" || navigator.onLine,
-    () => true,
-  );
 }

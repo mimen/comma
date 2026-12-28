@@ -8,7 +8,9 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type StylePro
 import Reanimated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from "react-native-reanimated";
 import { Springs } from "@/constants/springs";
 
+import { searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
+import { createTurns, isCopyReady, onSearchOutdated } from "@/lib/copy-start";
 import { formatReceiptTime } from "@/lib/format";
 import {
   agentChatsSection,
@@ -21,6 +23,7 @@ import {
 import { commandQuery, peopleFirstSections, recencyAge, turnAge, type RowAge } from "@/lib/palette-people";
 import { splitAroundMatch } from "@/lib/split-match";
 import { toggleSettleChat } from "@/hooks/use-triage-actions";
+import { CANT_SEARCH } from "@/lib/conversation-search";
 import { accountsApi } from "@/lib/convex-api";
 import { getListAdapter, runCommand as runKeyboardCommand } from "@/lib/keyboard/controller";
 import { openPersonPane } from "@/lib/person-pane";
@@ -28,6 +31,7 @@ import { openScheduledPane } from "@/lib/scheduled-pane";
 import { openSettingsPane } from "@/lib/settings-pane";
 import { selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
+import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
 import { useToday } from "@/hooks/use-today";
 
@@ -123,7 +127,10 @@ function PaletteRoot({
   const [query, setQuery] = useState("");
   const [messages, setMessages] = useState<SearchHit[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
-  const [searching, setSearching] = useState(false);
+  /** "asking-server": the copy can't answer, so without a connection nobody does. */
+  const [search, setSearch] = useState<"done" | "asking" | "asking-server" | "failed">("done");
+  const offline = useOffline();
+  const cantSearch = search === "failed" || (search === "asking-server" && offline);
   // One clock per open: ages must not tick while the cursor moves.
   const [now] = useState(() => Date.now());
   const accounts = useQuery(accountsApi.listAccounts, {});
@@ -133,6 +140,7 @@ function PaletteRoot({
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
   const lastSearchTextRef = useRef("");
+  const stopWatchingRef = useRef<(() => void) | null>(null);
 
   const people = useMemo(() => peopleFirstSections(chats, now), [chats, now]);
   // The directory's own args, so Convex shares its subscription.
@@ -153,6 +161,7 @@ function PaletteRoot({
 
   const cursor = usePaletteCursor(useMemo(() => flat.map((i) => i.key), [flat]));
 
+  const [turns] = useState(createTurns);
   // Async sources, tagged by sequence so a late landing never pollutes a newer
   // view (same policy as the sidebar's deep search).
   const handleQueryChange = (next: string): void => {
@@ -166,26 +175,52 @@ function PaletteRoot({
       clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
     }
-    const seq = ++searchSeqRef.current;
+    stopWatchingRef.current?.();
+    stopWatchingRef.current = null;
+    searchSeqRef.current += 1;
     setMessages([]);
     setContacts([]);
-    if (nextSearch.length < 2) {
-      setSearching(false);
+    const copyReady = isCopyReady();
+    if (nextSearch.length < (copyReady ? 1 : 2)) {
+      setSearch("done");
       return;
     }
-    setSearching(true);
+    setSearch("asking");
     const landed = startWait("search");
-    searchTimerRef.current = setTimeout(() => {
-      searchTimerRef.current = null;
-      Promise.all([api.search(nextSearch).catch(() => []), api.contacts(nextSearch).catch(() => [])]).then(
-        ([messageHits, contactHits]) => {
+    const run = () => {
+      const seq = ++searchSeqRef.current;
+      // Message search runs independently of api.contacts so copy hits paint immediately even offline.
+      void searchMessagesFromCopy(nextSearch, { count: 50 }, api.search, () => { if (seq === searchSeqRef.current) setSearch("asking-server"); }, turns)
+        .then((result) => {
           if (seq !== searchSeqRef.current) return;
-          setMessages(messageHits);
-          setContacts(contactHits);
-          setSearching(false);
+          setMessages(result.hits);
+          setSearch(result.searched ? "done" : "failed");
           landed();
-        },
-      );
+        })
+        .catch(() => {
+          if (seq === searchSeqRef.current) setSearch("failed");
+        });
+    };
+    // The server reads every contact for each search, so contacts wait until the typing stops, also when the copy
+    // answers every key.
+    const askContacts = () => {
+      searchTimerRef.current = null;
+      if (nextSearch.length < 2) return;
+      void api.contacts(nextSearch)
+        .then((contactHits) => {
+          if (nextSearch === lastSearchTextRef.current) setContacts(contactHits);
+        })
+        .catch(() => undefined);
+    };
+    stopWatchingRef.current = onSearchOutdated(run);
+    if (copyReady) {
+      run();
+      searchTimerRef.current = setTimeout(askContacts, 250);
+      return;
+    }
+    searchTimerRef.current = setTimeout(() => {
+      run();
+      askContacts();
     }, 250);
   };
 
@@ -295,6 +330,7 @@ function PaletteRoot({
         searchTimerRef.current = null;
       }
       searchSeqRef.current += 1;
+      stopWatchingRef.current?.();
     };
   }, []);
 
@@ -328,9 +364,9 @@ function PaletteRoot({
         contentContainerStyle={styles.listContent}
         {...({ id: "command-palette-results", role: "listbox", "aria-label": "Results" } as object)}
       >
-        {sections.length === 0 && searchText.length >= 2 && (
+        {sections.length === 0 && searchText.length >= (isCopyReady() ? 1 : 2) && (
           <Text style={[paletteStyles.empty, { color: theme.textSecondary }]}>
-            {searching ? "Searching…" : `No results for “${searchText}”`}
+            {cantSearch ? CANT_SEARCH : search !== "done" ? "Searching…" : `No results for “${searchText}”`}
           </Text>
         )}
         {sections.map((section) => (

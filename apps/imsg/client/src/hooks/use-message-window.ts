@@ -6,7 +6,7 @@ import type { Question } from "@/device-copy/port";
 import type { JumpTarget, UseMessagesResult } from "./use-messages";
 
 import { messageToMessage, type ConvexMessage } from "@/lib/convex-adapters";
-import { copyMayAnswer, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
+import { askCopy, shouldUseCopy, useCopyFollow, useCopyLink, useCopyStatus, useShowsCopy, useSideBySideFallenBack } from "@/lib/copy-start";
 import { messageWindow, type MessageWindowArgs } from "@/lib/history-api";
 import { mergeWindow, reconcileWindow } from "@/lib/message-window";
 import { settleTemp, upsertMessage } from "@/lib/thread-order";
@@ -133,9 +133,9 @@ export function useMessageWindow(conversationId: ConversationId | null, target: 
     });
 
     const run = async () => {
-      if (canUseCopy && link && await copyMayAnswer()) {
+      if (canUseCopy && link) {
         const question: Question = { ask: "window", conversationId, [direction]: edge.dateCreated };
-        const answer = await link.ask(question).catch(() => null);
+        const answer = await askCopy(question, false);
         if (generation.current !== gen) return;
         if (answer?.complete) {
           const rows = answer.value as ConvexMessage[];

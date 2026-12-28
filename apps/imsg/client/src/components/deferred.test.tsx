@@ -182,7 +182,7 @@ if (process.env.COMMA_DEFERRED_CHILD !== "1") {
       const code = Promise.withResolvers<ComponentType>();
       const Menu = deferred(() => code.promise, () => createElement("p", null, "closed"), undefined, true);
       const said: string[] = [];
-      const press = (name: string) => { Menu.ask().then(() => said.push(`${name} opened`), () => said.push(`${name} failed`)); };
+      const press = (name: string) => { Menu.demand().then(() => said.push(`${name} opened`), () => said.push(`${name} failed`)); };
       press("first");
       await wait(6_000);
       press("second");

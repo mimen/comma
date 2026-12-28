@@ -35,6 +35,8 @@ export function startCopyNow(): void {
 }
 
 export const getCopyLink = (): CopyLink | null => runtime?.getLink() ?? null;
+export const isCopyCaughtUp = (): boolean => runtime?.getStatus().caughtUp ?? false;
+export const isCopyReady = (): boolean => runtime !== null && runtime.getStatus().filled && !runtime.isSetAside();
 
 function subscribeState(listener: () => void): () => void {
   startCopyNow();
@@ -56,11 +58,77 @@ export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeSta
 export const useSideBySideFallenBack = (): boolean =>
   useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
-/** Whether the copy may be asked something that is not followed. If not, the server's answer should be waited for. */
-export const copyMayAnswer = async (): Promise<boolean> => await runtime?.mayAsk() ?? true;
+/** The longest a search waits for the one before it, should that one never be answered. */
+const TURN_AT_MOST_MS = 1_000;
+
+/** Whose turn it is among the searches of one search field. */
+export interface Turns {
+  /** Resolves to true when it is this one's turn, or to false when a newer one has come meanwhile. */
+  take(): Promise<boolean>;
+  done(): void;
+}
+
+/**
+ * One search at a time per search field, and only the newest one waits. Each letter is a search of its own, and reads the
+ * conversations of its hits from the disk. Typed faster than that, the last letter waited for all those before it, whose
+ * answers nobody was going to see.
+ */
+export function createTurns(): Turns {
+  let busy = false;
+  let next: ((isMine: boolean) => void) | null = null;
+  return {
+    take: async () => {
+      if (!busy) return busy = true;
+      next?.(false);
+      return await new Promise((resolve) => {
+        next = resolve;
+        setTimeout(() => {
+          if (next === resolve) next = null;
+          resolve(true);
+        }, TURN_AT_MOST_MS);
+      });
+    },
+    done: () => {
+      const waiting = next;
+      next = null;
+      busy = waiting !== null;
+      waiting?.(true);
+    },
+  };
+}
+
+/**
+ * The one way to ask the copy something that is not followed. Null when the server is to be asked instead: the copy isn't
+ * ready, can't answer, or lacks something the server has told this page. A search `waits` for that, because the copy has it
+ * a moment later. `inTurn` may hold the question back until it is its turn.
+ */
+export async function askCopy(question: Question, waits: boolean, inTurn: (ask: () => Promise<Answer | null>) => Promise<Answer | null> = (ask) => ask()): Promise<Answer | null> {
+  const asked = runtime;
+  if (!asked || !isCopyReady() || !await asked.mayAsk(waits)) return null;
+  return await inTurn(async () => await asked.getLink()?.ask(question).catch(() => null) ?? null);
+}
 
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;
+
+/**
+ * Runs `again` whenever a search has a better answer than the one it got: the copy was behind and has caught up, so a
+ * message may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the
+ * server may be out of reach. Searches are asked once, not followed, so without this one typed after a night asleep keeps
+ * its old answer. Returns a function that stops it. It is here because the list needs it from the start, while the
+ * searches themselves load with the screens that ask them.
+ */
+export function onSearchOutdated(again: () => void): () => void {
+  let ready = isCopyReady();
+  let behind = ready && !isCopyCaughtUp();
+  return subscribeState(() => {
+    const was = ready;
+    ready = isCopyReady();
+    const wasBehind = behind;
+    behind = ready && !isCopyCaughtUp();
+    if (was !== ready || (wasBehind && !behind)) again();
+  });
+}
 
 /** Every query has the server's answer as of now. The browser can know of a lost network before the connection does. */
 export const isConnected = (client: Pick<ConvexReactClient, "connectionState">): boolean =>

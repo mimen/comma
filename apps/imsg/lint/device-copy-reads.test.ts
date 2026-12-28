@@ -75,4 +75,35 @@ export function CleanScreen({ id }: { id: string }) {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("lets only askCopy ask the copy, wherever else it is tried", () => {
+    const dir = mkdtempSync(join(tmpdir(), "comma-oxlint-asks-"));
+    try {
+      const configPath = join(dir, ".oxlintrc.json");
+      writeFileSync(configPath, JSON.stringify({ jsPlugins: [PLUGIN_PATH], rules: { "device-copy-reads/no-direct-copy-asks": "error" } }));
+      const file = (path: string, text: string) => {
+        const at = join(dir, "client/src", path);
+        mkdirSync(join(at, ".."), { recursive: true });
+        writeFileSync(at, text);
+        return at;
+      };
+      const direct = `import { getCopyLink } from "@/lib/copy-start";
+export const a = () => getCopyLink()?.ask({ ask: "conversations" });
+export const b = (link: { ask: (question: object) => unknown }) => link.ask({ ask: "conversations" });
+`;
+      for (const path of ["components/search.tsx", "device-copy/search-client.ts"]) {
+        const { exitCode, output } = runOxlint(file(path, direct), configPath);
+        expect(exitCode, path).not.toBe(0);
+        expect(output.match(/Use `askCopy`/g), path).toHaveLength(2);
+      }
+      const allowed = runOxlint(file("lib/copy-start.ts", direct), configPath);
+      expect(allowed.exitCode, allowed.output).toBe(0);
+      const through = runOxlint(file("components/through.tsx", `import { askCopy } from "@/lib/copy-start";
+export const a = () => askCopy({ ask: "conversations" }, true);
+`), configPath);
+      expect(through.exitCode, through.output).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

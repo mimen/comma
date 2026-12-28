@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  CANT_SEARCH,
   conversationSearchReducer,
+  type ConversationSearchState,
+  emptySearchText,
   hasEveryWord,
   INITIAL_CONVERSATION_SEARCH,
   usableDeepMatches,
-  type ConversationSearchState,
 } from "./conversation-search";
 import type { ConversationId } from "@shared/types";
 
@@ -75,7 +77,7 @@ describe("conversationSearchReducer", () => {
   test("pending and failed states are never usable", () => {
     const pending = conversationSearchReducer(
       conversationSearchReducer(INITIAL_CONVERSATION_SEARCH, { type: "set-query", value: "q1" }),
-      { type: "deep-pending", query: "q1" },
+      { type: "deep-pending", query: "q1", asksServer: false },
     );
     const failed = conversationSearchReducer(pending, { type: "deep-failed", query: "q1" });
 
@@ -92,4 +94,32 @@ describe("hasEveryWord", () => {
     expect(hasEveryWord("chase and Nick are in", "nick chase")).toBe(true);
     expect(hasEveryWord("Nick Chase is here", "  Nick   Chase ")).toBe(true);
   });
+});
+
+describe("emptySearchText", () => {
+  const query = "lantern";
+  test("says nothing while it is still looking, and that there is nothing only after", () => {
+    for (const offline of [false, true]) expect(emptySearchText({ kind: "pending", query, asksServer: false }, offline)).toBeNull();
+    expect(emptySearchText({ kind: "pending", query, asksServer: true }, false)).toBeNull();
+    expect(emptySearchText({ kind: "ready", query, conversations: new Set() }, true)).toBe("No conversations");
+  });
+
+  test("says that it can't search when nobody can look", () => {
+    expect(emptySearchText({ kind: "pending", query, asksServer: true }, true)).toBe(CANT_SEARCH);
+    expect(emptySearchText({ kind: "failed", query }, false)).toBe(CANT_SEARCH);
+    expect(emptySearchText({ kind: "failed", query }, false, "No matches.")).toBe(CANT_SEARCH);
+    expect(emptySearchText({ kind: "pending", query, asksServer: false }, true, "No matches.")).toBeNull();
+    expect(emptySearchText({ kind: "ready", query, conversations: new Set() }, true, "No matches.")).toBe("No matches.");
+  });
+});
+
+test("a search asked again keeps the answer it has, and one without an answer still says how it ends", () => {
+  const again = true;
+  const answered = ready("lantern", ["c-1"]);
+  expect(conversationSearchReducer(answered, { type: "deep-pending", query: "lantern", asksServer: true, again })).toBe(answered);
+  expect(conversationSearchReducer(answered, { type: "deep-failed", query: "lantern", again })).toBe(answered);
+  const looking: ConversationSearchState = { query: "lantern", deepSearch: { kind: "pending", query: "lantern", asksServer: false } };
+  const asking = conversationSearchReducer(looking, { type: "deep-pending", query: "lantern", asksServer: true, again });
+  expect(emptySearchText(asking.deepSearch, true)).toBe(CANT_SEARCH);
+  expect(emptySearchText(conversationSearchReducer(asking, { type: "deep-failed", query: "lantern", again }).deepSearch, false)).toBe(CANT_SEARCH);
 });

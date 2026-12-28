@@ -143,6 +143,8 @@ class Copy implements DeviceCopy {
   private readonly buckets = new Map<string, Map<string, Row>>();
   /** Messages by conversation, for the conversations read lately. */
   private readonly open = new Map<string, Table>();
+  /** Conversations being read from the disk now. */
+  private readonly opening = new Map<string, Promise<Table>>();
   /** How many messages each conversation holds, by bucket. */
   private readonly counts = new Map<number, Map<string, number>>();
   /** What the list needs of every message: who sent it, how many replies it has, and where it lives. */
@@ -934,7 +936,17 @@ class Copy implements DeviceCopy {
     }));
   }
 
-  private async openConversation(conversationId: string): Promise<Table> {
+  /** Everyone who asks for a conversation while it is being read waits for that one read. A search asks once per result. */
+  private openConversation(conversationId: string): Promise<Table> {
+    let opening = this.opening.get(conversationId);
+    if (!opening) {
+      opening = this.readConversation(conversationId).finally(() => this.opening.delete(conversationId));
+      this.opening.set(conversationId, opening);
+    }
+    return opening;
+  }
+
+  private async readConversation(conversationId: string): Promise<Table> {
     for (;;) {
       const held = this.open.get(conversationId);
       if (held) {

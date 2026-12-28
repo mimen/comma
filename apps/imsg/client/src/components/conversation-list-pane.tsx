@@ -39,6 +39,7 @@ import { useToday } from "@/hooks/use-today";
 import { useAppBadge } from "@/lib/app-badge";
 import { useType } from "@/hooks/use-type";
 import { useMinuteClock } from "@/lib/clock";
+import { emptySearchText } from "@/lib/conversation-search";
 import { accountsApi, commaApi } from "@/lib/convex-api";
 import { usePendingScheduled } from "@/lib/pending-scheduled";
 import {
@@ -396,6 +397,7 @@ export function ConversationListPane({
   // To review and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
   const narrowed = search.query !== "" || chips.length > 0;
+  const emptyText = search.active ? emptySearchText(search.deepSearch, offline) : narrowed ? "No conversations" : viewOf(filters.state).empty;
   const emptyLens = !narrowed && (filters.state === "unresponded" || filters.state === "unread") ? filters.state : null;
 
   useConversationListKeyboard({
@@ -564,11 +566,11 @@ export function ConversationListPane({
                 onSeeAllWaiting={() => selectLens("waiting")}
                 onGoToNeedsReply={() => selectLens("unresponded")}
               />
-            ) : (
+            ) : emptyText ? (
               <View style={styles.empty}>
-                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>{narrowed ? "No conversations" : viewOf(filters.state).empty}</Text>
+                <Text style={[styles.emptyText, { color: theme.textSecondary }]}>{emptyText}</Text>
               </View>
-            )
+            ) : null
           }
           renderItem={renderRow}
         />
