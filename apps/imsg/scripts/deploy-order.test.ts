@@ -45,7 +45,15 @@ describe("production deployment publication order", () => {
 
   test("includes lint in the production gate", () => {
     expect(position("bun run typecheck:imsg")).toBeLessThan(position("(cd apps/imsg && bun run lint)"));
-    expect(position("(cd apps/imsg && bun run lint)")).toBeLessThan(position("(cd apps/imsg && bun test)"));
+    expect(position("(cd apps/imsg && bun run lint)")).toBeLessThan(position("(cd apps/imsg && bun test --timeout 30000)"));
+  });
+
+  test("installs the app's packages with the Bun that CI uses, so the iPhone app looks the same to Expo as before", () => {
+    const workflow = readFileSync(join(import.meta.dir, "../../../.github/workflows/validate-imsg.yml"), "utf8");
+    const versions = new Set([...workflow.matchAll(/bun-version: (\S+)/g)].map((match) => match[1]));
+    expect(versions.size).toBe(1);
+    expect(deploy).toContain(`bunx bun@${[...versions][0]} install --frozen-lockfile --cwd apps/imsg/client`);
+    expect(deploy).not.toMatch(/^bun install .*apps\/imsg\/client$/m);
   });
 
   test("clears Metro cache so the bundle embeds the requested release SHA", () => {
