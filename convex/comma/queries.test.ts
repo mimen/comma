@@ -410,6 +410,13 @@ describe("Comma read queries", () => {
   });
 });
 
+test("retired getSuggestions compatibility stub requires auth and returns null", async () => {
+  const t = convexTest(schema, commaModules);
+  const id = await t.run((ctx) => ctx.db.insert("comma_conversations", conversation("suggestions", 1)));
+  await expect(t.query(api.comma.queries.getSuggestions, { conversationId: id })).rejects.toThrow("Unauthorized");
+  expect(await t.withIdentity({ email: ALLOWED_EMAIL }).query(api.comma.queries.getSuggestions, { conversationId: id })).toBeNull();
+});
+
 test("a sidebar page resolves each participant once and rereads identities on the next request", async () => {
   const t = authed();
   const address = "+16195551234";

@@ -167,3 +167,13 @@ export const syncStatus = query({
     return await ctx.db.query("comma_sync_state").withIndex("by_key").take(100);
   },
 });
+
+/** Retired compatibility stub: kept returning null so tabs opened before #307 do not throw before reloading. */
+export const getSuggestions = query({
+  args: { conversationId: v.id("comma_conversations") },
+  returns: v.null(),
+  handler: async (ctx) => {
+    await assertAllowed(ctx);
+    return null;
+  },
+});

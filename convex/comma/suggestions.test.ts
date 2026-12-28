@@ -8,6 +8,7 @@ import schema from "../schema";
 import { normalizeModules } from "../test-utils.vitest";
 
 const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url);
+const getRef = makeFunctionReference<"query", { chatGuid: string; model: "opus" | "terra" }, null>("comma/suggestions:getSuggestions");
 const statusRef = makeFunctionReference<"query", Record<string, never>, { suggestions: boolean; reactionSuggestions: boolean; agentHeartbeatAt: number | null }>("comma/suggestions:aiStatus");
 const CHAT = "iMessage;-;+15550001111";
 
@@ -36,7 +37,9 @@ test("aiStatus always reports suggestions disabled while preserving agentHeartbe
     await ctx.db.insert("comma_bridge_state", { key: "agent", updatedAt: 42 });
   });
   expect(await h.authed.query(statusRef, {})).toEqual({ suggestions: false, reactionSuggestions: false, agentHeartbeatAt: 42 });
+  expect(await h.authed.query(getRef, { chatGuid: CHAT, model: "opus" })).toBeNull();
   await expect(h.t.query(statusRef, {})).rejects.toThrow("Unauthorized");
+  await expect(h.t.query(getRef, { chatGuid: CHAT, model: "opus" })).rejects.toThrow("Unauthorized");
 });
 
 test("inbound messages do not enqueue suggestion precomputes", async () => {
