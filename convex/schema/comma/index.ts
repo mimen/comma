@@ -23,7 +23,6 @@ import {
   outboxFields,
   reactionFields,
   scheduledFields,
-  suggestionFields,
   syncStateFields,
   todayQueueFields,
   personSummaryFields,
@@ -108,10 +107,6 @@ export const comma_talk_items = defineTable(talkItemFields)
 export const comma_scheduled = defineTable(scheduledFields)
   .index("by_bbId", ["bbId"])
   .index("by_sendAt", ["sendAt"]);
-
-export const comma_suggestions = defineTable(suggestionFields)
-  .index("by_conversationId", ["conversationId"])
-  .index("by_conversation_model", ["conversationId", "model"]);
 
 export const comma_sync_state = defineTable(syncStateFields).index("by_key", ["key"]).index("by_account_key", ["accountId", "key"]);
 

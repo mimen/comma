@@ -600,11 +600,6 @@ test("the full cutover schema keeps legacy rows valid and registers new state ta
     await ctx.db.insert("comma_attachments", { guid: "voice", messageGuid: "m", conversationId: c,
       isSticker: false, hideAttachment: false, isOnDisk: true, sourceVersion: 1,
       transcriptState: "failed", transcriptError: "unavailable", transcriptDetail: "local model missing" });
-    const shelf = { conversationId: c, anchorGuid: "m", createdAt: 1, payload: { suggestions: [], event: null,
-      recipeVersion: 1, selectedModel: "opus" as const, servedModel: "opus" as const, fallback: false, noReply: true } };
-    await ctx.db.insert("comma_suggestions", shelf);
-    await ctx.db.insert("comma_suggestions", { ...shelf, model: "terra" });
-    expect(await ctx.db.query("comma_suggestions").withIndex("by_conversation_model", (q) => q.eq("conversationId", c).eq("model", "terra")).collect()).toHaveLength(1);
     await ctx.db.insert("comma_presence", { conversationId: c, peerTyping: true, updatedAt: 1, expiresAt: 10 });
     await ctx.db.insert("comma_bridge_state", { key: "mini", privateApi: true, suggestions: true, reactionSuggestions: true, whisperAvailable: false, whisperDetail: "no model", lastSeenAt: 1 });
     await ctx.db.insert("comma_uploads", { storageId, filename: "photo.jpg", mimeType: "image/jpeg", totalBytes: 5, createdAt: 1 });

@@ -803,15 +803,6 @@ export const scheduledFields = {
   updatedAt: v.number(),
 };
 
-export const suggestionFields = {
-  /** Missing on legacy shelves; consumers treat it as opus. */
-  model: v.optional(suggestionModel),
-  conversationId: v.id("comma_conversations"),
-  anchorGuid: v.string(),
-  payload: suggestionPayload,
-  createdAt: v.number(),
-};
-
 export const presenceFields = {
   conversationId: v.id("comma_conversations"), peerTyping: v.boolean(), updatedAt: v.number(), expiresAt: v.number(),
 };
@@ -874,7 +865,6 @@ export const draftListItem = v.object({
   source: draftSource, note: v.optional(v.string()), attachmentCount: v.number(),
 });
 export const scheduledDoc = withSystemFields("comma_scheduled", scheduledFields);
-export const suggestionDoc = withSystemFields("comma_suggestions", suggestionFields);
 export const syncStateDoc = withSystemFields("comma_sync_state", syncStateFields);
 export const outboxDoc = withSystemFields("comma_outbox", outboxFields);
 

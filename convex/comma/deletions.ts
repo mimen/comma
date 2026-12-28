@@ -6,7 +6,7 @@ import { findAlias, findMessage } from "./conversationLookup";
 import { isPreviewable, messageImessage, scopeOf } from "./messageShape";
 
 const phases = [
-  "messages", "reactions", "attachments", "scheduled", "suggestions", "events", "state", "drafts", "presence",
+  "messages", "reactions", "attachments", "scheduled", "events", "state", "drafts", "presence",
   "agentChats", "talkItems", "chatCrm", "tags", "eventLinks", "finalize",
 ] as const;
 const phase = v.union(...phases.map((name) => v.literal(name)));
@@ -61,12 +61,10 @@ export const deleteChat = internalMutation({
       }
       return next(page);
     }
-    if (current === "suggestions" || current === "events") {
-      const table = current === "suggestions" ? "comma_suggestions" : "comma_triage_events";
-      const page = await ctx.db.query(table).withIndex("by_conversationId", (q) => q.eq("conversationId", conversationId)).paginate(pagination);
+    if (current === "events") {
+      const page = await ctx.db.query("comma_triage_events").withIndex("by_conversationId", (q) => q.eq("conversationId", conversationId)).paginate(pagination);
       for (const row of page.page) {
-        const guid = "anchorGuid" in row ? row.anchorGuid : row.messageGuid;
-        if (!siblings.length || !await messageExists(guid)) await ctx.db.delete(row._id);
+        if (!siblings.length || !await messageExists(row.messageGuid)) await ctx.db.delete(row._id);
       }
       return next(page);
     }

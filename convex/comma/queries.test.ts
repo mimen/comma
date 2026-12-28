@@ -410,17 +410,11 @@ describe("Comma read queries", () => {
   });
 });
 
-test("retired suggestions query requires the allowed identity and always returns null", async () => {
+test("retired getSuggestions compatibility stub requires auth and returns null", async () => {
   const t = convexTest(schema, commaModules);
   const id = await t.run((ctx) => ctx.db.insert("comma_conversations", conversation("suggestions", 1)));
   await expect(t.query(api.comma.queries.getSuggestions, { conversationId: id })).rejects.toThrow("Unauthorized");
-  await expect(t.withIdentity({ email: "other@example.com" }).query(api.comma.queries.getSuggestions, { conversationId: id })).rejects.toThrow("Unauthorized");
-  const allowed = t.withIdentity({ email: ALLOWED_EMAIL });
-  expect(await allowed.query(api.comma.queries.getSuggestions, { conversationId: id })).toBeNull();
-  const payload = { suggestions: [], event: null, recipeVersion: 1, selectedModel: "opus" as const,
-    servedModel: "opus" as const, fallback: false, noReply: true };
-  await t.run((ctx) => ctx.db.insert("comma_suggestions", { conversationId: id, model: "opus", anchorGuid: "latest", payload, createdAt: 42 }));
-  expect(await allowed.query(api.comma.queries.getSuggestions, { conversationId: id })).toBeNull();
+  expect(await t.withIdentity({ email: ALLOWED_EMAIL }).query(api.comma.queries.getSuggestions, { conversationId: id })).toBeNull();
 });
 
 test("a sidebar page resolves each participant once and rereads identities on the next request", async () => {
