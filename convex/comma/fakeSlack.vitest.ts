@@ -102,7 +102,10 @@ export class FakeSlack {
       const channel = this.channels.get(params.channel ?? "");
       if (!channel) return { ok: false, error: "channel_not_found" };
       const thread = channel.messages.filter((message) => message.ts === params.ts || message.thread_ts === params.ts);
-      return this.paged("messages", after(thread, params.oldest).sort((a, b) => Number(a.ts) - Number(b.ts)), params);
+      // Slack returns the thread's first message whatever `oldest` says.
+      const replies = after(thread, params.oldest).filter((message) => message.ts !== params.ts);
+      const root = thread.filter((message) => message.ts === params.ts);
+      return this.paged("messages", [...root, ...replies.sort((a, b) => Number(a.ts) - Number(b.ts))], params);
     },
     "chat.postMessage": (params) => {
       const channel = this.channels.get(params.channel ?? "");

@@ -349,7 +349,9 @@ async function candidates(
   const params = { channel: route.channel, oldest: ((row.createdAt - SKEW_MS) / 1000).toFixed(6), include_all_metadata: true, limit: 100 };
   const page = await slackApi<{ messages?: unknown[] }>(threadTs ? "conversations.replies" : "conversations.history",
     threadTs ? { ...params, ts: threadTs } : params, token);
-  const mine = (page.messages ?? []).map(parseSlackMessage).filter((message): message is SlackMessage => message?.user === self);
+  // Slack returns a thread's first message however old it is, and a reply is never that one.
+  const mine = (page.messages ?? []).map(parseSlackMessage)
+    .filter((message): message is SlackMessage => message?.user === self && message.ts !== threadTs);
   if (payload.kind === "sendAttachment") {
     const expectedFilenames = [payload.filename, ...(payload.extraFiles ?? []).map((file) => file.filename)];
     const sent = escapeMrkdwn(payload.caption?.trim() ?? "");

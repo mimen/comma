@@ -232,6 +232,19 @@ describe("Slack's refusals and unknown outcomes", () => {
     const row = await t.run(async (ctx) => (await ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "ok2")).unique())!);
     expect(row.status).toBe("unknown");
   });
+
+  test("a reply that never reached Slack is not mistaken for the thread's first message, which Slack returns whatever its age", async () => {
+    const { t, run, thread, messages } = await connected();
+    const [root] = slack.channels.get("C1")!.messages;
+    Object.assign(root!, { user: MILAD, text: "any update?" });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/chat.postMessage")) throw new TypeError("fetch failed");
+      return await slack.fetch(input, init);
+    });
+    expect(await run("root-twin", { kind: "send", text: "any update?" }, thread)).toMatchObject({ status: "unknown" });
+    expect((await messages(thread)).map((message) => [message.guid, message.sendState])).toEqual([[pendingGuid("root-twin"), "failed"]]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("comma_messages").collect()).filter((message) => message.clientKey === "root-twin").length)).toBe(1);
+  });
 });
 
 describe("acting on Slack messages", () => {
