@@ -62,12 +62,10 @@ if (process.env.COMMA_COMPOSER_CHILD !== "1") {
   mock.module("@/lib/haptics", () => ({ hapticSend: () => {}, hapticFailure: () => {} }));
   mock.module("@/lib/sounds", () => ({ playSend: () => {} }));
   mock.module("@/lib/presence-api", () => ({ setTyping: async () => undefined, useRouteStatus: () => null }));
-  mock.module("@/lib/ai-api", () => ({ sendWithSuggestionFeedback: (send: () => Promise<unknown>) => send() }));
   mock.module("@/lib/api", () => ({ api: {} }));
   mock.module("./avatar", () => ({ PersonAvatar: nothing }));
   mock.module("./overlay-shell", () => ({ OverlayShell: nothing }));
   mock.module("./schedule-editor", () => ({ ScheduleEditor: nothing }));
-  mock.module("./suggestion-shelf", () => ({ SuggestionAlternates: nothing, useReplySuggestions: () => ({ slots: { kind: "hidden" } }) }));
   mock.module("./motion/morph-send-button", () => ({ MorphSendButton: ({ onPress }: Host) => { controls.set("Send", { onPress }); return null; } }));
   const toasts: string[] = [];
   mock.module("@/lib/toast", () => ({ showToast: (text: string) => { toasts.push(text); } }));
@@ -147,7 +145,7 @@ if (process.env.COMMA_COMPOSER_CHILD !== "1") {
     return createElement(Composer, {
       key: conversationId, chat: { conversationId, displayName: "Alex", route }, isGroup: false, participants: [], replyTo, editing: null,
       onClearReply: () => setReplyTo(null), onClearEditing: () => {}, onEdit: () => () => {}, onOptimistic: () => {}, onSettled: () => {}, onWithdraw: () => {},
-      onSent: () => {}, onSending: () => {}, dropTargetRef: { current: null }, onDragActiveChange: () => {}, suggestions: { enabled: false },
+      onSent: () => {}, onSending: () => {}, dropTargetRef: { current: null }, onDragActiveChange: () => {},
     } as never);
   }
   let open: { unmount: () => void }[] = [];
