@@ -28,7 +28,7 @@ export type FromWorker =
   /** Attachments, by guid, whose message was deleted or unsent. */
   | { type: "photos_gone"; guids: readonly string[] }
   /** The copy cannot answer yet. The server answers while the worker retries. */
-  | { type: "unavailable"; message: string; neverOpens?: boolean };
+  | { type: "unavailable"; message: string };
 
 /** Splits an answer that is a list, or holds one, into its rows and the rest. */
 export function rowsOf(value: unknown): { rows: { _id: string }[]; rest: unknown } | null {

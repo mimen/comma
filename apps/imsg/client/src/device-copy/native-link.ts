@@ -27,7 +27,6 @@ export function nativeLink(copy: DeviceCopy, server: Pick<NativeDeviceServer, "r
     settled: () => copy.idle(),
     status: () => status,
     compatible: reads.compatible,
-    levelFor: reads.levelFor,
     told: reads.told,
     hasTaken: reads.hasTaken,
     concerns: reads.concerns,

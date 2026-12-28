@@ -9,7 +9,7 @@ test("what earlier versions left readable is removed, and nothing else is", () =
     ["imsg.pendingSend.v1:send-1", "an unsent message"],
   ]);
   clearRetiredKeys({ removeItem: (key) => void data.delete(key) });
-  expect([...data.keys()]).toEqual(["comma.sideBySide.v1", "imsg.pendingSend.v1:send-1"]);
+  expect([...data.keys()]).toEqual(["imsg.pendingSend.v1:send-1"]);
 });
 
 test("storage that refuses is left alone", () => {

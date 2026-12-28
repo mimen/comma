@@ -13,7 +13,6 @@ import { serverAnswers, type FollowedQuestion, type ReadingClient, type SearchQu
 import type { Answer } from "./port";
 import type { CopyLink } from "./link";
 import { reaches, type Place } from "./place";
-import type { SideBySide, SideBySidePlatform } from "./side-by-side";
 
 export type { CopyLink } from "./link";
 
@@ -77,7 +76,6 @@ export interface CopyRuntime {
   search(question: SearchQuestion, options?: SearchOptions): Promise<Answer>;
   /** Resolves once the answers include everything this page has heard from the server so far. */
   settled(conversationId?: string): Promise<void>;
-  compareWith(check: SideBySide, cleanup?: () => void): void;
   dispose(): void;
 }
 
@@ -109,8 +107,6 @@ interface Slot {
   copyAnswer: Answer | null;
   stopProbe: (() => void) | null;
   generation: number;
-  shadow: Answer | null;
-  stopShadow: (() => void) | null;
 }
 
 /** The first pages of a list from the server, and below them the rows only the copy has so far. */
@@ -158,9 +154,6 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
   let taken: Promise<void> = Promise.resolve();
   let disposed = false;
   let stopStatus: (() => void) | null = null;
-  let comparison: SideBySide | null = null;
-  const differences = new Map<string, Set<string>>();
-  let stopComparison: (() => void) | null = null;
   let stopErase: (() => void) | null = null;
   const stateListeners = new Set<() => void>();
   const slots = new Map<string, Slot>();
@@ -206,7 +199,6 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
 
   const choose = (): Source => {
     const status = link?.status();
-    if (comparison?.isFallenBack()) return "convex";
     if (compatible() && !erased && status?.filled && !silent) return !isBehind() || !(superseded || serverSpoke || stuck.lasted) ? "copy" : "convex";
     return !compatible() || noCopy || late || silent || status?.loaded ? "convex" : "waiting";
   };
@@ -247,7 +239,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
    * never got to then comes from the copy, instead of waiting for a network that isn't there.
    */
   const standIn = (slot: Slot) => {
-    if (comparison?.isFallenBack() || superseded || slot.copyFailed || slot.from !== "convex" || slot.stopStandIn ||
+    if (superseded || slot.copyFailed || slot.from !== "convex" || slot.stopStandIn ||
         (slot.answer?.complete && !slot.showsCopy) || !isFilled() || !canAnswer(slot)) return;
     const mine = slot.generation;
     slot.stopStandIn = link!.follow(slot.question, (answer) => {
@@ -429,9 +421,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
     searches.clear();
     history.clear();
     windows.clear();
-    differences.clear();
     for (const slot of slots.values()) {
-      stopShadow(slot);
       slot.stopProbe?.();
       slot.stopProbe = null;
       slot.copyAnswer = null;
@@ -472,15 +462,13 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
       const previous = slot.copyAnswer;
       if (answer.place && previous?.place && !reaches(answer.place, previous.place)) return;
       slot.copyAnswer = answer;
-      const corrected = compare(slot);
-      if (comparison?.isFallenBack()) return;
       if (answer.complete && covers(slot, answer) && atLeastShown(slot, answer) && slot.copyFailed && !isBehind() && !settling) {
         slot.copyFailed = false;
         refresh();
         return;
       }
       waitForCopy(slot);
-      if (corrected || slot.from !== "copy" || !answer.complete || superseded || !atLeastShown(slot, answer)) return;
+      if (slot.from !== "copy" || !answer.complete || superseded || !atLeastShown(slot, answer)) return;
       noteShown(slot, answer);
       if (slot.question.ask === "messages" || slot.question.ask === "window") remember(slot, answer, true);
       if (slot.answer?.value !== answer.value || !slot.showsCopy) show(slot, answer, null, true);
@@ -494,7 +482,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
       letGo(slot);
       slot.from = from;
       if (from === "convex") followServer(slot);
-      if (from === "copy" && slot.copyAnswer?.complete && !superseded && atLeastShown(slot, slot.copyAnswer) && !compare(slot)) {
+      if (from === "copy" && slot.copyAnswer?.complete && !superseded && atLeastShown(slot, slot.copyAnswer)) {
         noteShown(slot, slot.copyAnswer);
         if (slot.question.ask === "messages" || slot.question.ask === "window") remember(slot, slot.copyAnswer, true);
         show(slot, slot.copyAnswer, null, true);
@@ -505,90 +493,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
       standIn(slot);
     }
     if ((from === "copy" || slot.copyFailed || settling) && isFilled() && canAnswer(slot)) followCopy(slot);
-    watchShadow(slot);
     waitForCopy(slot);
-  };
-
-  const comparisonKey = (slot: Slot) => {
-    const q = slot.question;
-    switch (q.ask) {
-      case "conversations":
-      case "emailThreads": return q.ask;
-      case "conversation": return `conversation:${q.conversationId}`;
-      case "messages": return `messages:${q.conversationId}:${q.count}`;
-      case "window": return q.around !== undefined ? `window:${q.conversationId}:${q.around}` : slot.key;
-    }
-  };
-  const stopShadow = (slot: Slot) => {
-    slot.stopShadow?.();
-    slot.stopShadow = null;
-    slot.shadow = null;
-    comparison?.clearKey(comparisonKey(slot));
-  };
-  const compare = (slot: Slot) => {
-    if (!comparison) return false;
-    const scope = scopeOf(slot);
-    const held = differences.get(scope);
-    if (!slot.shadow?.complete || slot.shadow.loading || !slot.copyAnswer?.complete) return !!held?.size;
-    const q = slot.question;
-    const copyValue = slot.copyAnswer.value;
-    const liveValue = q.ask === "messages" ? project(slot.shadow, q.count).value : slot.shadow.value;
-    const rows = (q.ask === "messages" ? messages(slot.copyAnswer)?.rows : copyValue) as
-      readonly { _id: string; platform?: SideBySidePlatform }[] | null;
-    const conversationIds = "conversationId" in q ? [q.conversationId]
-      : () => Array.isArray(rows) ? rows.map((row) => row._id) : [];
-    const platforms = q.ask === "messages" && rows?.length
-      ? [...new Set(rows.map((row) => row.platform ?? "imessage"))] : undefined;
-    const ready = connection.connected() && isFilled() && !isBehind();
-    const result = comparison.compare({
-      key: comparisonKey(slot),
-      conversationIds,
-      platforms,
-      copyValue,
-      liveValue,
-      ready,
-    });
-    if (!ready) return !!held?.size;
-    const key = comparisonKey(slot);
-    if (!result.differed) {
-      held?.delete(key);
-      if (!held?.size) differences.delete(scope);
-      return false;
-    }
-    const keys = held ?? new Set<string>();
-    keys.add(key);
-    differences.set(scope, keys);
-    if (slot.from !== "copy") return false;
-    const place = link?.told?.();
-    const correction = { ...slot.shadow, value: liveValue, place };
-    if (!atLeastShown(slot, correction)) return false;
-    noteShown(slot, correction);
-    remember(slot, correction);
-    show(slot, correction);
-    return true;
-  };
-  const watchShadow = (slot: Slot) => {
-    if (!comparison) return;
-    if (comparison.isFallenBack()) {
-      if (slot.stopShadow) stopShadow(slot);
-      return;
-    }
-    // Keep an existing witness through ordinary recovery. Its disagreement must remain visible to the counter.
-    if (!slot.stopShadow && slot.from === "copy") {
-      const question = slot.question.ask === "emailThreads" ? { ask: "emailThreads" } as const : slot.question;
-      const epoch = generation;
-      const active = () => epoch === generation && slots.get(slot.key) === slot && !disposed;
-      slot.stopShadow = server.follow(question, (answer) => {
-        if (!active()) return;
-        slot.shadow = answer;
-        compare(slot);
-      }, () => {
-        if (!active()) return;
-        slot.shadow = null;
-        comparison?.clearKey(comparisonKey(slot));
-      });
-    }
-    compare(slot);
   };
 
   const aimAll = () => { for (const slot of [...slots.values()]) aim(slot); };
@@ -614,9 +519,6 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
     if (disposed) return;
     stuck.check();
     cutOff.check();
-    if (!connection.connected()) comparison?.setReady(false);
-    if (isBehind() && connection.connected() && serverSpoke) comparison?.behind(() => connection.connected() && isBehind());
-    else if (!isBehind()) comparison?.caughtUp();
     const next = choose();
     if (next !== source || (next === "copy" && superseded && !settling && !isBehind())) {
       const mine = ++takeover;
@@ -660,7 +562,6 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
 
   const drop = (slot: Slot) => {
     if (slot.listeners.size > 0 || slots.get(slot.key) !== slot) return;
-    stopShadow(slot);
     slot.stopProbe?.();
     letGo(slot);
     slots.delete(slot.key);
@@ -754,7 +655,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
       if (!slot) {
         const question = JSON.parse(key) as FollowedQuestion;
         slot = { key, question, after: neededFor(question), hadLink: link !== null, listeners: new Set(), answer: null, showsCopy: false, error: null, live: false, refused: null, from: null,
-          said: null, held: null, stop: null, stopStandIn: null, stopPatience: null, copyFailed: false, copyAnswer: null, stopProbe: null, generation: 0, shadow: null, stopShadow: null };
+          said: null, held: null, stop: null, stopStandIn: null, stopPatience: null, copyFailed: false, copyAnswer: null, stopProbe: null, generation: 0 };
         slots.set(key, slot);
         const before = recalled(slot);
         if (before) slot.answer = before;
@@ -839,14 +740,6 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
         });
       }
     },
-    compareWith(check, cleanup) {
-      if (disposed) { cleanup?.(); return; }
-      comparison = check;
-      check.countWhile(() => (link?.levelFor?.() ?? 250) >= 250);
-      const stop = check.subscribe(refresh);
-      stopComparison = () => { stop(); check.setReady(false); check.flush(); cleanup?.(); };
-      refresh();
-    },
     dispose() {
       disposed = true;
       stopGrace();
@@ -856,8 +749,7 @@ export function createCopyRuntime({ server, connection, after }: RuntimeDeps): C
       cutOff.stop();
       stopStatus?.();
       stopErase?.();
-      for (const slot of slots.values()) { stopShadow(slot); slot.stopProbe?.(); letGo(slot); }
-      stopComparison?.();
+      for (const slot of slots.values()) { slot.stopProbe?.(); letGo(slot); }
       link?.dispose?.();
       slots.clear();
       emit(stateListeners);

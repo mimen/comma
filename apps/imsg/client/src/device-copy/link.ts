@@ -13,7 +13,7 @@ import type { Act, Answer, CopyStatus, Question } from "./port";
 import { joined, type FromWorker, type ToWorker } from "./wire";
 
 /** What the screens ask the copy through. `told` and `hasTaken` say what it still has to take in; of a link that can't say them, nobody waits for anything. */
-export interface CopyLink extends Partial<Pick<LogReads, "told" | "hasTaken" | "concerns" | "isArriving" | "compatible" | "levelFor">> {
+export interface CopyLink extends Partial<Pick<LogReads, "told" | "hasTaken" | "concerns" | "isArriving" | "compatible">> {
   ask(question: Question): Promise<Answer>;
   act(act: Act): Promise<unknown>;
   follow(question: Question, onAnswer: (answer: Answer) => void): () => void;
@@ -123,8 +123,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
         console.warn(`[comma] no device copy: ${message.message}`);
         reads.letGo();
         status = IDLE;
-        if (message.neverOpens) void import("./side-by-side")
-          .then(({ sharedSideBySide }) => sharedSideBySide().count("neverOpens")).catch(() => undefined);
         tellListeners();
     }
   };
@@ -179,7 +177,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
     },
     status: () => status,
     compatible: reads.compatible,
-    levelFor: reads.levelFor,
     told: reads.told,
     hasTaken: reads.hasTaken,
     concerns: reads.concerns,

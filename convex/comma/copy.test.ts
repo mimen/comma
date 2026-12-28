@@ -249,14 +249,6 @@ describe("following", () => {
     expect((await me.query(api.comma.copy.follow, { after: zero() })).version).toBe(1);
   });
 
-  test("the terms name the view code here and the copy version, and only for the owner", async () => {
-    const { t, me } = setup();
-    expect(await me.query(api.comma.copy.terms, {})).toEqual({ views: VIEWS_VERSION, version: 0 });
-    await t.mutation(internal.comma.copy.raiseVersion, {});
-    expect((await me.query(api.comma.copy.terms, {})).version).toBe(1);
-    await expect(t.query(api.comma.copy.terms, {})).rejects.toThrow();
-  });
-
   test("an account's credentials never leave the server", async () => {
     const { me, write } = setup();
     await write((ctx) => ctx.db.insert("comma_accounts", {
@@ -290,6 +282,5 @@ test.each([[2], [1]])("a shard with a missing line refills even with a head at t
 
 test("the log reports the server view version without a separate read", async () => {
   const { me } = setup();
-  const terms = await me.query(api.comma.copy.terms, {});
-  expect(await me.query(api.comma.copy.follow, { after: zero() })).toMatchObject(terms);
+  expect(await me.query(api.comma.copy.follow, { after: zero() })).toMatchObject({ views: VIEWS_VERSION });
 });

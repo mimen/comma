@@ -1,7 +1,7 @@
 /**
  * Names the code that turns Comma's rows into what a screen shows: convex/comma/views.ts and all it imports.
- * The page and Convex each run that code, and are deployed apart. `apps/imsg/shared/views-version.ts` holds the name, and
- * convex/comma/viewsVersion.test.ts fails when it is out of date.
+ * Convex includes the name in the log so a device running other views can use the server. Saved lists also carry it.
+ * `apps/imsg/shared/views-version.ts` holds the name, and convex/comma/viewsVersion.test.ts checks it.
  *
  *   bun scripts/views-version.ts     writes the current name
  */

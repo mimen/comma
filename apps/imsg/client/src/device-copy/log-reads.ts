@@ -46,7 +46,6 @@ export interface LogReads {
   onArrived(run: () => void): void;
   /** Once the server answers, whether it certifies the bundled view version. */
   compatible(): boolean;
-  levelFor(): number;
 }
 
 const ARRIVES_MS = 2_000;
@@ -84,8 +83,6 @@ export function createLogReads(client: LogClient): LogReads {
     leaving.clear();
   };
   const hasTaken = (place: Place) => taken === null || taken.length !== place.length || reaches(taken, place);
-  let levelSince: number | null = Date.now();
-  const noteLevel = () => { levelSince = told === null || hasTaken(told.place) ? levelSince ?? Date.now() : null; };
   const isArriving = () => told !== null && told.isWhole && !hasTaken(told.place) && Date.now() - told.at < ARRIVES_MS;
   const concerns = (conversationId: string) => {
     if (!told || hasTaken(told.place)) return false;
@@ -124,7 +121,6 @@ export function createLogReads(client: LogClient): LogReads {
               isWhole: complete && !value.more && !value.refill, triaged: complete ? triaged(value) : null, at: Date.now(),
             };
           }
-          noteLevel();
           if (changed) for (const run of arrivals) run();
           if (isLeaving) return;
           letGo();
@@ -157,7 +153,6 @@ export function createLogReads(client: LogClient): LogReads {
     },
     setTaken(place) {
       taken = place;
-      noteLevel();
     },
     letGo,
     dispose() {
@@ -166,7 +161,6 @@ export function createLogReads(client: LogClient): LogReads {
       watches.clear();
     },
     compatible: () => compatible,
-    levelFor: () => levelSince === null ? 0 : Date.now() - levelSince,
     told() {
       // Convex installs the whole transition before notifying the watches. The server's message
       // callback can run before the log's callback, but the log's position is already available.

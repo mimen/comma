@@ -688,7 +688,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
       })).slice(0, cap);
     },
     // The offline browser fixture fills a copy of this made-up inbox before cutting its network.
-    "comma/copy:terms": async () => ({ views: VIEWS_VERSION, version: 1 }),
     "comma/copy:follow": async () => ({ views: VIEWS_VERSION, version: 1, place: Array<number>(SHARDS).fill(0), rows: [], urls: {}, more: false, refill: false }),
     "comma/copy:fill": async (args) => {
       const rows = await (async (): Promise<readonly { _id: string }[]> => {

@@ -30,13 +30,13 @@ async function opened(): Promise<Database> {
       return await openDatabase();
     } catch (error) {
       never = NEVER_OPENS.test(String(error)) ? never + 1 : 0;
-      if (wait === AGAIN_MS || never === 3) unavailable(error, never === 3);
+      if (wait === AGAIN_MS || never === 3) unavailable(error);
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
 }
 
-const unavailable = (error: unknown, neverOpens = false) => page.postMessage({ type: "unavailable", message: error instanceof Error ? error.message : String(error), neverOpens });
+const unavailable = (error: unknown) => page.postMessage({ type: "unavailable", message: error instanceof Error ? error.message : String(error) });
 
 async function run(key: Uint8Array): Promise<void> {
   const db = await opened();

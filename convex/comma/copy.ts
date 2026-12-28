@@ -182,19 +182,6 @@ export const trim = internalMutation({
 });
 
 /**
- * What a device needs to judge a difference between its copy and an answer from here: which view code answers, and the
- * copy version. A page carries its own view code and Convex is pushed apart from it, so the two can differ for a while.
- */
-export const terms = query({
-  args: {},
-  returns: v.object({ views: v.string(), version: v.number() }),
-  handler: async (ctx) => {
-    await assertAllowed(ctx);
-    return { views: VIEWS_VERSION, version: await version(ctx) };
-  },
-});
-
-/**
  * What to do the day a copy is wrong. It makes every device throw its copy away and fill again, and the server answers
  * the app meanwhile: `bunx convex run --prod comma/copy:raiseVersion`. Each device reads up to 130 MB for it.
  */

@@ -5,6 +5,7 @@
  * Runs the exact same `createDeviceCopy` engine, sync, and search in-process over `nativeStorage`
  * (`expo-file-system` under `Paths.cache/comma-copy/`) and `convexDeviceServer`.
  */
+import { RETIRED_COMPARISON_KEY } from "@/lib/web-store";
 import { flushTimings } from "@/lib/timings";
 import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { createDeviceCopy } from "./index";
@@ -89,6 +90,8 @@ export async function startNativeCopy(
 
 export async function bootCopy(client: ConvexLikeClient): Promise<CopyLink> {
   const rn = await import("react-native");
+  void import("@react-native-async-storage/async-storage")
+    .then(({ default: storage }) => storage.removeItem(RETIRED_COMPARISON_KEY)).catch(() => undefined);
   const appStateSub = rn.AppState?.addEventListener?.("change", (next) => {
     if (next === "background" || next === "inactive") flushTimings();
   });
@@ -104,21 +107,4 @@ export async function bootCopy(client: ConvexLikeClient): Promise<CopyLink> {
     filled = now;
   });
   return { ...started.link, dispose: started.dispose };
-}
-
-
-export async function startComparison(client: import("convex/react").ConvexReactClient, runtime: import("./runtime").CopyRuntime): Promise<void> {
-  const [{ default: storage }, { createSideBySide, SIDE_BY_SIDE_KEY }, { hearServerTerms }, { AppState }] = await Promise.all([
-    import("@react-native-async-storage/async-storage"), import("./side-by-side"), import("./server-terms"), import("react-native"),
-  ]);
-  let cached = await storage.getItem(SIDE_BY_SIDE_KEY).catch(() => null);
-  const check = createSideBySide({ store: {
-    getItem: () => cached,
-    setItem: (key, value) => { cached = value; void storage.setItem(key, value).catch(() => undefined); },
-  } });
-  const appState = AppState?.addEventListener?.("change", (next) => {
-    if (next === "background" || next === "inactive") check.flush();
-  });
-  const stop = hearServerTerms(client, check);
-  runtime.compareWith(check, () => { stop(); appState?.remove?.(); });
 }

@@ -82,14 +82,7 @@ export function startCopyNow(): void {
       return;
     }
     swap(mine);
-    import("@/device-copy/boot").then(async ({ bootCopy, startComparison }) => {
-      const link = await bootCopy(convexClient);
-      try {
-        if (link) await startComparison(convexClient, mine);
-      } catch (error) {
-        link?.dispose?.();
-        throw error;
-      }
+    import("@/device-copy/boot").then(({ bootCopy }) => bootCopy(convexClient)).then((link) => {
       mine.attach(link);
     }).catch((error: unknown) => {
       console.warn(`[comma] no device copy: ${error instanceof Error ? error.message : String(error)}`);

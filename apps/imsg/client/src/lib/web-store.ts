@@ -7,10 +7,10 @@ export function webStore(): Storage | undefined {
   }
 }
 
-/**
- * The saved list and opened conversations that earlier versions kept outside the sealed copy.
- */
-const RETIRED_KEYS = ["imsg.chatSnapshot.v1", "imsg.threadCache.v1"] as const;
+export const RETIRED_COMPARISON_KEY = "comma.sideBySide.v1";
+
+/** Earlier versions saved the list, opened conversations, and comparison counts outside the sealed copy. */
+const RETIRED_KEYS = ["imsg.chatSnapshot.v1", "imsg.threadCache.v1", RETIRED_COMPARISON_KEY] as const;
 
 export function clearRetiredKeys(store: Pick<Storage, "removeItem"> | undefined = webStore()): void {
   try {

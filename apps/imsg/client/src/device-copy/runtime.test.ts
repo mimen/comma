@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { BEHIND, FILLING, WHOLE, fakeRuntime, fakeClock, fakeConnection, fakeCopy, fakeServer } from "./fakes";
-import { createSideBySide, LONG_DIFF_MS } from "./side-by-side";
-import { VIEWS_VERSION } from "../../../shared/views-version";
 import type { FollowedQuestion } from "./from-server";
 import { COPY_GRACE_MS, COPY_PATIENCE_MS, COPY_PING_MS, createCopyRuntime } from "./runtime";
 
@@ -652,47 +650,6 @@ test("repeating a search offline does not return a deleted hit after sustained l
   const offline = await runtime.search(q);
   runtime.dispose();
   expect(offline.value).not.toMatchObject({ total: 1 });
-});
-
-test("a planted mismatch in the new reader persists its fallback and switches the whole device", async () => {
-  const copy = fakeCopy(WHOLE);
-  const { runtime, clock, server, net } = fakeRuntime({ copy });
-  let now = Date.UTC(2026, 11, 28);
-  const persisted = new Map<string, string>();
-  const comparison = createSideBySide({
-    store: { getItem: (key) => persisted.get(key) ?? null, setItem: (key, value) => { persisted.set(key, value); } },
-    now: () => now, after: clock.after,
-  });
-  comparison.setServer({ views: VIEWS_VERSION, version: 3 });
-  runtime.compareWith(comparison);
-  copy.answer(LIST, []);
-  copy.answer(THREAD, { rows: [], done: true });
-  runtime.subscribeFollow(JSON.stringify(LIST), () => {});
-  runtime.subscribeFollow(JSON.stringify(THREAD), () => {});
-  server.say(LIST, []);
-  server.say(THREAD, { rows: [], done: true });
-  await flush();
-  const temporary = [{ _id: "checked live" }];
-  server.say(LIST, temporary);
-  expect(runtime.getFollow(JSON.stringify(LIST))?.value).toEqual(temporary);
-  net.set(false);
-  copy.answer(LIST, []);
-  expect(runtime.getFollow(JSON.stringify(LIST))?.value).toEqual(temporary);
-  net.set(true);
-  copy.answer(LIST, temporary);
-  comparison.plantDifference("conversations");
-  for (let waited = 0; waited <= LONG_DIFF_MS; waited += 1_000) {
-    now += 1_000;
-    clock.pass(1_000);
-  }
-  expect(comparison.isFallenBack()).toBe(true);
-  expect(runtime.isCopyReady()).toBe(false);
-  const corrected = [{ _id: "server" }];
-  server.say(LIST, corrected);
-  expect(runtime.getFollow(JSON.stringify(LIST))?.value).toEqual(corrected);
-  comparison.flush();
-  expect(JSON.parse(persisted.get("comma.sideBySide.v1")!)).toMatchObject({ fallenBackVersion: 3, days: { "2026-12-28": { shortDiffs: 1, longDiffs: 1 } } });
-  runtime.dispose();
 });
 
 test("fixed-seed reader history never rewinds and all open questions converge", async () => {

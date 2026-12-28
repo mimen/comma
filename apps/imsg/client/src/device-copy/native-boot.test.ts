@@ -726,7 +726,10 @@ test.if(!isAlone)(ALONE, async () => {
 test.if(isAlone)(ALONE, async () => {
   const srv = makeFakeConvexServer();
   srv.upsert("comma_conversations", makeConversationRow("c0001", "Alex", 1_000, "Hi"));
-  const kept = new Map<string, string>([["imsg.drafts.v2", "an unsent draft"]]);
+  const kept = new Map<string, string>([
+    ["imsg.drafts.v2", "an unsent draft"],
+    ["comma.sideBySide.v1", '{"version":1}'],
+  ]);
   const items = {
     getItem: async (key: string) => kept.get(key) ?? null,
     setItem: async (key: string, value: string) => { kept.set(key, value); },
@@ -743,6 +746,7 @@ test.if(isAlone)(ALONE, async () => {
   const { bootCopy } = await import("./boot.native");
 
   const link = await bootCopy(srv.client);
+  await until(() => !kept.has("comma.sideBySide.v1"));
   await until(() => link.status().caughtUp);
   noteTodaySnapshot("2026-12-24", null);
   await until(() => kept.has(TODAY_SNAPSHOT_KEY));
