@@ -65,7 +65,7 @@ function GalleryTile({
   readonly tile: number;
   readonly onPress: () => void;
 }) {
-  const thumbnail = useCachedThumbnail(item, tile, item.dateCreated);
+  const thumbnail = useCachedThumbnail(item, item.dateCreated);
   return (
     <Pressable
       accessibilityRole="button"

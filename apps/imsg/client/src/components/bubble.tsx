@@ -129,7 +129,7 @@ function ImageAttachmentTile({
   readonly onOpen: (guid: string) => void;
 }) {
   const theme = useTheme();
-  const resolved = useCachedThumbnail(att, mediaW, messageDateCreated);
+  const resolved = useCachedThumbnail(att, messageDateCreated);
   const ratio =
     att.width && att.height && att.width > 0 && att.height > 0
       ? att.width / att.height

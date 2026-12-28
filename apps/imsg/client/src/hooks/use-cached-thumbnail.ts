@@ -4,25 +4,17 @@ import type { ThumbnailCache } from "@/device-copy/thumbnail-cache";
 import { storedAttachmentThumbnailUrl } from "@/lib/media-api";
 
 let loadedCache: ThumbnailCache | null = null;
-let loadingCache: Promise<ThumbnailCache | null> | null = null;
+let loading: Promise<void> | null = null;
 
-function ensureCache(): Promise<ThumbnailCache | null> {
-  if (loadedCache) return Promise.resolve(loadedCache);
-  loadingCache ??= import("@/device-copy/thumbnail-cache")
-    .then(({ sharedThumbnailCache }) => {
-      loadedCache = sharedThumbnailCache();
-      return loadedCache;
-    })
-    .catch(() => null);
-  return loadingCache;
-}
+/** One that fails, as without a connection, is tried again by the next photo that shows. */
+const loadCache = (): Promise<void> => loading ??= import("@/device-copy/thumbnail-cache")
+  .then(({ sharedThumbnailCache }) => { loadedCache = sharedThumbnailCache(); })
+  .catch(() => { loading = null; });
 
 export function setLoadedThumbnailCacheForTests(next: ThumbnailCache | null): void {
   loadedCache = next;
-  loadingCache = next ? Promise.resolve(next) : null;
+  loading = null;
 }
-
-export type ThumbnailSourceInput = string | Pick<AttachmentSummary, "guid" | "originalUrl" | "thumbUrl">;
 
 /**
  * Resolves an image thumbnail through the encrypted on-device thumbnail cache (30-day window)
@@ -35,12 +27,11 @@ export type ThumbnailSourceInput = string | Pick<AttachmentSummary, "guid" | "or
  *   fires a doomed network load and older (> 30d) photos keep their sized placeholder cleanly.
  */
 export function useCachedThumbnail(
-  att: ThumbnailSourceInput,
-  _displayWidth?: number,
+  att: Pick<AttachmentSummary, "guid" | "originalUrl" | "thumbUrl">,
   messageDateCreated?: number,
 ): string | null {
   const remoteUrl = storedAttachmentThumbnailUrl(att);
-  const cacheId = typeof att === "string" ? att : (att.guid || remoteUrl || "");
+  const cacheId = att.guid || remoteUrl || "";
   const web = typeof document !== "undefined";
 
   const subscribe = useCallback(
@@ -55,7 +46,7 @@ export function useCachedThumbnail(
         if (cache.getCachedUrl(cacheId)) listener();
       };
       if (loadedCache) attach(loadedCache);
-      else void ensureCache().then((cache) => { if (cache) attach(cache); });
+      else void loadCache().then(() => { if (loadedCache) attach(loadedCache); });
       return () => {
         active = false;
         attached?.release(cacheId, listener);
@@ -71,8 +62,5 @@ export function useCachedThumbnail(
 
   const cachedUrl = useSyncExternalStore(subscribe, getSnapshot, () => null);
   if (cachedUrl) return cachedUrl;
-  if (!remoteUrl) return null;
-  if (!web) return remoteUrl;
-  const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-  return offline ? null : remoteUrl;
+  return web && navigator.onLine === false ? null : remoteUrl;
 }
