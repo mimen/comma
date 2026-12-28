@@ -4,7 +4,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { internalQuery, query, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { assertAllowed } from "../_lib/authed";
 import {
-  commandReceipt, commandResult, draftAttachment, legacyTriagePayload, outboxDoc, outboxLane, outboxPayload, outboxStatus,
+  commandReceipt, commandResult, draftAttachment, legacyAiPayload, legacyTriagePayload, outboxDoc, outboxLane, outboxPayload, outboxStatus,
   type CommaOutboxLane, type CommaOutboxPayload, type CommaOutboxStatus,
 } from "../schema/comma/validators";
 
@@ -41,6 +41,9 @@ type TriagePayload = typeof legacyTriagePayload.type;
 
 const TRIAGE_KINDS: ReadonlySet<CommaOutboxPayload["kind"]> = new Set(legacyTriagePayload.members.map((member) => member.fields.kind.value));
 const isTriage = (payload: CommaOutboxPayload): payload is TriagePayload => TRIAGE_KINDS.has(payload.kind);
+const LEGACY_AI_KINDS: ReadonlySet<CommaOutboxPayload["kind"]> = new Set(legacyAiPayload.members.map((member) => member.fields.kind.value));
+const isLegacyAi = (payload: CommaOutboxPayload): boolean => LEGACY_AI_KINDS.has(payload.kind);
+export const RETIRED_AI_ERROR = "Reply suggestions were removed";
 
 async function triageCore(ctx: MutationCtx, conversationId: Id<"comma_conversations">, payload: TriagePayload): Promise<void> {
   switch (payload.kind) {
@@ -214,6 +217,8 @@ export const claimOutbox = internalMutation({
       scanned++;
       if (row.conversationId && isTriage(row.payload)) {
         await applyQueuedTriage(ctx, { ...row, conversationId: row.conversationId }, row.payload, now);
+      } else if (isLegacyAi(row.payload)) {
+        await ctx.db.patch(row._id, { status: "failed", error: RETIRED_AI_ERROR, updatedAt: now });
       } else if (!(await expireIfStale(ctx, row, now))) {
         if (row.payload.kind === "send") await claimPendingSend(ctx, row.clientKey);
         const patch = { claimToken: `${row._id}:${row.attempts + 1}`, error: undefined, status: "claimed" as const, leaseUntil: now + leaseMs, attempts: row.attempts + 1, updatedAt: now };

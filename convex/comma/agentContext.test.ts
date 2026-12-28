@@ -139,45 +139,6 @@ test("agentAttachment returns null for another conversation's attachment", async
   expect(await t.mutation(internal.comma.agentContext.agentAttachment, { conversationId: otherId, guid: "private" })).toMatchObject({ name: "lease.pdf" });
 });
 
-describe("aiThread", () => {
-  test("reads the thread as wire messages, newest last, with contact names, reactions and attachment kinds", async () => {
-    const { t, conversationId } = await setup();
-    await t.run(async (ctx) => ctx.db.insert("comma_reactions", { platform: "imessage", conversationId, targetKey: messageKey("imessage", (await ensureAccount(ctx, IMESSAGE_ACCOUNT))._id, "m4"), key: "love", emoji: "❤️",
-      isFromMe: true, at: 1, removed: false }));
-    const thread = await t.mutation(internal.comma.agentContext.aiThread, { conversationId });
-    expect(thread).toMatchObject({ title: "Door crew", isGroup: true,
-      participants: [{ address: ALEX, name: "Alex Rivera", emails: ["alex@example.com"] }, { address: SAM, name: null, emails: [] }],
-      bridge: { privateApi: false, emojiReactions: false } });
-    expect(thread.messages.map((m) => m.guid)).toEqual(["m1", "m2", "m3", "m4"]);
-    expect(thread.messages[0]).toMatchObject({ sender: { address: ALEX, name: "Alex Rivera" }, text: "the door code is 4411", reactions: [] });
-    expect(thread.messages[1]?.attachments).toEqual([{ guid: "att1", mimeType: "image/png", filename: "door.png", width: null, height: null, totalBytes: null }]);
-    expect(thread.messages[2]).toMatchObject({ isFromMe: true, sender: null });
-    expect(thread.messages[3]?.reactions).toEqual([{ key: "love", emoji: "❤️", isFromMe: true, senderName: null, senderAddress: null, type: "love" }]);
-    expect(thread.messages[1]?.reactions).toEqual([
-      { key: "like", emoji: "👍", isFromMe: false, senderName: "Alex Rivera", senderAddress: ALEX, type: "like" },
-    ]);
-  });
-
-  test("returns the route a reply takes, and each message's model text where an adapter derived one", async () => {
-    const { t, conversationId } = await setup();
-    await t.run(async (ctx) => {
-      const row = await ctx.db.query("comma_messages").withIndex("by_conversation_date", (q) => q.eq("conversationId", conversationId).eq("dateCreated", 40)).unique();
-      await ctx.db.patch(row!._id, { modelText: "doors at 9 works", subject: "Friday", threadRef: "lineup" });
-    });
-    const thread = await t.mutation(internal.comma.agentContext.aiThread, { conversationId });
-    expect(thread.route).toEqual({ platform: "imessage", chatGuid: "chat" });
-    expect(thread.messages[3]).toMatchObject({ text: "m4", modelText: "doors at 9 works", subject: "Friday", threadRef: "lineup" });
-    expect(Object.keys(thread.messages[0]!)).not.toContain("modelText");
-  });
-
-  test("carries what the route's Mac reports it can send, so the AI process never asks BlueBubbles", async () => {
-    const { t, conversationId } = await setup();
-    await t.run((ctx) => ctx.db.insert("comma_bridge_state", { key: "imessage:acct", connected: true, lastSeenAt: 1,
-      capabilities: { executor: "imessage", privateApi: true, emojiReactions: false } }));
-    expect((await t.mutation(internal.comma.agentContext.aiThread, { conversationId })).bridge).toEqual({ privateApi: true, emojiReactions: false });
-  });
-});
-
 test("the agent's view carries model text, the replied-to preview and a placeholder for a body-less payload", async () => {
   const { t, conversationId } = await setup();
   await t.run(async (ctx) => {
@@ -189,36 +150,6 @@ test("the agent's view carries model text, the replied-to preview and a placehol
     { guid: "m5", at: 50, fromMe: false, sender: "Alex Rivera", text: "raw > quoted", modelText: "raw", replyTo: "door code?", attachments: [], reactions: [] },
     { guid: "m6", at: 60, fromMe: false, sender: "Alex Rivera", text: "", placeholder: "[location]", attachments: [], reactions: [] },
   ]);
-});
-
-test("aiSentText reads the account's own sent texts newest first, counting rows from before accounts as its own", async () => {
-  const { t, conversationId } = await setup();
-  const accountId = await t.run(async (ctx) => {
-    const account = (externalId: string) => ctx.db.insert("comma_accounts", {
-      platform: "imessage", externalId, label: externalId, selfHandles: [], health: "ok", createdAt: 0,
-    });
-    // setup's reactions already made the iMessage account.
-    const mine = (await ensureAccount(ctx, IMESSAGE_ACCOUNT))._id;
-    const other = await account("other-mac");
-    const sent = (guid: string, at: number, fields: Partial<Doc<"comma_messages">>) =>
-      ctx.db.insert("comma_messages", message(conversationId, guid, at, { isFromMe: true, sender: undefined, ...fields }));
-    await sent("s1", 100, { platform: "imessage", accountId: mine, text: "on it, doors at 9" });
-    await sent("s2", 90, { platform: "imessage", accountId: mine, text: "> quoted", modelText: "see you there" });
-    await sent("s3", 80, { platform: "imessage", text: "stamped before accounts" });
-    await sent("s4", 300, { platform: "imessage", accountId: other, text: "another account's" });
-    await sent("s5", 110, { platform: "imessage", accountId: mine, text: "unsent", retracted: true });
-    await sent("s6", 120, { platform: "imessage", accountId: mine, text: "still queued", sendState: "queued" });
-    await sent("s7", 130, { platform: "imessage", accountId: mine, text: "k" });
-    return mine;
-  });
-  expect(await t.mutation(internal.comma.agentContext.aiSentText, { platform: "imessage", accountId }))
-    .toEqual(["on it, doors at 9", "see you there", "stamped before accounts", "m3"]);
-  await t.run(async (ctx) => {
-    const other = await ctx.db.query("comma_accounts").withIndex("by_platform_externalId", (q) => q.eq("platform", "imessage").eq("externalId", "other-mac")).unique();
-    await ctx.db.delete(other!._id);
-  });
-  expect(await t.mutation(internal.comma.agentContext.aiSentText, { platform: "imessage" }), "a route without an account reads the only one's")
-    .toEqual(["on it, doors at 9", "see you there", "stamped before accounts", "m3"]);
 });
 
 test("agentAttachment reads Slack and Gmail attachments using the conversation scope", async () => {
@@ -271,7 +202,7 @@ test("agentAttachment reads Slack and Gmail attachments using the conversation s
     .toMatchObject({ name: "flyer.png", mime: "image/png", url: expect.any(String) });
 });
 
-test("agentContext and aiThread include a Slack thread's root message from its parent channel", async () => {
+test("agentContext includes a Slack thread's root message from its parent channel", async () => {
   const { t } = await setup();
   const threadId = await t.run(async (ctx) => {
     const accountId = await ctx.db.insert("comma_accounts", {
@@ -304,8 +235,6 @@ test("agentContext and aiThread include a Slack thread's root message from its p
   expect(ctxView.messages.map((m) => m.text)).toEqual(["Can you confirm doors?", "Need by 5pm"]);
   const deltaView = await t.mutation(internal.comma.agentContext.agentContext, { conversationId: threadId, sinceMessageAt: 150, limit: 10 });
   expect(deltaView.messages.map((m) => m.text)).toEqual(["Need by 5pm"]);
-  const aiView = await t.mutation(internal.comma.agentContext.aiThread, { conversationId: threadId });
-  expect(aiView.messages.map((m) => m.text)).toEqual(["Can you confirm doors?", "Need by 5pm"]);
 });
 
 test("agentPersonContext throws Person not found instead of TypeError when merged_into points to a deleted person", async () => {

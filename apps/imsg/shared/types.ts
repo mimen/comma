@@ -354,82 +354,13 @@ export type TranscriptState =
 
 // ------------------------------------------------------------------------ AI
 
-/** Mirrored through Convex so the client can hide unavailable AI features. */
-export type SuggestionModel = "opus" | "terra";
-export type SuggestionStrategy =
-  | "answer"
-  | "clarify"
-  | "advance"
-  | "defer"
-  | "decline"
-  | "close"
-  | "react";
-export type SuggestionVibe = "curious" | "affirmative" | "cautious" | "boundary" | "playful";
 export type TapbackType = "love" | "like" | "dislike" | "laugh" | "emphasize" | "question";
 
 export interface AiStatus {
-  /** Direct suggestion lane reachable — gateway key present. */
+  /** Retired; always false from Convex. Kept on the wire for older clients. */
   suggestions: boolean;
-  /** Whether this BlueBubbles server supports outbound tapbacks. */
+  /** Retired; always false from Convex. Kept on the wire for older clients. */
   reactionSuggestions: boolean;
   /** When the Mini's agent runner last beat, by its clock; null if it never has. */
   agentHeartbeatAt: number | null;
-}
-
-export interface ReplySuggestion {
-  id: string;
-  kind: "text" | "reaction";
-  strategy: SuggestionStrategy;
-  vibe: SuggestionVibe;
-  text: string;
-  /** A reaction key from the route's platform profile. */
-  reaction: string | null;
-  targetMessageGuid: string | null;
-  targetMessagePreview: string | null;
-  targetPartIndex: number | null;
-}
-
-/**
- * A concrete scheduling agreement detected in the thread — "Sunday 6pm works",
- * not a vague "let's hang soon". Rendered as an add-to-calendar affordance;
- * creating the event stays a user tap in Google Calendar's own UI.
- */
-export interface EventSuggestion {
-  title: string;
-  /** Local wall-clock start, "YYYY-MM-DDTHH:mm" — no timezone. */
-  start: string;
-  durationMinutes: number;
-  location: string | null;
-  /** Contact emails of the other side(s), prefilled as guests. */
-  inviteEmails: string[];
-}
-
-export interface ReplySuggestions {
-  suggestions: ReplySuggestion[];
-  event: EventSuggestion | null;
-  recipeVersion: number;
-  selectedModel: SuggestionModel;
-  servedModel: SuggestionModel;
-  fallback: boolean;
-  noReply: boolean;
-  /** Guid of the last message when these were generated. */
-  basedOnMessageGuid: string | null;
-  /** True when newer messages have arrived since generation. */
-  stale: boolean;
-  generatedAt: number;
-}
-
-export interface SuggestionFeedbackRequest {
-  suggestion: ReplySuggestion;
-  selectedModel: SuggestionModel;
-  servedModel: SuggestionModel;
-  recipeVersion: number;
-  selectedAt: number;
-  finalText: string;
-}
-
-export interface ContactSuggestion {
-  name: string | null;
-  confidence: "high" | "medium" | "low";
-  reasoning: string;
 }

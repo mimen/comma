@@ -1,11 +1,11 @@
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { AI_STATUS_KEY } from "../../shared/executors";
+import { PERSON_SUMMARY_BUDGET, PrecomputeBudget } from "../bridge/budget";
 import { createAiHandlers } from "../bridge/commands/ai";
 import { ConvexIngest } from "../bridge/convex-ingest";
 import { aiLane, OutboxBridge } from "../bridge/outbox";
 import { StatusPublisher } from "../bridge/state";
-import { PERSON_SUMMARY_BUDGET, PrecomputeBudget } from "../bridge/suggestions";
 import { loadAiSettings, loadGatewayKey, type AiConfig, type WhisperConfig } from "../config";
 import { OverlayDb } from "../db";
 import { buildToday, todayPort } from "../today/build";
@@ -14,19 +14,12 @@ import { WhisperService, type AudioSource } from "../whisper";
 import { loadProfile } from "./context";
 import { Gateway } from "./gateway";
 import { summarizePerson } from "./person-summary";
-import { AiService } from "./service";
-import { makeVaultSearch } from "./vault";
 
 /**
- * comma:ai, the Mini's model process: the ai outbox lane (suggestions, identify, feedback, transcription), the
- * aiBackground lane (suggestion precompute, person summaries), the Today build, and its own `ai` status row. It reads and writes only Convex, through the bridge ingest routes, and never
- * BlueBubbles, so it needs no BB_PASSWORD.
+ * comma:ai, the Mini's model process: the ai outbox lane (transcription), the
+ * aiBackground lane (person summaries), the Today build, and its own `ai` status row. It reads and writes only Convex,
+ * through the bridge ingest routes, and never BlueBubbles, so it needs no BB_PASSWORD.
  */
-
-export type AiServiceLike = Pick<
-  AiService,
-  "available" | "replySuggestions" | "identify" | "recordSuggestionFeedback" | "recordReactionFeedback" | "clearSuggestionLearning"
-> & Partial<Pick<AiService, "cachedReplySuggestions">>;
 
 export type AiProcessConfig = {
   convexCloudUrl: string;
@@ -84,7 +77,6 @@ export function startAi(deps: {
   db: OverlayDb;
   ingest: Pick<ConvexIngest, "post" | "request">;
   client: ConvexClient;
-  ai?: AiServiceLike;
   gateway?: Gateway;
   whisper?: WhisperService;
   now?: () => number;
@@ -92,32 +84,20 @@ export function startAi(deps: {
   const { config, db, ingest, client } = deps;
   const now = deps.now ?? Date.now;
   const gateway = deps.gateway ?? new Gateway(config.ai);
-  const ai = deps.ai ?? new AiService({
-    config: config.ai,
-    db,
-    gateway,
-    fetchThread: async (conversationId) => {
-      try { return { ok: true, value: await ingest.post("aiThread", { conversationId }) }; }
-      catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
-    },
-    sentText: async ({ platform, accountId }) => await ingest.post("aiSentText", { platform, ...(accountId ? { accountId } : {}) }),
-    searchVault: makeVaultSearch(config.ai.vaultPath),
-  });
   const whisper = deps.whisper ?? new WhisperService(config.whisper, db, storedAudio(ingest));
-  const budget = new PrecomputeBudget(db, now);
   const summaryBudget = new PrecomputeBudget(db, now, PERSON_SUMMARY_BUDGET);
   const status = new StatusPublisher({ key: AI_STATUS_KEY, ingest, now, report: () => {
     const transcription = whisper.availability();
     return {
-      connected: ai.available,
-      ...(ai.available ? {} : { detail: "The AI gateway key is not configured" }),
-      capabilities: { executor: "ai", suggestions: ai.available, whisperAvailable: transcription.available,
+      connected: gateway.available,
+      ...(gateway.available ? {} : { detail: "The AI gateway key is not configured" }),
+      capabilities: { executor: "ai", suggestions: false, whisperAvailable: transcription.available,
         ...(transcription.available ? {} : { whisperDetail: transcription.detail }) },
     };
   } });
-  const handlers = createAiHandlers({ ai, whisper, budget, now, summaryBudget,
+  const handlers = createAiHandlers({ whisper, summaryBudget,
     summarize: (port, personId, signal) => summarizePerson({ port, gateway, now }, personId, signal) });
-  // A precompute drains in its own lane, so a user's suggestion or transcription never waits behind one.
+  // Background person summaries drain in their own lane, so a user's transcription never waits behind one.
   const outbox = new OutboxBridge({ config, ingest, client, now,
     lanes: [aiLane({ ingest, handlers }), aiLane({ ingest, handlers, lane: "aiBackground" })] });
   const port = todayPort(ingest);
@@ -128,7 +108,7 @@ export function startAi(deps: {
     build: (claim, signal) => buildToday({ gateway, profile: () => loadProfile(config.ai.vaultPath), store: db, port, now, log: console.log }, claim, signal),
   });
   return {
-    health: () => ({ suggestions: budget.health(), personSummaries: summaryBudget.health(), outbox: { inFlight: outbox.inFlight, lastExecutedAt: outbox.lastExecutedAt } }),
+    health: () => ({ personSummaries: summaryBudget.health(), outbox: { inFlight: outbox.inFlight, lastExecutedAt: outbox.lastExecutedAt } }),
     flush: async () => { await status.flush(); await outbox.flush(); },
     idle: () => today.idle(),
     stop: () => { today.stop(); outbox.stop(); status.stop(); },

@@ -129,12 +129,12 @@ describe("sending email", () => {
     expect((await messages()).slice(-1)[0]).toMatchObject({ subject: "Re: Café line-up", gmail: { to: [{ address: "zoe@venue.test", name: "Zoë Ä" }] } });
   });
 
-  test("Convex refuses an email with no recipients, and reply suggestions for email, before anything queues", async () => {
+  test("Convex refuses an email with no recipients, and retired reply suggestions, before anything queues", async () => {
     const { as, conversationId } = await connected();
     await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "n1", conversationId, payload: { kind: "send", text: "hi" } }))
       .rejects.toThrow("An email needs someone to send it to");
     await expect(as.mutation(api.comma.outbox.enqueue, { clientKey: "n2", conversationId, payload: { kind: "suggestions", model: "opus", refresh: false } }))
-      .rejects.toThrow("Reply suggestions aren't on for email");
+      .rejects.toThrow("Reply suggestions were removed");
     expect(google.sent).toEqual([]);
   });
 

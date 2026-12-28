@@ -1,33 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { TodaySession } from "./today/session";
 
-export interface SuggestionCacheRow {
-  conversation_id: string;
-  selected_model: string;
-  anchor_guid: string;
-  recipe_version: number;
-  voice_revision: number;
-  edit_revision: number;
-  payload: string;
-  created_at: number;
-}
-
-export interface SuggestionFeedbackRow {
-  id: string;
-  conversation_id: string;
-  suggestion_id: string;
-  kind: string;
-  strategy: string;
-  vibe: string;
-  selected_model: string;
-  served_model: string;
-  recipe_version: number;
-  suggested_text: string;
-  final_text: string;
-  selected_at: number;
-  sent_at: number;
-}
-
 export interface TodayCardRow {
   conversation_id: string;
   window_size: number;
@@ -76,66 +49,15 @@ export class OverlayDb {
     `);
     // The shadow panel was removed; its transcript and brief cache go with it.
     this.db.exec("DROP TABLE IF EXISTS shadow_message; DROP TABLE IF EXISTS shadow_brief_cache;");
-    // Small key/value store for AI state that is not per-chat (voice profile,
-    // route cooldowns).
+    // Small key/value store for AI state that is not per-chat (daily summary budget).
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS ai_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
     `);
-    // Suggestion shelf cache. Keyed by the last message guid seen when it was
-    // generated, which is what makes the staleness check a string compare.
-    // Versioned suggestion results. The selected route participates in the key,
-    // so web and Expo clients with different preferences never share a shelf.
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS suggestion_result_cache (
-        conversation_id TEXT NOT NULL,
-        selected_model TEXT NOT NULL,
-        anchor_guid TEXT NOT NULL,
-        recipe_version INTEGER NOT NULL,
-        voice_revision INTEGER NOT NULL,
-        edit_revision INTEGER NOT NULL,
-        payload TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        PRIMARY KEY (conversation_id, selected_model)
-      );
-    `);
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS suggestion_feedback (
-        id TEXT PRIMARY KEY,
-        conversation_id TEXT NOT NULL,
-        suggestion_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        strategy TEXT NOT NULL,
-        vibe TEXT NOT NULL,
-        selected_model TEXT NOT NULL,
-        served_model TEXT NOT NULL,
-        recipe_version INTEGER NOT NULL,
-        suggested_text TEXT NOT NULL,
-        final_text TEXT NOT NULL,
-        selected_at INTEGER NOT NULL,
-        sent_at INTEGER NOT NULL
-      );
-    `);
-    this.db.exec(
-      "CREATE INDEX IF NOT EXISTS idx_suggestion_feedback_sent ON suggestion_feedback(sent_at DESC);",
-    );
-    // Suggestions were keyed by BlueBubbles chat before they read Convex. A cached shelf under a chat key can
-    // never hit again; feedback keeps its old key, which only scopes a deleted chat's cleanup.
-    try {
-      this.db.exec("ALTER TABLE suggestion_result_cache RENAME COLUMN chat_guid TO conversation_id; DELETE FROM suggestion_result_cache;");
-    } catch {
-      // already keyed by conversation
-    }
-    try {
-      this.db.exec("ALTER TABLE suggestion_feedback RENAME COLUMN chat_guid TO conversation_id;");
-    } catch {
-      // already keyed by conversation
-    }
-    // Version 3 invalidates the old string-array cache and removes its private text.
-    this.db.exec("DROP TABLE IF EXISTS suggestion_cache;");
-    this.pruneSuggestionFeedback();
+    // Reply suggestions were removed; drop their local caches and feedback tables.
+    this.db.exec("DROP TABLE IF EXISTS suggestion_result_cache; DROP TABLE IF EXISTS suggestion_feedback; DROP TABLE IF EXISTS suggestion_cache;");
     // Today build state, written only by the Today worker: when a conversation was last read, for the
     // backlog rotation, each thread's card per message window, valid while its input hash matches, and the
     // model sessions that Updates continue.
@@ -287,111 +209,6 @@ export class OverlayDb {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(key, value);
-  }
-
-  getSuggestionCache(conversationId: string, selectedModel: string): SuggestionCacheRow | null {
-    return (
-      (this.db
-        .query(
-          `SELECT conversation_id, selected_model, anchor_guid, recipe_version,
-                  voice_revision, edit_revision, payload, created_at
-           FROM suggestion_result_cache
-           WHERE conversation_id = ? AND selected_model = ?`,
-        )
-        .get(conversationId, selectedModel) as SuggestionCacheRow | undefined) ?? null
-    );
-  }
-
-  setSuggestionCache(row: Omit<SuggestionCacheRow, "created_at">): void {
-    this.db
-      .query(
-        `INSERT INTO suggestion_result_cache (
-           conversation_id, selected_model, anchor_guid, recipe_version,
-           voice_revision, edit_revision, payload, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(conversation_id, selected_model) DO UPDATE SET
-           anchor_guid = excluded.anchor_guid,
-           recipe_version = excluded.recipe_version,
-           voice_revision = excluded.voice_revision,
-           edit_revision = excluded.edit_revision,
-           payload = excluded.payload,
-           created_at = excluded.created_at`,
-      )
-      .run(
-        row.conversation_id,
-        row.selected_model,
-        row.anchor_guid,
-        row.recipe_version,
-        row.voice_revision,
-        row.edit_revision,
-        row.payload,
-        Date.now(),
-      );
-  }
-
-  addSuggestionFeedback(row: SuggestionFeedbackRow): void {
-    this.db
-      .query(
-        `INSERT INTO suggestion_feedback (
-           id, conversation_id, suggestion_id, kind, strategy, vibe,
-           selected_model, served_model, recipe_version, suggested_text,
-           final_text, selected_at, sent_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        row.id,
-        row.conversation_id,
-        row.suggestion_id,
-        row.kind,
-        row.strategy,
-        row.vibe,
-        row.selected_model,
-        row.served_model,
-        row.recipe_version,
-        row.suggested_text,
-        row.final_text,
-        row.selected_at,
-        row.sent_at,
-      );
-    this.pruneSuggestionFeedback();
-  }
-
-  pruneSuggestionFeedback(now = Date.now()): void {
-    const cutoff = now - 90 * 24 * 60 * 60_000;
-    this.db.query("DELETE FROM suggestion_feedback WHERE sent_at < ?").run(cutoff);
-    this.db.exec(`
-      DELETE FROM suggestion_feedback
-      WHERE id NOT IN (
-        SELECT id FROM suggestion_feedback ORDER BY sent_at DESC, rowid DESC LIMIT 200
-      );
-    `);
-  }
-
-  listSuggestionFeedback(limit = 20): SuggestionFeedbackRow[] {
-    return this.db
-      .query(
-        `SELECT id, conversation_id, suggestion_id, kind, strategy, vibe,
-                selected_model, served_model, recipe_version, suggested_text,
-                final_text, selected_at, sent_at
-         FROM suggestion_feedback
-         ORDER BY sent_at DESC, rowid DESC LIMIT ?`,
-      )
-      .all(Math.min(Math.max(limit, 1), 200)) as SuggestionFeedbackRow[];
-  }
-
-  /** A deleted chat's learning goes with it, under its conversation key and the chat key feedback from before carries. */
-  deleteSuggestionLearningFor(keys: string[]): void {
-    for (const key of keys) {
-      this.db.query("DELETE FROM suggestion_feedback WHERE conversation_id = ?").run(key);
-      this.db.query("DELETE FROM suggestion_result_cache WHERE conversation_id = ?").run(key);
-    }
-  }
-
-  clearSuggestionLearning(): void {
-    this.db.exec("DELETE FROM suggestion_feedback; DELETE FROM suggestion_result_cache; DROP TABLE IF EXISTS suggestion_cache;");
-    for (const key of ["suggestion_voice_profile_v1", "suggestion_edit_rules_v1"]) {
-      this.db.query("DELETE FROM ai_meta WHERE key = ?").run(key);
-    }
   }
 
   todayReadAt(): Map<string, number> {

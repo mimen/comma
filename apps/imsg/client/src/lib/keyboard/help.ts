@@ -33,8 +33,6 @@ export interface HelpEntry {
 
 /** Keys a surface binds itself, outside the command registry, so help lists every key there is. */
 const SURFACE_KEYS: readonly HelpEntry[] = [
-  { title: "Use a suggestion", keys: ["⌥1–⌥3"] },
-  { title: "Accept the suggested text", keys: ["Tab"] },
   { title: "Send an email", keys: ["⌘↵"] },
 ];
 

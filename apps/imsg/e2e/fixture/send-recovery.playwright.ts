@@ -136,20 +136,6 @@ test("send-recovery: Slack stages dropped files for sending", async ({ desk }) =
   await expect(page.getByText(/Slack yet/)).toHaveCount(0);
 });
 
-test("send-recovery: the alternates stand aside while the field holds text, so a pick never overwrites it", async ({ desk }) => {
-  const page = desk.page;
-  await openAlex(page);
-  const alternates = page.getByTestId("suggestion-alternates");
-  await expect(alternates).toContainText("⌥1");
-  const composer = page.getByPlaceholder("iMessage");
-  await composer.fill("my own words");
-  await expect(alternates).toHaveCount(0);
-  await composer.press("Alt+Digit1");
-  await expect(composer).toHaveValue("my own words");
-  await composer.fill("");
-  await expect(alternates).toContainText("⌥1");
-});
-
 test("send-recovery: Send later stays live while an attachment uploads", async ({ desk }) => {
   const page = desk.page;
   await desk.request.post("/__fixture/latency", { data: { name: "outbox:sendAttachment", delayMs: 20_000 } });

@@ -66,7 +66,7 @@ test("the row ring follows the keyboard, and a click clears it", async ({ desk }
   await expect(alex, "a pointer press hides it").toHaveCSS("outline-style", "none");
 });
 
-test("the composer zone is one line: turn and Settle, details in the tooltip, no retry where suggestions never run", async ({ desk }) => {
+test("the composer zone is one line: turn and Settle, details in the tooltip, no reply suggestions", async ({ desk }) => {
   const page = desk.page;
   const channel = (await (await desk.request.post("/__fixture/slack", { data: { seedChannel: true } })).json()).conversationId as string;
   await open(page, "Today");
@@ -76,14 +76,13 @@ test("the composer zone is one line: turn and Settle, details in the tooltip, no
   await expect(strip).not.toContainText("today");
   await expect(page.getByTestId("strip-lead")).toHaveAttribute("title", /#1 today · /);
   await expect(strip.getByTestId("thread-settle")).toBeVisible();
-  await expect(strip.getByTestId("suggestion-alternates")).toBeVisible();
+  await expect(page.getByTestId("suggestion-alternates")).toHaveCount(0);
+  await expect(page.getByTestId("composer-ghost")).toHaveCount(0);
   const box = (await strip.boundingBox())!;
   expect(box.height, "one line").toBeLessThanOrEqual(36);
 
   await page.goto(`/c/${channel}`, { waitUntil: "domcontentloaded" });
   await expect(page.getByPlaceholder("Message #bookings")).toBeVisible();
-  await page.waitForTimeout(800);
-  await expect(page.getByRole("button", { name: "Retry suggestions" })).toHaveCount(0);
   await expect(page.getByTestId("suggestion-alternates")).toHaveCount(0);
 });
 

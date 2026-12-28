@@ -58,12 +58,11 @@ describe("a Slack route", () => {
 describe("a Gmail route", () => {
   const gmail = { platform: "gmail" as const, accountId: "a" as never, threadId: "t1" };
 
-  test("sends and replies an email with recipients; model replies, attachments and other platforms' kinds are refused", () => {
+  test("sends and replies an email with recipients; attachments and other platforms' kinds are refused", () => {
     const email = { to: ["sam@venue.test"], cc: [], subject: "Re: Doors" };
     expect(unsupportedReason(gmail, true, { kind: "send", text: "hi", email })).toBeNull();
     expect(unsupportedReason(gmail, true, { kind: "send", text: "hi", replyToGuid: "m1", email: { ...email, to: [], cc: ["pat@agency.test"] } })).toBeNull();
     expect(unsupportedReason(gmail, true, { kind: "send", text: "hi" })).toBe("An email needs someone to send it to");
-    expect(unsupportedReason(gmail, true, { kind: "suggestions", model: "opus", refresh: false })).toBe("Reply suggestions aren't on for email");
     expect(unsupportedReason(gmail, true, { kind: "sendAttachment", storageId: "s" as never, filename: "a", mimeType: "a", isAudioMessage: false })).toBe("Attach files in the email composer");
     expect(unsupportedReason(gmail, true, { kind: "archive" })).toBeNull();
     expect(unsupportedReason({ platform: "slack", accountId: "a" as never, channel: "D1" }, false, { kind: "unarchive" })).toBe("Only a mailbox archives");

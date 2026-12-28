@@ -1,6 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { displayReleaseSha } from "@shared/release-identity";
-import type { SuggestionModel } from "@shared/types";
 import type { api as convexApi } from "@convex-api";
 import type { AccountId } from "@shared/types";
 import { useAction, useConvexAuth, useQuery } from "convex/react";
@@ -18,7 +17,6 @@ import { useAiStatus } from "@/hooks/use-ai";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { TriageGeometry } from "@/constants/triage-theme";
 import { useTheme } from "@/hooks/use-theme";
-import { api } from "@/lib/api";
 import { useActionSheet } from "@/lib/action-sheet";
 import { openExternalUrl } from "@/lib/external-link";
 import { grantEnded, reconnectCaption } from "@/lib/gmail-grant";
@@ -32,19 +30,14 @@ import {
   setAgentSettings,
   setGroupBy,
   setNameOrder,
-  setSuggestionMode,
-  setSuggestionModel,
   setTheme,
   useAgentSettings,
   useGroupBy,
   useNameOrder,
-  useSuggestionMode,
-  useSuggestionModel,
   useThemePreference,
   type AgentModel,
   type GroupConversationsBy,
   type NameOrder,
-  type SuggestionMode,
   type ThemePreference,
 } from "@/lib/settings";
 import { showToast } from "@/lib/toast";
@@ -68,17 +61,6 @@ const GROUP_BY_OPTIONS: readonly DropdownOption<GroupConversationsBy>[] = [
   { value: "last-message", label: "Last message" },
   { value: "person", label: "Person" },
   { value: "none", label: "None" },
-];
-
-const SUGGESTION_MODE_OPTIONS: readonly DropdownOption<SuggestionMode>[] = [
-  { value: "off", label: "Off" },
-  { value: "on-demand", label: "On demand", description: "Writes a reply when you press Tab" },
-  { value: "auto", label: "Automatic", description: "Writes a ghost reply as you open a conversation" },
-];
-
-const SUGGESTION_MODEL_OPTIONS: readonly DropdownOption<SuggestionModel>[] = [
-  { value: "opus", label: "Opus", detail: "Claude", description: "Claude. Best at tone and long threads." },
-  { value: "terra", label: "Terra", detail: "ChatGPT", description: "ChatGPT. Faster on short replies." },
 ];
 
 const THEME_OPTIONS: readonly DropdownOption<ThemePreference>[] = [
@@ -382,34 +364,17 @@ function SettingRow({ title, caption, first = false, children }: { title: string
  * The app's one settings surface: grouped cards where every choice is a
  * Dropdown. Follows the shared-content contract (showHeader/onClose/onBack) so
  * one component serves the phone /settings modal and the desktop pane.
- *
- * Reply suggestions render only when the server reports suggestion capability.
  */
 export function SettingsContent({ showHeader = false, onClose, onBack, backLabel = "Back" }: SettingsContentProps): JSX.Element {
   const theme = useTheme();
   const { wide } = useLayoutMode();
   const nameOrder = useNameOrder();
   const groupBy = useGroupBy();
-  const suggestionMode = useSuggestionMode();
-  const suggestionModel = useSuggestionModel();
   const themePreference = useThemePreference();
   const agent = useAgentSettings();
   const aiStatus = useAiStatus();
-  const showSheet = useActionSheet();
   const keyboard = Platform.OS === "web" && wide;
   const [inline, setInline] = useState(false);
-
-  const clearLearning = (): void => showSheet({
-    title: "Clear suggestion learning?",
-    actions: [{
-      label: "Clear learning",
-      destructive: true,
-      onPress: () => void api.clearSuggestionLearning().then(
-        () => showToast("Suggestion learning cleared"),
-        () => showToast("Couldn't clear suggestion learning. Try again."),
-      ),
-    }],
-  });
 
   const header = showHeader ? (
     <View style={[styles.paneHeader, { borderBottomColor: theme.divider }]}>
@@ -466,26 +431,6 @@ export function SettingsContent({ showHeader = false, onClose, onBack, backLabel
               <Dropdown label="Group conversations by" value={groupBy} options={GROUP_BY_OPTIONS} onChange={setGroupBy} />
             </SettingRow>
           </Group>
-
-          {aiStatus?.suggestions && (
-            <Group title="Reply suggestions">
-              <SettingRow first title="Suggest replies">
-                <Dropdown label="Suggest replies" value={suggestionMode} options={SUGGESTION_MODE_OPTIONS} onChange={setSuggestionMode} />
-              </SettingRow>
-              <SettingRow title="Model">
-                <Dropdown label="Model" value={suggestionModel} options={SUGGESTION_MODEL_OPTIONS} onChange={setSuggestionModel} menuWidth={256} />
-              </SettingRow>
-              <SettingRow title="Suggestion learning">
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={clearLearning}
-                  style={({ hovered, pressed }) => [styles.quietButton, (hovered || pressed) && { backgroundColor: theme.backgroundElement }]}
-                >
-                  <Text style={[styles.quietButtonText, { color: theme.destructive }]}>Clear suggestion learning</Text>
-                </Pressable>
-              </SettingRow>
-            </Group>
-          )}
 
           {aiStatus.agentAvailable && (
             <Group title="Agent">

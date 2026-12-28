@@ -2,13 +2,11 @@ import { v, type Infer } from "convex/values";
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { commandMessage, modelTextFields, platform, route } from "../schema/comma/validators";
+import { modelTextFields } from "../schema/comma/validators";
 import { people } from "../schema/identity/people";
 
-import { soleAccountScope } from "./accountScope";
-import { imessageCapabilities } from "./bridgeState";
 import { internalMutation } from "./changeLog";
-import { sendRoute, slack } from "./conversationIdentity";
+import { slack } from "./conversationIdentity";
 import { conversationPeople } from "./conversationInfo";
 import { findAttachment, findMessage, shownInThread } from "./conversationLookup";
 import { attachmentName, isAssociated, messageImessage, modelTextFieldsOf, scopeOf } from "./messageShape";
@@ -122,88 +120,6 @@ export const agentContext = internalMutation({
       participants: participants.map(({ name, handles }) => ({ name, handles })),
       messages: await messageViews(ctx, participants, ordered),
     };
-  },
-});
-
-/**
- * The AI lane's thread: the newest 60 messages as the wire Message with their model text, folded reactions and
- * attachment kinds, participants named the way every client names them (`name` is null for someone with no known
- * name) with their person's emails, the route a reply takes, and what that route's executor can send now.
- */
-export const aiThread = internalMutation({
-  args: { conversationId: v.id("comma_conversations") },
-  returns: v.object({
-    title: v.string(),
-    isGroup: v.boolean(),
-    participants: v.array(v.object({ address: v.string(), name: nullableString, emails: v.array(v.string()) })),
-    route,
-    messages: v.array(v.object({ ...commandMessage.fields, ...modelTextFields })),
-    /** The route's Mac's BlueBubbles, from its executor status; nothing before it reports. */
-    bridge: v.object({ privateApi: v.boolean(), emojiReactions: v.boolean() }),
-  }),
-  handler: async (ctx, { conversationId }) => {
-    const conversation = await requireConversation(ctx, conversationId);
-    const rows = await ctx.db.query("comma_messages")
-      .withIndex("by_conversation_date", (q) => q.eq("conversationId", conversationId))
-      .order("desc")
-      .filter(shownInThread)
-      .take(60);
-    const people = (await conversationPeople(ctx, conversation)).map(({ person }) => person);
-    const named = resolveConversationNames(conversation, people);
-    const participants = named.participants.map(({ address, name }, index) => ({ address, name, emails: people[index]?.normalized_emails ?? [] }));
-    const names = new Map(participants.map(({ address, name }) => [address, name]));
-    const ordered = await withSlackThreadRoot(ctx, conversation, rows.reverse(), 60);
-    const messages = await Promise.all(ordered.map(async (row) => {
-      // ponytail: the AI thread is iMessage's flat wire message; a second platform's rows need a neutral one.
-      const imessage = messageImessage(row);
-      return {
-        guid: row.guid, chatGuid: imessage?.chatGuid ?? conversation.primaryChatGuid ?? "", text: row.text, ...modelTextFieldsOf(row), dateCreated: row.dateCreated,
-        dateRead: row.dateRead ?? null, dateDelivered: row.dateDelivered ?? null, isFromMe: row.isFromMe, service: imessage?.service ?? "iMessage",
-        sender: row.sender ? { address: row.sender.address, name: names.get(row.sender.address) ?? row.sender.name } : null,
-        attachments: (await Promise.all(row.attachmentGuids.map((guid) => findAttachment(ctx, scopeOf(row), guid)))).flatMap((a) => a ? [{
-          guid: a.guid, mimeType: a.mimeType ?? null, filename: attachmentName(a) ?? null,
-          width: a.width ?? null, height: a.height ?? null, totalBytes: a.totalBytes ?? null,
-        }] : []),
-        mentions: row.mentions, special: imessage?.special ?? null, sendEffect: imessage?.sendEffect ?? null,
-        reactions: (await reactionsOf(ctx, row)).map((reaction) =>
-          ({ ...reaction, senderName: reaction.senderAddress ? names.get(reaction.senderAddress) ?? null : null })),
-        replyToGuid: row.replyToGuid ?? null, replyToPreview: row.replyToPreview ?? null, replyToFromMe: row.replyToFromMe ?? null,
-        isGroupEvent: row.isGroupEvent, error: imessage?.error ?? 0, edited: row.edited, retracted: row.retracted,
-      };
-    }));
-    const route = sendRoute(conversation);
-    const bridge = await imessageCapabilities(ctx, route);
-    return { title: named.displayName, isGroup: conversation.isGroup, participants, route, messages,
-      bridge: { privateApi: bridge?.privateApi ?? false, emojiReactions: bridge?.emojiReactions ?? false } };
-  },
-});
-
-const SENT_SAMPLE = 200;
-
-/**
- * An account's newest sent texts, the sample its reply voice is derived from: the route's account, else the platform's
- * only one. Rows from before accounts count as the platform's, and the oldest iMessage rows carry no platform at all.
- */
-export const aiSentText = internalMutation({
-  args: { platform, accountId: v.optional(v.id("comma_accounts")) },
-  returns: v.array(v.string()),
-  handler: async (ctx, { platform: name, accountId: routed }) => {
-    const accountId = routed ?? (await soleAccountScope(ctx, name)).accountId ?? undefined;
-    const sent = (scoped: typeof name | undefined, account: typeof accountId) => ctx.db.query("comma_messages")
-      .withIndex("by_platform_account_fromMe_date", (q) => q.eq("platform", scoped).eq("accountId", account).eq("isFromMe", true))
-      .order("desc").take(SENT_SAMPLE);
-    // ponytail: three ranges of SENT_SAMPLE rows each; the two legacy ones go once the accounts backfill has run.
-    const ranges = await Promise.all([
-      ...accountId ? [sent(name, accountId)] : [],
-      sent(name, undefined),
-      ...name === "imessage" ? [sent(undefined, undefined)] : [],
-    ]);
-    return ranges.flat()
-      .filter((row) => !row.retracted && !row.sendState && !isAssociated(row))
-      .sort((a, b) => b.dateCreated - a.dateCreated)
-      .slice(0, SENT_SAMPLE)
-      .map((row) => (row.modelText ?? row.text).trim())
-      .filter((text) => text.length >= 2 && text.length <= 500);
   },
 });
 

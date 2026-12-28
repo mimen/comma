@@ -177,16 +177,16 @@ export function imessageLane(deps: { writer: MessageWriter; commands: ChatComman
   };
 }
 
-/** A model-work lane (ai, or aiBackground for precompute): reads and writes Convex by conversation id, never a platform. */
+/** A model-work lane (ai, or aiBackground for person summaries): reads and writes Convex by conversation id, never a platform. */
 export function aiLane(deps: { ingest: Pick<ConvexIngest, "post">; handlers: AiHandlers; lane?: Extract<CommaOutboxLane, "ai" | "aiBackground"> }): LaneExecutor {
   const { ingest, handlers } = deps;
   return {
     lane: deps.lane ?? "ai",
     longRunning: (kind) => (handlers as Partial<HandlerMap>)[kind]?.longRunning ?? false,
     execute: async (row, base) => {
-      if (row.payload.kind !== "clearSuggestionLearning" && !row.conversationId) throw new Error("Command requires a conversation");
+      if (!row.conversationId) throw new Error("Command requires a conversation");
       base.signal.throwIfAborted();
-      return dispatchCommand<AiContext>(handlers as HandlerMap, { ...base, conversationId: row.conversationId ?? null, ingest }, row.payload);
+      return dispatchCommand<AiContext>(handlers as HandlerMap, { ...base, conversationId: row.conversationId, ingest }, row.payload);
     },
   };
 }

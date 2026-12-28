@@ -394,21 +394,3 @@ describe("mergeDuplicateConversations", () => {
     expect(after.agent).toHaveLength(1);
   });
 });
-
-test("suggestions replace the latest shelf per model without crashing when both models exist", async () => {
-  const t = convexTest(schema, modules);
-  const conversationId = await seedDm(t, "+15550001111", [{ chatGuid: "iMessage;-;+15550001111", lastMessageAt: 1 }]);
-  const otherId = await seedDm(t, "+15550002222", [{ chatGuid: "iMessage;-;+15550002222", lastMessageAt: 1 }]);
-  const payload = { suggestions: [], event: null, recipeVersion: 1, selectedModel: "opus" as const,
-    servedModel: "opus" as const, fallback: false, noReply: true };
-  await t.mutation(internal.comma.internal.setSuggestions, { conversationId, anchorGuid: "first", payload });
-  await t.mutation(internal.comma.internal.setSuggestions, { conversationId, anchorGuid: "terra-1", payload: { ...payload, selectedModel: "terra", servedModel: "terra" } });
-  await t.mutation(internal.comma.internal.setSuggestions, { conversationId: otherId, anchorGuid: "other", payload });
-  await t.mutation(internal.comma.internal.setSuggestions, { conversationId, anchorGuid: "newest", payload: { ...payload, recipeVersion: 2 } });
-  await t.mutation(internal.comma.internal.setSuggestions, { conversationId, anchorGuid: "newest", payload: { ...payload, recipeVersion: 2 } });
-  const rows = await t.run((ctx) => ctx.db.query("comma_suggestions").collect());
-  expect(rows).toHaveLength(3);
-  expect(rows.find((row) => row.conversationId === conversationId && row.model === "opus")).toMatchObject({ anchorGuid: "newest", payload: { recipeVersion: 2 } });
-  expect(rows.find((row) => row.conversationId === conversationId && row.model === "terra")?.anchorGuid).toBe("terra-1");
-  expect(rows.find((row) => row.conversationId === otherId)?.anchorGuid).toBe("other");
-});

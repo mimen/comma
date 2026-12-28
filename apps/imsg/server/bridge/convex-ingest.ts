@@ -34,7 +34,6 @@ export interface Bodies {
   messages: { messages: MessageRow[] } & Scoped;
   attachments: { attachments: AttachmentRow[] } & Scoped;
   sync: SyncInput;
-  suggestions: FunctionArgs<typeof internal.comma.internal.setSuggestions>;
   // Typed by hand: the committed generated API predates replaceUnread.
   unread: { chats: { chatGuid: string; count: number; firstAt: number }[] } & Scoped;
   scheduled: FunctionArgs<typeof internal.comma.internal.replaceScheduled>;
@@ -46,8 +45,6 @@ export interface Bodies {
   photo: FunctionArgs<typeof internal.comma.photos.setContactPhoto>;
   groupPhoto: FunctionArgs<typeof internal.comma.groupPhotos.setGroupPhoto>;
   mediaBacklog: FunctionArgs<typeof internal.comma.internal.mediaBacklog>;
-  aiThread: FunctionArgs<typeof internal.comma.agentContext.aiThread>;
-  aiSentText: FunctionArgs<typeof internal.comma.agentContext.aiSentText>;
   agentAttachment: FunctionArgs<typeof internal.comma.agentContext.agentAttachment>;
   personSummaryContext: FunctionArgs<typeof internal.comma.personSummaries.personSummaryContext>;
   personSummaryPublish: FunctionArgs<typeof internal.comma.personSummaries.personSummaryPublish>;
@@ -59,7 +56,6 @@ export interface Results {
   messages: { written: number; skipped: number };
   attachments: { written: number; skipped: number };
   sync: null;
-  suggestions: null;
   unread: { changed: number; unresolved: number };
   scheduled: FunctionReturnType<typeof internal.comma.internal.replaceScheduled>;
   claim: FunctionReturnType<typeof internal.comma.outbox.claimOutbox>;
@@ -70,8 +66,6 @@ export interface Results {
   groupPhoto: boolean;
   transcript: boolean;
   mediaBacklog: FunctionReturnType<typeof internal.comma.internal.mediaBacklog>;
-  aiThread: FunctionReturnType<typeof internal.comma.agentContext.aiThread>;
-  aiSentText: FunctionReturnType<typeof internal.comma.agentContext.aiSentText>;
   agentAttachment: FunctionReturnType<typeof internal.comma.agentContext.agentAttachment>;
   personSummaryContext: FunctionReturnType<typeof internal.comma.personSummaries.personSummaryContext>;
   personSummaryPublish: FunctionReturnType<typeof internal.comma.personSummaries.personSummaryPublish>;

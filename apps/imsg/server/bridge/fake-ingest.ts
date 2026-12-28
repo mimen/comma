@@ -20,9 +20,6 @@ export class FakeIngest extends ConvexIngest {
   constructor() { super({ convexSiteUrl: "http://test.invalid", commaBridgeSecret: "test" }); }
 
   readonly backlog: Results["mediaBacklog"]["items"] = [];
-  thread: Results["aiThread"] = { title: "", isGroup: false, participants: [], route: { platform: "imessage", chatGuid: "iMessage;-;+15550000000" }, messages: [],
-    bridge: { privateApi: false, emojiReactions: false } };
-  sent: Results["aiSentText"] = [];
   attachment: Results["agentAttachment"] = null;
   person: Results["personSummaryContext"] = null;
   readonly uploads: Array<{ bytes: number; contentType: string }> = [];
@@ -46,7 +43,6 @@ export class FakeIngest extends ConvexIngest {
       messages: { written: 1, skipped: 0 },
       attachments: { written: 1, skipped: 0 },
       sync: null,
-      suggestions: null,
       unread: { changed: 0, unresolved: 0 },
       scheduled: { upserted: 1, deleted: 0 },
       claim: kind === "claim" ? this.claim(body as Bodies["claim"]) : [],
@@ -56,8 +52,6 @@ export class FakeIngest extends ConvexIngest {
       photo: true, groupPhoto: true,
       transcript: true,
       mediaBacklog: { items: this.backlog.splice(0), cursor: "done", isDone: true },
-      aiThread: this.thread,
-      aiSentText: this.sent,
       agentAttachment: this.attachment,
       personSummaryContext: this.person,
       personSummaryPublish: true,

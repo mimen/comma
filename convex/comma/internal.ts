@@ -12,7 +12,6 @@ import {
   participant,
   platform,
   scheduledStatus,
-  suggestionFields,
 } from "../schema/comma/validators";
 
 import { ingestAccount, isSelf } from "./accounts";
@@ -25,7 +24,6 @@ import { landEcho, landUnkeyedCopy, refreshLastMessage } from "./pendingSends";
 import { schedulePersonSummaries } from "./personSummaries";
 import { fromTapback } from "./reactions";
 import { applyReaction } from "./reactionStore";
-import { schedulePrecompute } from "./suggestions";
 import { logReplies } from "./triage";
 
 /**
@@ -167,7 +165,6 @@ export const upsertMessages = internalMutation({
     await logReplies(ctx, real);
     await resurfaceOnMessages(ctx, real);
     await schedulePersonSummaries(ctx, real);
-    await schedulePrecompute(ctx, real);
     return { written, skipped };
   },
 });
@@ -512,27 +509,5 @@ export const mediaBacklog = internalMutation({
         needsOriginal: !a.originalStorageId,
       }));
     return { items, cursor: page.continueCursor, isDone: page.isDone };
-  },
-});
-
-export const setSuggestions = internalMutation({
-  args: {
-    conversationId: suggestionFields.conversationId,
-    anchorGuid: suggestionFields.anchorGuid,
-    payload: suggestionFields.payload,
-  },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const model = args.payload.selectedModel;
-    const shelves = await ctx.db
-      .query("comma_suggestions")
-      .withIndex("by_conversationId", (q) => q.eq("conversationId", args.conversationId))
-      .collect();
-    const matching = shelves.filter((row) => (row.model ?? "opus") === model);
-    const row = { ...args, model, createdAt: Date.now() };
-    if (matching[0]) await ctx.db.replace(matching[0]._id, row);
-    else await ctx.db.insert("comma_suggestions", row);
-    for (const extra of matching.slice(1)) await ctx.db.delete(extra._id);
-    return null;
   },
 });

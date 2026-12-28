@@ -15,7 +15,6 @@ import { NOT_SENT_AFTER_MS, NOT_SENT_ERROR, pendingGuid } from "../../shared/pen
 import { fromTapback, messageKey, reactionWrites, shownReactions } from "../../../../convex/comma/reactions";
 import { attachmentRead, messageRead } from "../../../../convex/comma/messageShape";
 import type { FixtureRouteControls } from "../../server/app";
-import type { AiServiceLike } from "../../server/ai/main";
 import { buildThread, isGenuineUnreadInbound, mapChat, mapMessage, type UnreadSummary } from "../../server/map";
 import { toConversationInputs, toMessageRow } from "../../server/bridge/mapper";
 import { STATUS_HEARTBEAT_MS } from "../../server/bridge/state";
@@ -23,12 +22,10 @@ import { mapScheduledMessage } from "../../server/scheduled";
 import { ScheduledSendNow } from "../../server/scheduled-send-now";
 import { ChatCommands } from "../../server/commands";
 import { WhisperService } from "../../server/whisper";
-import type { ConversationId } from "../../server/ai/service";
 import type { OverlayDb } from "../../server/db";
-import type { BridgeMessage, ChatSummary, Contact, ReplySuggestions, TranscriptState } from "../../shared/types";
+import type { BridgeMessage, ChatSummary, Contact, TranscriptState } from "../../shared/types";
 import type { BBMessage } from "../../server/bb-types";
 import { createAgentFixture } from "./agent";
-import { FixtureAi } from "./ai";
 import { createTodayFixture, type TodayMode } from "./today";
 import { createSlackFixture, SLACK_CHANNEL, SLACK_DM } from "./slack";
 import { createTriageFixture } from "./triage";
@@ -171,7 +168,7 @@ export async function fixtureMessageWindow(bb: FixtureBlueBubbles, names: Fixtur
   return window.map((message) => messageRow(message, bb.clientKeyFor(message.guid)));
 }
 
-export function registerConvexFixture(app: Hono, controls: FixtureRouteControls & { ai?: AiServiceLike }, bb: FixtureBlueBubbles, db: OverlayDb, names: FixtureIdentity, additionalHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {}) {
+export function registerConvexFixture(app: Hono, controls: FixtureRouteControls, bb: FixtureBlueBubbles, db: OverlayDb, names: FixtureIdentity, additionalHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {}) {
   const drafts = new Map<string, Infer<typeof draftView>>();
   /** Talk items keyed by bot and item id, each on one chat guid or on a person without a conversation yet. */
   type FixtureTalkItem = {
@@ -241,7 +238,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
       release();
     }
   };
-  const shelves = new Map<string, ReplySuggestions>();
   const deletedChats = new Set<string>();
   const transcripts = new Map<string, TranscriptState>();
   const inFlight = new Map<string, Promise<string>>();
@@ -262,12 +258,10 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
     } else if (event.kind === "stream-connected") peerTyping.clear();
   });
   const commands = new ChatCommands(bb, names);
-  // The AI process is separate in production; the fixture runs its model work in-process.
-  const ai = controls.ai ?? new FixtureAi(db, names);
   const whisper = new WhisperService({ binaryPath: null, modelPath: null, workDir: "/tmp/imsg-fixture-whisper" }, db,
     async () => ({ ok: false, error: "The fixture stores no audio" }));
   const health = () => controls.health();
-  const miniAi = () => ({ suggestions: ai.available, reactionSuggestions: bb.hasPrivateApi });
+  const miniAi = () => ({ suggestions: false, reactionSuggestions: false });
   // The fake runner beats on the wall clock the browser judges it by, not the pinned Date.now, every 30 s like
   // server/agent/main.ts. A beat on every poll was a new value every 500 ms, and a commit in every measured window.
   let agentBeatAt = new Date().getTime();
@@ -472,35 +466,11 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
       }
       case "cancelScheduled": accept(await commands.cancelScheduled(payload.bbId)); break;
       case "sendScheduledNow": accept(await new ScheduledSendNow(bb).send(payload.bbId)); break;
-      case "suggestions": {
-        const result = await ai.replySuggestions(chatGuid as ConversationId, payload.refresh, payload.model);
-        if (!result.ok) throw new FixtureError(result.error, 502);
-        const generated = result.value;
-        const anchor = (await conversations()).find((row) => row.primaryChatGuid === chatGuid)?.lastMessage;
-        const suggestions = { ...generated, basedOnMessageGuid: anchor?.guid ?? generated.basedOnMessageGuid,
-          suggestions: generated.suggestions.map((suggestion) => suggestion.kind === "reaction" && anchor
-            ? { ...suggestion, targetMessageGuid: anchor.guid, targetMessagePreview: anchor.text } : suggestion),
-          event: generated.event ?? null };
-        if (!suggestions.stale) shelves.set(JSON.stringify([chatGuid, payload.model]), suggestions);
-        return { kind: "suggestions" as const, suggestions };
-      }
-      case "suggestionFeedback": {
-        if (payload.feedback.suggestion.kind === "reaction") ai.recordReactionFeedback(chatGuid as ConversationId, payload.feedback);
-        else {
-          const result = ai.recordSuggestionFeedback(chatGuid as ConversationId, payload.feedback);
-          if (!result.ok) throw new FixtureError(result.error, 400);
-        }
-        return { kind: "suggestionFeedback" as const, ok: true as const };
-      }
+      case "suggestions":
+      case "suggestionFeedback":
       case "clearSuggestionLearning":
-        ai.clearSuggestionLearning();
-        shelves.clear();
-        return { kind: "clearSuggestionLearning" as const, ok: true as const };
-      case "identify": {
-        const result = await ai.identify(chatGuid as ConversationId);
-        if (!result.ok) throw new FixtureError(result.error, 502);
-        return { kind: "identify" as const, contact: result.value };
-      }
+      case "identify":
+        throw new FixtureError("Reply suggestions were removed", 400);
       case "createChat": {
         const result = await commands.createChat(payload);
         accept(result);
@@ -524,7 +494,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
       case "deleteChat":
         if (payload.chatGuid !== chatGuid) throw new FixtureError("Chat alias is not in this conversation", 400);
         accept(await commands.deleteChat(payload.chatGuid));
-        db.deleteSuggestionLearningFor([payload.chatGuid]);
         deletedChats.add(payload.chatGuid);
         break;
       case "createFaceTimeLink": {
@@ -811,14 +780,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
         model: "claude-haiku-5-5", generatedAt: FIXTURE_NOW - 20 * 60_000, basedOnAt: FIXTURE_NOW - 50 * 60_000,
       } };
     },
-    "comma/suggestions:getSuggestions": async (args) => {
-      const chat = (await conversations()).find((row) => row._id === args.conversationId);
-      const shelf = chat && shelves.get(JSON.stringify([chat.primaryChatGuid, args.model]));
-      if (!chat || !shelf || chat.lastMessage?.isFromMe || shelf.basedOnMessageGuid !== chat.lastMessage?.guid) return null;
-      const { basedOnMessageGuid, generatedAt, stale: _stale, ...payload } = shelf;
-      return { _id: id(`shelf-${chat._id}-${args.model}`), _creationTime: generatedAt, conversationId: chat._id,
-        model: args.model, anchorGuid: basedOnMessageGuid, createdAt: generatedAt, payload };
-    },
+    "comma/suggestions:getSuggestions": async () => null,
     "comma/suggestions:aiStatus": async () => aiStatus(),
     "comma/queries:syncStatus": async () => [],
     "comma/drafts:setDraft": async (args) => {
@@ -973,7 +935,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
         }
         const conversation = (await conversations()).find((row) => row._id === chatGuid);
         if (myEpoch !== resetEpoch) return `outbox-${clientKey}`;
-        if (payload.kind === "createChat" || payload.kind === "clearSuggestionLearning") {
+        if (payload.kind === "createChat") {
           if (chatGuid) throw new FixtureError(`${payload.kind} must be global`, 400);
         } else if (!conversation) throw new FixtureError("Conversation not found", 400);
         const unsupported = conversation && unsupportedReason({ platform: "imessage", chatGuid: conversation.primaryChatGuid }, conversation.isGroup, payload);
@@ -1172,6 +1134,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls 
     mailWorld.reset();
     commaScheduled.clear();
     mini.held.clear(); mini.online = true; mini.heartbeat = true; mini.beatAt = new Date().getTime(); mini.notSentAfterMs = NOT_SENT_AFTER_MS; sendPayloads.clear();
-    turns.clear(); names.reset(); agent.reset(); today.reset(); triage.reset(); latency.clear(); drafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); shelves.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
+    turns.clear(); names.reset(); agent.reset(); today.reset(); triage.reset(); latency.clear(); drafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
     for (const timer of typingTimers.values()) clearTimeout(timer); typingTimers.clear(); };
 }

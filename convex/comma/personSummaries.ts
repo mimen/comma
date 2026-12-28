@@ -15,7 +15,6 @@ import { conversationKind, ruledOf } from "./conversationIdentity";
 import { enqueueCommand } from "./enqueue";
 import { personContext, personConversations, personLine } from "./personContext";
 import { personForAddress } from "./personLookup";
-import { SUGGESTION_PRECOMPUTE } from "./suggestions";
 import { unreadOf, withConversationState } from "./views";
 
 /**
@@ -33,6 +32,8 @@ export const PERSON_SUMMARY = {
   maxChars: 8_000,
   /** Open threads the header lists. */
   threads: 6,
+  /** A stopped AI process never says so; require a recent heartbeat before queuing rebuilds. */
+  aiFreshMs: 3 * 60_000,
 } as const;
 
 const dueRef = makeFunctionReference<"mutation", { personId: Id<"people"> }, null>("comma/personSummaries:due");
@@ -89,7 +90,7 @@ export const due = internalMutation({
     if (!person || person.merged_into) return null;
     const ai = await aiExecutorStatus(ctx);
     // A stopped AI process never says so; queued rebuilds would pile up for its return.
-    if (!ai?.connected || !ai.capabilities.suggestions || ai.lastSeenAt < Date.now() - SUGGESTION_PRECOMPUTE.aiFreshMs) return null;
+    if (!ai?.connected || ai.lastSeenAt < Date.now() - PERSON_SUMMARY.aiFreshMs) return null;
     if (!row.conversationId || !await ctx.db.get(row.conversationId)) return null;
     await enqueueCommand(ctx, { clientKey: `personSummary:${personId}:${row.dueAt}`, conversationId: row.conversationId, payload: { kind: "personSummary", personId } });
     return null;

@@ -114,7 +114,7 @@ test("stop() during in-flight account startup prevents background modules from s
   const origPost = deps.ingest.post.bind(deps.ingest);
   deps.ingest.post = (async (kind: Parameters<typeof origPost>[0], body: Parameters<typeof origPost>[1]) => {
     if (kind === "account") return new Promise((resolve) => { releaseAccount = resolve as (id: string) => void; });
-    return origPost(kind, body);
+    return origPost(kind, body as never);
   }) as typeof deps.ingest.post;
   const bridge = startBridge({ ...deps, config });
   await Bun.sleep(5);
