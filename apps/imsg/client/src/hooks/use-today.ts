@@ -10,11 +10,9 @@ import { shouldUseCopy, useCopyFollow, useCopyStatus } from "@/lib/copy-start";
 import { inLens, regularSenders } from "@/lib/mail-lens";
 import { sameList, sharedBy, withOlder } from "@/lib/same-rows";
 import { toTodayView, type TodayMode, type TodayView } from "@/lib/today";
-import { useConnection } from "./use-connection";
 import { useLatest } from "./use-latest";
 import {
   getCachedTodayRow,
-  isTodaySnapshotHydrated,
   noteTodaySnapshot,
   subscribeTodaySnapshot,
 } from "@/lib/today-snapshot";
@@ -71,21 +69,8 @@ export function TodayProvider({ children }: { readonly children: ReactNode }) {
   "use no memo";
   const { day, start } = useTodayWindow();
   const liveRow = useQuery(todayApi.get, { day });
-  const { isAuthenticated } = useConvexAuth();
-  const copyStatus = useCopyStatus();
-  // Unreachable server fallback for a brand-new day with no cached row yet:
-  // - Avoids flashing chronological order on a normal online cold boot while the WebSocket connects (~150 ms).
-  // - Never hangs on SkeletonList when offline, after a disconnect, on retry failure, or when the device copy
-  //   is already ready from disk while unauthenticated/disconnected.
-  const serverUnavailable = useConnection(({ isWebSocketConnected, hasEverConnected, connectionRetries }) =>
-    (typeof navigator !== "undefined" && navigator.onLine === false)
-    || (!isWebSocketConnected && (hasEverConnected || connectionRetries > 0 || (copyStatus.filled && !isAuthenticated))));
-  // Use the sealed local snapshot immediately on boot (covering both a cached ranking and `{ day, row: null }`),
-  // upgrading to live Convex when it lands.
-  const readSaved = () => {
-    const saved = getCachedTodayRow(day);
-    return saved === undefined && serverUnavailable && isTodaySnapshotHydrated() ? null : saved;
-  };
+  // The ranking saved here, until the server's lands. Without one Today shows the newest first, as without a saved list.
+  const readSaved = () => getCachedTodayRow(day);
   const savedRow = useSyncExternalStore(subscribeTodaySnapshot, readSaved, readSaved);
   const effectiveRow = liveRow !== undefined ? liveRow : savedRow;
   const view = useMemo(() => {

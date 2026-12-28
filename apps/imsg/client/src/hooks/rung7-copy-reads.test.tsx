@@ -411,7 +411,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     }
   });
 
-  test("cached Today snapshot paints prioritized order immediately with no chronological flash", async () => {
+  test("a saved Today ranking orders the list before Convex answers, and without one the list still shows at once", async () => {
     const { day, start } = todayWindow(Date.now());
     const olderHighPriority = {
       conversationId: "c-high" as ConversationId,
@@ -438,9 +438,10 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
       lastMessage: { guid: "m-low", text: "fyi", dateCreated: start + 9000, isFromMe: false, senderName: "Newer Low Priority", hasAttachments: false },
     } as ChatSummary;
 
-    // 1. Before either cache or Convex answers (view === undefined): planToday must NOT flash chronological fallback
+    // 1. No ranking saved and none from Convex yet (view === undefined): the conversations show at once, newest first.
     const pendingPlan = planToday(undefined, [newerLowPriority, olderHighPriority], { held: null, now: start + 10_000 });
-    expect(pendingPlan.sections).toEqual([]);
+    expect(pendingPlan.mode).toBe("fallback");
+    expect(pendingPlan.sections.flatMap((s) => s.rows.map((r) => r.chat.conversationId as string))).toEqual(["c-low", "c-high"]);
 
     // 2. With a sealed cached Today row for today, TodayProvider yields prioritized queue while live todayApi.get is still undefined
     const cachedTodayRow: NonNullable<TodayGetRow> = {
@@ -504,7 +505,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     }
   });
 
-  test("persists null Today snapshot and renders fallback immediately offline without hanging on SkeletonList", async () => {
+  test("without a ranking, saved as none or not saved, Today shows its conversations offline too", async () => {
     const { day, start } = todayWindow(Date.now());
     const chat = {
       conversationId: "c-only" as ConversationId,
@@ -565,7 +566,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
       mounted1.unmount();
     }
 
-    // 3. Cold offline with NO cached row and navigator.onLine === true while Convex WS is disconnected/retrying -> resolves null, never hangs.
+    // 3. Cold offline with no saved row: the ranking stays unknown, and the conversations show all the same.
     setTodaySnapshotStorageForTests(makeMemoryStorage({}));
     const convexUnreachable = makeFakeConvex({ isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 1 });
     let seenUnreachable!: ReturnType<typeof useToday>;
@@ -585,7 +586,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
         await Promise.resolve();
         await Promise.resolve();
       });
-      expect(seenUnreachable.view).toBeNull();
+      expect(seenUnreachable.view).toBeUndefined();
       const plan2 = planToday(seenUnreachable.view, [chat], { held: null, now: start + 10_000 });
       expect(plan2.mode).toBe("fallback");
       expect(plan2.sections.flatMap((s) => s.rows.map((r) => r.chat.conversationId as string))).toEqual(["c-only"]);

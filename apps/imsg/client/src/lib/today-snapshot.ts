@@ -22,7 +22,6 @@ function withStorage<Value>(run: (storage: TodaySnapshotStorage) => Promise<Valu
 }
 
 let cached: StoredTodaySnapshot | null = null;
-let hydrated = false;
 let hydrating: Promise<void> | null = null;
 let lastWrittenJson: string | null = null;
 /** The copy erased itself and hasn't filled since, so this device may have lost access and saves no ranking. */
@@ -49,10 +48,7 @@ export function hydrateTodaySnapshot(): Promise<void> {
     })
     // Unreadable or corrupt, it counts as nothing saved, and Today waits for the server.
     .catch(() => undefined)
-    .finally(() => {
-      hydrated = true;
-      notify();
-    });
+    .finally(notify);
 }
 
 export function subscribeTodaySnapshot(listener: () => void): () => void {
@@ -65,10 +61,6 @@ export function subscribeTodaySnapshot(listener: () => void): () => void {
 
 export function getCachedTodayRow(day: string): TodayGetRow | undefined {
   return cached?.day === day ? cached.row : undefined;
-}
-
-export function isTodaySnapshotHydrated(): boolean {
-  return hydrated;
 }
 
 /**
@@ -102,7 +94,6 @@ export function keepTodaySnapshot(): void {
 export function setTodaySnapshotStorageForTests(next: TodaySnapshotStorage | null): void {
   storageOverride = next;
   cached = null;
-  hydrated = false;
   hydrating = null;
   lastWrittenJson = null;
   erased = false;

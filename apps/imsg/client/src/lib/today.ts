@@ -201,8 +201,6 @@ export function planToday(
   chats: readonly ChatSummary[],
   opts: { held: ConversationId | null; heldSection?: TodaySectionKey; now?: number },
 ): TodayPlan {
-  // Neither the local Today snapshot nor live Convex has answered yet: never flash chronological fallback order.
-  if (view === undefined) chats = [];
   const now = opts.now ?? Date.now();
   const settled = view ? chats.filter((chat) => chat.conversationId !== undefined && view.cleared.has(chat.conversationId) && matchesFilters(chat, "all", "known")).length : 0;
   const queue = view?.queue;
