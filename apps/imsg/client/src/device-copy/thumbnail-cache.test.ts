@@ -17,7 +17,6 @@ import { webCipher } from "./web-storage";
 import {
   setLoadedThumbnailCacheForTests,
   useCachedThumbnail,
-  type ThumbnailSourceInput,
 } from "@/hooks/use-cached-thumbnail";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -514,8 +513,8 @@ describe("thumbnail-cache", () => {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { value: true, configurable: true, writable: true });
 
     const seen: Record<string, string | null> = {};
-    function Probe({ id, att, date }: { id: string; att: ThumbnailSourceInput; date: number }) {
-      seen[id] = useCachedThumbnail(att, 260, date);
+    function Probe({ id, att, date }: { id: string; att: Parameters<typeof useCachedThumbnail>[0]; date: number }) {
+      seen[id] = useCachedThumbnail(att, date);
       return null;
     }
 
