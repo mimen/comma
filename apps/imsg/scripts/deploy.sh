@@ -99,7 +99,9 @@ fi
 printf '== Installing deps ==\n'
 bun install --frozen-lockfile
 bun install --frozen-lockfile --cwd apps/imsg
-bun install --frozen-lockfile --cwd apps/imsg/client
+# Expo builds the iPhone app with this Bun, and CI tests with it. Another version applies the app's patch with one byte more:
+# the iPhone app then looks changed, gets no update, and every deploy starts a build that fails.
+bunx bun@1.3.14 install --frozen-lockfile --cwd apps/imsg/client
 bun install --frozen-lockfile --cwd apps/imsg/desktop
 
 # Expo generates route definitions only while its resident server is running.
