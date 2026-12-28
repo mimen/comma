@@ -90,11 +90,11 @@ export function conversationSearchReducer(
 /** Where "No results" would sound as if the message didn't exist, and nobody has looked. */
 export const CANT_SEARCH = "Can't search right now";
 
-/** What the list says when nothing in it matches. Null while messages are still being searched. */
-export function emptySearchText(deepSearch: DeepSearchState, offline: boolean): string | null {
+/** What a list says when nothing in it matches. Null while messages are still being searched. */
+export function emptySearchText(deepSearch: DeepSearchState, offline: boolean, nothing = "No conversations"): string | null {
   if (deepSearch.kind === "failed") return CANT_SEARCH;
   if (deepSearch.kind === "pending") return deepSearch.asksServer && offline ? CANT_SEARCH : null;
-  return "No conversations";
+  return nothing;
 }
 
 const NO_MATCHES: ReadonlySet<ConversationId> = new Set();

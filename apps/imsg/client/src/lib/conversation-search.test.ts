@@ -107,6 +107,9 @@ describe("emptySearchText", () => {
   test("says that it can't search when nobody can look", () => {
     expect(emptySearchText({ kind: "pending", query, asksServer: true }, true)).toBe(CANT_SEARCH);
     expect(emptySearchText({ kind: "failed", query }, false)).toBe(CANT_SEARCH);
+    expect(emptySearchText({ kind: "failed", query }, false, "No matches.")).toBe(CANT_SEARCH);
+    expect(emptySearchText({ kind: "pending", query, asksServer: false }, true, "No matches.")).toBeNull();
+    expect(emptySearchText({ kind: "ready", query, conversations: new Set() }, true, "No matches.")).toBe("No matches.");
   });
 });
 

@@ -47,6 +47,7 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   mock.module("@hugeicons/react-native", () => ({ HugeiconsIcon: nothing }));
   mock.module("@/hooks/use-theme", () => ({ useTheme: () => new Proxy({}, { get: () => "#000000" }) }));
   mock.module("@/hooks/use-layout-mode", () => ({ useLayoutMode: () => ({ wide: true }) }));
+  mock.module("@/hooks/use-offline", () => ({ useOffline: () => false }));
   mock.module("@/hooks/use-agent", () => ({ useAgentEnabled: () => false }));
   mock.module("@/hooks/use-chat-directory", () => ({ useConversation: () => null }));
   mock.module("@/hooks/use-today", () => ({ useToday: () => ({ regularSenders: new Set() }) }));

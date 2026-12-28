@@ -6,6 +6,7 @@ const CANT = "Can't search right now";
 const WORDS = "zanzibar";
 const listSearch = (page: Page) => page.getByLabel("Search conversations and messages");
 const palette = (page: Page) => page.getByRole("combobox", { name: "Search or jump to" });
+const mailSearch = (page: Page) => page.getByRole("textbox", { name: "Search mail" });
 const screenSearch = (page: Page) => page.getByPlaceholder("Search contacts and messages…");
 
 /** Holds back every message search until `release` runs. */
@@ -78,5 +79,35 @@ for (const [size, viewport] of Object.entries({ phone: { width: 390, height: 844
     await screenSearch(page).fill(`${WORDS}s`);
     await expect(page.getByText(/No results/)).toBeVisible();
     await shot(page, `search-none-${size}`);
+  });
+
+  test(`Mail's field says nothing until it knows, and that it can't search when nobody can (${size})`, async ({ page, context }) => {
+    await page.setViewportSize(viewport);
+    const release = await holdSearches(page);
+    await page.goto("/mail");
+    const list = page.getByTestId("mail-list");
+    await expect(list.getByTestId("mail-row").first()).toBeVisible();
+    await mailSearch(page).fill(WORDS);
+    await expect(list.getByTestId("mail-row")).toHaveCount(0);
+    await page.waitForTimeout(600);
+    await expect(list.getByText("No matches.")).toHaveCount(0);
+    await expect(list.getByText(CANT)).toHaveCount(0);
+    await shot(page, `mail-looking-${size}`);
+    release();
+    await expect(list.getByText("No matches.")).toBeVisible();
+    await shot(page, `mail-none-${size}`);
+
+    await context.setOffline(true);
+    await mailSearch(page).fill(`${WORDS}s`);
+    await expect(list.getByText(CANT)).toBeVisible();
+    await expect(list.getByText("No matches.")).toHaveCount(0);
+    await shot(page, `mail-cant-${size}`);
+    // What is loaded is still found by its sender or subject.
+    await mailSearch(page).fill("Sam");
+    await expect(list.getByTestId("mail-row").first()).toBeVisible();
+    await expect(list.getByText(CANT)).toHaveCount(0);
+    await context.setOffline(false);
+    await mailSearch(page).fill(WORDS);
+    await expect(list.getByText("No matches.")).toBeVisible();
   });
 }
