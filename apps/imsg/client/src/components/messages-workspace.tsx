@@ -486,14 +486,14 @@ export function MessagesWorkspace({
           />
         ) : selected ? (
           <ThreadEnter key={selected.conversationId + (jumpTarget?.guid ?? "")} animate={selected.conversationId === advanced?.conversationId}>
-            {selected.route.platform === "gmail" ? <EmailReader conversationId={selected.conversationId} /> : selected.thread?.parentId ? (
+            {selected.route.platform === "gmail" ? <EmailReader conversationId={selected.conversationId} active={active} /> : selected.thread?.parentId ? (
               <ThreadBeside
                 thread={selected}
                 parentId={selected.thread.parentId}
                 jumpTarget={jumpTarget}
                 lensLabel={desktopInboxTitle({ state, type })}
                 previewOnly={selectionIntent === "preview"}
-                toastActive={active}
+                active={active}
                 onClose={openChat}
               />
             ) : <ThreadView
@@ -504,7 +504,7 @@ export function MessagesWorkspace({
               lensLabel={desktopInboxTitle({ state, type })}
               previewOnly={selectionIntent === "preview"}
               advancedFrom={selected.conversationId === advanced?.conversationId ? advanced.from : undefined}
-              toastActive={active}
+              active={active}
             />}
             <UnknownSenderBanner key={selected.conversationId} chat={selected} />
           </ThreadEnter>

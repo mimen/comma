@@ -35,12 +35,9 @@ export function webStore(): Storage | undefined {
 }
 
 export function parseChatSnapshot(raw: string | null): ChatSummary[] | null {
-  if (!raw) return null;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || !("version" in parsed) || parsed.version !== VERSION
-      || !("chats" in parsed) || !Array.isArray(parsed.chats)) return null;
-    return parsed.chats as ChatSummary[];
+    const parsed = JSON.parse(raw ?? "null") as { version?: unknown; chats?: unknown } | null;
+    return parsed?.version === VERSION && Array.isArray(parsed.chats) ? parsed.chats as ChatSummary[] : null;
   } catch {
     return null;
   }
@@ -64,14 +61,15 @@ export function writeChatSnapshot(store: Store | undefined, chats: readonly Chat
   }
 }
 
-type SealedItemStore = {
+export type SealedItemStore = {
   getItem: (name: string) => Promise<string | null>;
   setItem: (name: string, value: string) => Promise<void>;
   removeItem: (name: string) => Promise<void>;
 };
 
 let sealedStore: Promise<SealedItemStore> | null = null;
-function openSealedSnapshot(): Promise<SealedItemStore> {
+/** Where the list and Today's ranking are kept, sealed. Its code loads with the first read. */
+export function openSealedSnapshot(): Promise<SealedItemStore> {
   return sealedStore ??= Promise.all([
     import("@react-native-async-storage/async-storage"),
     import("./sealed-items"),
@@ -155,16 +153,4 @@ export function forgetChatSnapshot(): Promise<void> {
 /** The copy has filled again: the server answers this device, so its list may be saved. */
 export function keepChatSnapshot(): void {
   erased = false;
-}
-
-/**
- * The list while live pages are still arriving: every live row, then the snapshot's rows older than
- * the oldest live one. Without the tail, the first live page (25 rows) replaces up to 300 snapshot
- * rows and lens counts drop, then climb back page by page.
- */
-export function bridgeSnapshot(live: readonly ChatSummary[], snapshot: readonly ChatSummary[]): ChatSummary[] {
-  if (live.length === 0) return [...snapshot];
-  const seen = new Set(live.map((chat) => chat.conversationId));
-  const oldest = Math.min(...live.map((chat) => chat.lastMessage?.dateCreated ?? 0));
-  return [...live, ...snapshot.filter((chat) => !seen.has(chat.conversationId) && (chat.lastMessage?.dateCreated ?? 0) < oldest)];
 }

@@ -16,7 +16,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
   }, 60_000);
 } else {
-  mock.module("react-native", () => ({ Platform: { OS: "web" } }));
+  mock.module("react-native", () => ({ Platform: { OS: "web" }, AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
   mock.module("@/lib/toast", () => ({ showToast: () => undefined }));
   const { JSDOM } = await import("jsdom");
   const { createElement, memo, Profiler } = await import("react");
@@ -31,6 +31,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
 
   const dom = new JSDOM("<div id='root'></div>", { pretendToBeVisual: true });
   Object.assign(globalThis, { window: dom.window, document: dom.window.document });
+  dom.window.document.hasFocus = () => true;
 
   /** How often each step ran over the whole list, and how many rows were turned into summaries. */
   const ran: Record<string, number> = {};
@@ -106,6 +107,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   /** The copy hands over rows as link.ts does: a row it already gave stays the same object. */
   const held = new Map<string, { text: string; row: unknown }>();
   let tell: ((answer: Answer) => void) | null = null;
+  let tellMail: ((answer: Answer) => void) | null = null;
   const status: CopyStatus = { loaded: true, filled: true, caughtUp: true };
   const link: CopyLink = {
     ask: async () => ({ value: null, complete: false }), act: async () => null, status: () => status, onStatus: () => () => undefined,
@@ -115,19 +117,27 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
           rows: messagesOf(question.conversationId).slice(0, question.count).map((message, n) => n === 3 && wrong.thread === question.conversationId ? { ...message, text: "an old text" } : message) })) as unknown }), 0);
         return () => clearTimeout(timer);
       }
+      if (question.ask === "emailThreads") {
+        tellMail = onAnswer;
+        return () => { tellMail = null; };
+      }
       if (question.ask !== "conversations") return () => undefined;
       tell = onAnswer;
       return () => { tell = null; };
     },
   };
-  const copyAnswers = () => tell?.({ complete: true, value: rows.map((row) => {
+  const copyRow = (row: Record<string, unknown>) => {
     const text = JSON.stringify(wrong.row === row._id ? { ...row, displayName: "an old name" } : row);
     const known = held.get(row._id as string);
     if (known?.text === text) return known.row;
     const fresh = JSON.parse(text) as unknown;
     held.set(row._id as string, { text, row: fresh });
     return fresh;
-  }) });
+  };
+  const copyAnswers = () => {
+    tell?.({ complete: true, value: rows.map(copyRow) });
+    tellMail?.({ complete: true, value: emails.map(copyRow) });
+  };
 
   const { createCopyRuntime } = await import("@/device-copy/boot");
   const { createSideBySide } = await import("@/device-copy/side-by-side");
@@ -144,7 +154,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   let lists = 0;
   let lastList: ChatSummary[] = [];
   let shown: ChatSummary[] = [];
-  let today: Pick<ReturnType<typeof useToday>, "mail" | "regularSenders"> = { mail: [], regularSenders: new Set() };
+  let today!: ReturnType<typeof useToday>;
   const names = new Set<string>();
   const drawnRows = new Set<string>();
   const Row = memo(function Row({ chat }: { chat: ChatSummary }) {
@@ -229,6 +239,10 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
       emails = next;
       server.push();
       await quiet();
+      const live = today;
+      copyAnswers();
+      await quiet();
+      expect(today, "the copy says what the server did").toBe(live);
       return { mail: today.mail.map((chat) => `${chat.displayName}${chat.flags.unread ? ", unread" : ""}`), regular: [...today.regularSenders] };
     };
     const [one, two, three, ann, bob] = emails as [typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0]];
@@ -237,7 +251,12 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect(await change([email(5, "cat"), one, two, three, ann, bob]), "a new email").toEqual({ mail: ["cat, unread", "ann, unread", "bob, unread"], regular });
     const { unread: _unread, unreadCount: _count, ...rest } = ann;
     const seen = { ...rest, flags: { unresponded: true } };
+    const before = today;
+    await change([email(5, "cat"), one, two, three, ann, bob].map((row) => ({ ...row })));
+    expect(today, "the same threads again").toBe(before);
     expect(await change([one, two, three, seen, bob]), "a read, and an archive").toEqual({ mail: ["ann", "bob, unread"], regular });
+    expect(today.emailThreads.map((row) => row.flags?.unread ?? false), "and in Mail").toEqual([true, true, true, false, true]);
+    expect(today.emailThreads.filter((row) => before.emailThreads.includes(row)), "every other thread as it was").toHaveLength(4);
     expect(await change([one, two, three, { ...seen, displayName: "Ann Lee" }, bob]), "a sender's name").toEqual({ mail: ["Ann Lee", "bob, unread"], regular });
     expect(await change([one, two, bob]), "too few from one sender").toEqual({ mail: ["bob, unread"], regular: [] });
     expect(await change([one, two, bob, email(6, "bob"), email(7, "bob")]), "a sender who became a regular").toEqual({ mail: ["bob, unread", "bob, unread", "bob, unread"], regular: ["bob@example.com"] });
