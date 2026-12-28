@@ -4,7 +4,6 @@ import { join, relative } from "node:path";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { VIEWS_VERSION } from "../../apps/imsg/shared/views-version";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -247,14 +246,6 @@ describe("following", () => {
     expect((await me.query(api.comma.copy.follow, {})).version).toBe(0);
     await t.mutation(internal.comma.copy.raiseVersion, {});
     expect((await me.query(api.comma.copy.follow, { after: zero() })).version).toBe(1);
-  });
-
-  test("the terms name the view code here and the copy version, and only for the owner", async () => {
-    const { t, me } = setup();
-    expect(await me.query(api.comma.copy.terms, {})).toEqual({ views: VIEWS_VERSION, version: 0 });
-    await t.mutation(internal.comma.copy.raiseVersion, {});
-    expect((await me.query(api.comma.copy.terms, {})).version).toBe(1);
-    await expect(t.query(api.comma.copy.terms, {})).rejects.toThrow();
   });
 
   test("an account's credentials never leave the server", async () => {

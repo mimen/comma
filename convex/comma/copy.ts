@@ -1,6 +1,5 @@
 import { v, type Infer } from "convex/values";
 
-import { VIEWS_VERSION } from "../../apps/imsg/shared/views-version";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "../_generated/server";
@@ -179,19 +178,9 @@ export const trim = internalMutation({
 });
 
 /**
- * What a device needs to judge a difference between its copy and an answer from here: which view code answers, and the
- * copy version. A page carries its own view code and Convex is pushed apart from it, so the two can differ for a while.
+ * What to do the day a copy is wrong. It makes every device throw its copy away and fill again, and the server answers
+ * the app meanwhile: `bunx convex run --prod comma/copy:raiseVersion`. Each device reads up to 130 MB for it.
  */
-export const terms = query({
-  args: {},
-  returns: v.object({ views: v.string(), version: v.number() }),
-  handler: async (ctx) => {
-    await assertAllowed(ctx);
-    return { views: VIEWS_VERSION, version: await version(ctx) };
-  },
-});
-
-/** Makes every device throw its copy away and fill again, and lets one that fell back to the live queries read its copy again. */
 export const raiseVersion = internalMutation({
   args: {},
   returns: v.number(),
