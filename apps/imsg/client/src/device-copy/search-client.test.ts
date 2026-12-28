@@ -5,7 +5,6 @@ import type { CopyLink } from "./link";
 import type { CopyStatus, Question } from "./port";
 import { SearchIndex, fold } from "./search";
 import {
-  createTurns,
   localDirectoryContacts,
   mergeContacts,
   searchConversationIdsFromCopy,
@@ -13,7 +12,7 @@ import {
   type ServerSearchFallback,
 } from "./search-client";
 import { createSideBySide, LONG_DIFF_MS } from "./side-by-side";
-import { onSearchOutdated, resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
+import { createTurns, onSearchOutdated, resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { messageToMessage, type ConvexSearchMessage } from "@/lib/convex-adapters";
 
 function makeSearchRow(

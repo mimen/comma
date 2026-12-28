@@ -58,6 +58,45 @@ export const useCopyStatus = (): CopyStatus => useSyncExternalStore(subscribeSta
 export const useSideBySideFallenBack = (): boolean =>
   useSyncExternalStore(subscribeState, () => runtime?.isFallenBack() ?? false, () => false);
 
+/** The longest a search waits for the one before it, should that one never be answered. */
+const TURN_AT_MOST_MS = 1_000;
+
+/** Whose turn it is among the searches of one search field. */
+export interface Turns {
+  /** Resolves to true when it is this one's turn, or to false when a newer one has come meanwhile. */
+  take(): Promise<boolean>;
+  done(): void;
+}
+
+/**
+ * One search at a time per search field, and only the newest one waits. Each letter is a search of its own, and reads the
+ * conversations of its hits from the disk. Typed faster than that, the last letter waited for all those before it, whose
+ * answers nobody was going to see.
+ */
+export function createTurns(): Turns {
+  let busy = false;
+  let next: ((isMine: boolean) => void) | null = null;
+  return {
+    take: async () => {
+      if (!busy) return busy = true;
+      next?.(false);
+      return await new Promise((resolve) => {
+        next = resolve;
+        setTimeout(() => {
+          if (next === resolve) next = null;
+          resolve(true);
+        }, TURN_AT_MOST_MS);
+      });
+    },
+    done: () => {
+      const waiting = next;
+      next = null;
+      busy = waiting !== null;
+      waiting?.(true);
+    },
+  };
+}
+
 /**
  * The one way to ask the copy something that is not followed. Null when the server is to be asked instead: the copy isn't
  * ready, can't answer, or lacks something the server has told this page. A search `waits` for that, because the copy has it

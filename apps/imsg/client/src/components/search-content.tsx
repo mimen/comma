@@ -10,14 +10,14 @@ import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-na
 
 import { ListRow } from "./list-row";
 
-import { contactsStillMatching, createTurns, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
+import { contactsStillMatching, localDirectoryContacts, mergeContacts, searchMessagesFromCopy } from "@/device-copy/search-client";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
 import { api, type SearchHit } from "@/lib/api";
 import { CANT_SEARCH } from "@/lib/conversation-search";
-import { onSearchOutdated, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
+import { createTurns, onSearchOutdated, useCopyStatus, useSideBySideFallenBack } from "@/lib/copy-start";
 import { formatListTimestamp } from "@/lib/format";
 import { conversationRoute, selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
