@@ -62,6 +62,8 @@ async function buildChatDb(rows: readonly SimMessage[]): Promise<string> {
   dirs.push(dir);
   const path = join(dir, "chat.db");
   const db = new Database(path);
+  // Without this each row waits for the disk: about 10 seconds in all on a slow one, not 0.2.
+  db.exec("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;");
   db.exec(`CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT);
     CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
     CREATE TABLE message (ROWID INTEGER PRIMARY KEY, date INTEGER, is_from_me INTEGER, is_read INTEGER,
