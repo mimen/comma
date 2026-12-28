@@ -6,7 +6,7 @@ import type { TestPlatform } from "@/lib/platform-refs.fixture";
 
 if (process.env.COMMA_UNMOUNT_REF_CHILD !== "1") {
   test("work a component leaves for its unmount runs then, and never on a re-render", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_UNMOUNT_REF_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

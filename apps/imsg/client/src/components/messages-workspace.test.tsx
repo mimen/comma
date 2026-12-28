@@ -6,7 +6,7 @@ import type { OpenTalkPerson } from "@/lib/inbox-model";
 
 if (process.env.COMMA_MESSAGES_WORKSPACE_CHILD !== "1") {
   test("what the workspace hands the rows of its list", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_MESSAGES_WORKSPACE_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

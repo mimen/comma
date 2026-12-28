@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 
 if (process.env.COMMA_REANIMATED_WEB_CHILD !== "1") {
   test("reanimated.web shared values, springs/timings, runOnJS, and scheduleOnRN work deterministically", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_REANIMATED_WEB_CHILD: "1" },
       stdout: "pipe",

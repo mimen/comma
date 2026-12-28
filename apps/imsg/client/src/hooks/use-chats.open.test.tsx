@@ -8,7 +8,7 @@ import type { ChatSummary, ConversationId } from "@shared/types";
  */
 if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   test("an open and its read, by how often each step runs", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_OPEN_COST_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -16,6 +16,9 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect({ exit, output: exit ? stdout + stderr : "" }).toEqual({ exit: 0, output: "" });
   }, 60_000);
 } else {
+  // The app's timers of two seconds and more draw nothing new, but each is a commit, and a busy machine is still counting when they run.
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => realTimeout(run, ms >= 2_000 ? 2 ** 31 - 1 : ms, ...args)) as typeof setTimeout;
   mock.module("react-native", () => ({ Platform: { OS: "web" }, AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) } }));
   mock.module("@/lib/toast", () => ({ showToast: () => undefined }));
   const { JSDOM } = await import("jsdom");

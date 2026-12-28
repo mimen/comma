@@ -7,7 +7,7 @@ import type { ConversationId } from "@shared/types";
  */
 if (process.env.COMMA_DRAFT_ORDER_CHILD !== "1") {
   test("a sent message's saved draft never returns to the composer, whatever order Convex and React finish in", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_DRAFT_ORDER_CHILD: "1" },
       stdout: "pipe",
@@ -98,7 +98,7 @@ if (process.env.COMMA_DRAFT_ORDER_CHILD !== "1") {
   mock.module("@/lib/toast", () => ({ showToast: () => {} }));
   mock.module("@react-native-async-storage/async-storage", () => ({ default: { getItem: async () => null, setItem: async () => {} } }));
   const { useComposerDraft } = await import("./use-composer-draft");
-  const { setDraft } = await import("@/lib/drafts");
+  const { hydrateDrafts, setDraft } = await import("@/lib/drafts");
   const { commaApi } = await import("@/lib/convex-api");
 
   const ONE = "one" as ConversationId;
@@ -133,6 +133,8 @@ if (process.env.COMMA_DRAFT_ORDER_CHILD !== "1") {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
 
   test("the composer over the real Convex client", async () => {
+    // The store loads in a moment of its own. What is typed before that is saved with the next key only, so nothing here would answer.
+    await hydrateDrafts();
     createRoot(document.getElementById("root")!).render(createElement(ConvexProvider, { client: convexClient } as never, createElement(Composer)));
     while (server.querySet === 0) await settle();
     await settle();

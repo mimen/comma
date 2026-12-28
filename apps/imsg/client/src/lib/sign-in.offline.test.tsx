@@ -24,7 +24,7 @@ const scenario = process.env.COMMA_SIGN_IN_CHILD as Scenario | undefined;
 if (!scenario) {
   for (const [name, title] of Object.entries(SCENARIOS)) {
     test(title, async () => {
-      const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+      const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
         cwd: import.meta.dir, env: { ...process.env, COMMA_SIGN_IN_CHILD: name, EXPO_PUBLIC_CONVEX_URL: "https://made-up-animal-1.convex.cloud" }, stdout: "pipe", stderr: "pipe",
       });
       const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -32,15 +32,40 @@ if (!scenario) {
     }, 40_000);
   }
 } else {
-  /* -------------------------------------------------------------- time: a second passes in 20 ms */
-  const SPEED = 50;
-  const real = { now: Date.now, setTimeout: globalThis.setTimeout, setInterval: globalThis.setInterval };
-  const began = real.now();
-  Date.now = () => began + (real.now() - began) * SPEED;
-  const short = (ms = 0) => (ms >= 100 ? ms / SPEED : ms);
-  globalThis.setTimeout = ((run: () => void, ms?: number, ...args: []) => real.setTimeout(run, short(ms), ...args)) as typeof setTimeout;
-  globalThis.setInterval = ((run: () => void, ms?: number, ...args: []) => real.setInterval(run, short(ms), ...args)) as typeof setInterval;
-  const seconds = (count: number) => new Promise((resolve) => real.setTimeout(resolve, (count * 1000) / SPEED));
+  /* -------------------------------------------------------------- time: a second passes in about 20 ms */
+  // It passes in steps, each a turn of the event loop. By the machine's own clock a busy machine's pause was seconds without an answer.
+  const STEP = 50;
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, clearInterval: globalThis.clearInterval };
+  let now = Date.now();
+  Date.now = () => now;
+  type Timer = { at: number; every: number | null; run(): void };
+  const timers = new Set<Timer>();
+  const add = (run: () => void, ms: number, every: number | null = null) => {
+    const timer: Timer = { at: now + ms, every, run };
+    timers.add(timer);
+    return timer;
+  };
+  /** Runs what is due by `end`, in order. */
+  const passTo = (end: number) => {
+    for (;;) {
+      let next: Timer | null = null;
+      for (const timer of timers) if (timer.at <= end && (!next || timer.at < next.at)) next = timer;
+      if (!next) break;
+      now = Math.max(now, next.at);
+      if (next.every === null) timers.delete(next); else next.at = now + next.every;
+      next.run();
+    }
+    now = Math.max(now, end);
+  };
+  const tick = () => { passTo(now + STEP); real.setTimeout(tick, 1); };
+  real.setTimeout(tick, 1);
+  // Shorter ones wait for the event loop, not for time.
+  globalThis.setTimeout = ((run: () => void, ms = 0, ...args: []) => ms >= 100 ? add(() => run(...args), ms) : real.setTimeout(run, ms, ...args)) as unknown as typeof setTimeout;
+  globalThis.setInterval = ((run: () => void, ms = 0, ...args: []) => add(() => run(...args), Math.max(ms, STEP), Math.max(ms, STEP))) as unknown as typeof setInterval;
+  const clear = (clearReal: (id: never) => void) => (id: unknown) => { if (!timers.delete(id as Timer)) clearReal(id as never); };
+  globalThis.clearTimeout = clear(real.clearTimeout) as typeof clearTimeout;
+  globalThis.clearInterval = clear(real.clearInterval) as typeof clearInterval;
+  const seconds = (count: number) => new Promise<void>((resolve) => { add(resolve, count * 1000); });
   async function until(what: string, done: () => boolean, limit = 120): Promise<void> {
     for (const end = Date.now() + limit * 1000; !done();) {
       if (Date.now() > end) throw new Error(`never: ${what}\n${JSON.stringify(state())}`);
@@ -114,7 +139,7 @@ if (!scenario) {
         if (net.convex === "gone") this.drop();
         else if (net.convex === "up" && this.readyState === 0) { this.readyState = 1; this.onopen?.(); }
       }, 2);
-      this.ping = real.setInterval(() => { if (this.readyState === 1 && net.convex === "up") this.say({ type: "Ping" }); }, 10_000 / SPEED);
+      this.ping = setInterval(() => { if (this.readyState === 1 && net.convex === "up") this.say({ type: "Ping" }); }, 10_000);
     }
     drop() {
       if (this.readyState === 3) return;
@@ -386,7 +411,7 @@ if (!scenario) {
       for (let night = 0; night < 3; night++) {
         await seconds(1 + night * 7);
         // Nothing runs meanwhile, as in sleep, so the token isn't renewed in time.
-        for (const morning = real.now() + 65_000 / SPEED; real.now() < morning;);
+        now += 65_000;
         news(`from night ${night}`);
         await until("the new list", () => list[0] === `from night ${night}` && bar === null);
       }

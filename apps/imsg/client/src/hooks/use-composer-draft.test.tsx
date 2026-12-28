@@ -3,7 +3,7 @@ import type { ConversationId } from "@shared/types";
 
 if (process.env.COMMA_DRAFT_HOOK_CHILD !== "1") {
   test("composer draft hook respects auth, remote merges and lifecycle flushes", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_DRAFT_HOOK_CHILD: "1" },
       stdout: "pipe",

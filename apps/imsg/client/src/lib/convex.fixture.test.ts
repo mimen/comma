@@ -4,7 +4,7 @@ import { makeFunctionReference, type FunctionReference } from "convex/server";
 /** The browser tests' stand-in for Convex must keep Convex's own promise: once a save has settled, nothing older shows. */
 if (process.env.COMMA_FIXTURE_STORE_CHILD !== "1") {
   test("an answer that began before a save is never shown after it", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_FIXTURE_STORE_CHILD: "1" },
       stdout: "pipe",

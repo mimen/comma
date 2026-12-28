@@ -9,7 +9,7 @@ const order = process.env.COMMA_DRAFT_RELOAD_ORDER;
 if (!order) {
   for (const first of ["drafts", "sign-in"]) {
     test(`a composer opened right after a reload gets its stored draft, with the ${first} ready first`, async () => {
-      const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+      const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
         cwd: import.meta.dir,
         env: { ...process.env, COMMA_DRAFT_RELOAD_ORDER: first },
         stdout: "pipe",

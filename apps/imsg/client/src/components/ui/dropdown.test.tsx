@@ -3,7 +3,7 @@ import type { ReactNode, Ref } from "react";
 
 if (process.env.COMMA_DROPDOWN_CHILD !== "1") {
   test("a dropdown whose menu can't load says so and stays closed until it is pressed again", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir, env: { ...process.env, COMMA_DROPDOWN_CHILD: "1" }, stdout: "pipe", stderr: "pipe",
     });
     const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

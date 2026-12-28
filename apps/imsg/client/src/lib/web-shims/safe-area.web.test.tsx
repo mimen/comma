@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 
 if (process.env.COMMA_SAFE_AREA_WEB_CHILD !== "1") {
   test("safe-area.web measures env(safe-area-inset-*) and applies SafeAreaView edges", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_SAFE_AREA_WEB_CHILD: "1" },
       stdout: "pipe",

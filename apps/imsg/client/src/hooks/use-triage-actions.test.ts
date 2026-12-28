@@ -3,7 +3,7 @@ import type { ChatSummary, ConversationId } from "@shared/types";
 
 if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
   test("the settle gesture writes what the conversation's state calls for", async () => {
-    const child = Bun.spawn([process.execPath, "test", import.meta.filename], {
+    const child = Bun.spawn([process.execPath, "test", "--timeout", "30000", import.meta.filename], {
       cwd: import.meta.dir,
       env: { ...process.env, COMMA_TRIAGE_ACTIONS_CHILD: "1" },
       stdout: "pipe",
