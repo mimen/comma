@@ -498,7 +498,7 @@ The Opus reduce is one long-running conversation, not a fresh call each time. **
 
 - `id`, minted by each fresh build, and `startedAt`, that build's snapshot;
 - `snapshotAt` and `day`, the latest accepted turn's snapshot and LA day; `snapshotAt` equals the Convex queue's;
-- `arrivalsSince`, the watermark for threads new to the session (see fresh below);
+- `arrivalsSince`, the watermark for threads new to the session, and `seenCandidates`, the candidates at the latest snapshot (see fresh below);
 - `system`, frozen at the fresh build so the cached prefix survives, and `turns`, each user prompt and the raw model answer as JSON, refs intact;
 - `tokens`, the latest accepted call's input plus output tokens, which is the session's size;
 - `threads`, every open thread the session has read, by `conversationId`, with its ref, `lastMessageAt`, state and anchor;
@@ -508,7 +508,7 @@ The Convex queue carries `session: { id, startedAt, updates }`. `todayClaim` giv
 
 **What an Update reads** (`planUpdate`, pure):
 
-- **fresh:** a known thread whose `lastMessageAt` grew or whose state changed, and an unknown thread newer than the session's `arrivalsSince`. Newest first, at most 100. `arrivalsSince` follows the snapshot, but holds still after an Update that cut fresh at the cap, so arrivals past the cap are still arrivals next time instead of falling behind the snapshot unread.
+- **fresh:** a known thread whose `lastMessageAt` grew or whose state changed, and an unknown thread that is newer than the session's `arrivalsSince` or was not in `seenCandidates`. Newest first, at most 100. `arrivalsSince` follows the snapshot, but holds still after an Update that cut fresh at the cap, so arrivals past the cap are still arrivals next time instead of falling behind the snapshot unread. Threads cut at the cap also stay out of `seenCandidates`.
 - **gone:** the refs of known threads that are no longer candidates: settled, replied to, aged out, or cleared. They leave `threads` when the turn is accepted, and one that comes back later is new, with a new ref.
 - **open:** the latest queue's items still in the state they were picked in, which is when the client still ranks them. A pick Milad replied to is a Waiting candidate now and frees its slot. **room** is 50 minus open.
 - **deeper:** unknown Needs you threads that are not fresh, in the fresh build's rotation order (least recently read first, then newest). There are 3 per slot of room, at least 30 on a new day, and at most 90. The new-day floor keeps the backlog rotating every morning even when nothing was cleared.

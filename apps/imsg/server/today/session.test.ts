@@ -46,9 +46,9 @@ describe("planUpdate", () => {
     const plan = planUpdate(session(), list, new Map(), false);
     expect(plan.fresh).toHaveLength(100);
     expect(plan.fresh[0]?.conversationId).toBe("conv119" as ConversationId);
-    expect(plan.freshCut).toBe(true);
+    expect(plan.cut).toHaveLength(20);
     expect(plan.deeper, "news past the cap is not backlog").toEqual([]);
-    expect(planUpdate(session(), list.slice(0, 100), new Map(), false).freshCut).toBe(false);
+    expect(planUpdate(session(), list.slice(0, 100), new Map(), false).cut).toEqual([]);
   });
 
   test("a newly appeared candidate older than arrivalsSince is fresh when seenCandidates is tracked", () => {

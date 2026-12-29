@@ -389,6 +389,21 @@ describe("buildToday as an Update", () => {
     expect(store.getTodaySession("s1")?.arrivalsSince, "the watermark moves once nothing is left").toBe(NOW + 1);
   });
 
+  test("reopened threads past the fresh cap are read by the next Update, though their last message is old", async () => {
+    const seenCandidates = ["conv1", "conv2", "conv3", "conv6"];
+    // Back since the last Update with no new message, so older than every arrival.
+    const reopened = Array.from({ length: 5 }, (_, n) => at1(300 + n, "waiting", 100 + n));
+    const arrivals = Array.from({ length: 100 }, (_, n) => ({ ...candidate(100 + n, "waiting"), lastMessageAt: at(1.5) + n }));
+    const store = new OverlayDb(":memory:");
+    store.setTodaySession(stored({ seenCandidates }));
+    const unread = () => reopened.filter((c) => !store.todayReadAt().has(c.conversationId)).length;
+    (await buildToday(fakes([...list, ...arrivals, ...reopened], answer, { store }).deps, update)).accept();
+    expect(unread(), "the cap cut them").toBe(5);
+    const next = { ...update, attempt: 3, startedAt: NOW + 1, basis: { sessionId: "s1", snapshotAt: NOW } };
+    (await buildToday(fakes([...list, ...arrivals, ...reopened], answer, { store }).deps, next)).accept();
+    expect(unread()).toBe(0);
+  });
+
   test("on a new day, the turn says so and the session moves to the new day", async () => {
     const { deps, store, reduces } = setup(stored({ day: "2026-10-26" }));
     (await buildToday(deps, update)).accept();

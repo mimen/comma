@@ -52,15 +52,18 @@ export interface TodaySession {
   threads: Record<string, TodaySessionThread>;
   /** The latest accepted queue's conversationIds. */
   items: string[];
-  /** Every candidate conversationId present at the prior snapshot, so sync-lagged or newly reopened threads enter `fresh`. */
+  /**
+   * Every candidate conversationId present at the prior snapshot, so sync-lagged or newly reopened threads enter `fresh`.
+   * Threads cut at the fresh cap are left out, so they still count as news next time.
+   */
   seenCandidates?: string[];
 }
 
 export interface TodayUpdatePlan {
   /** Threads with something new since the session read them, and threads new to it since `arrivalsSince`. */
   fresh: TodayCandidate[];
-  /** More threads had news than the cap; the next Update reads the rest. */
-  freshCut: boolean;
+  /** Threads with news past the cap, left for the next Update. */
+  cut: TodayCandidate[];
   /** To review threads the session never read, to fill the room. */
   deeper: TodayCandidate[];
   /** Refs of known threads that are no longer candidates. */
@@ -93,7 +96,7 @@ export function planUpdate(session: TodaySession, candidates: readonly TodayCand
   const news = candidates.filter(hasNews).sort(newestFirst);
   return {
     fresh: news.slice(0, freshCap),
-    freshCut: news.length > freshCap,
+    cut: news.slice(freshCap),
     deeper: candidates.filter((c) => c.state === "needsYou" && !known(c) && !hasNews(c))
       .sort((a, b) => readAt(a) - readAt(b) || newestFirst(a, b))
       .slice(0, Math.min(Math.max(room * perOpenSlot, newDay ? floor : 0), deeperCap)),

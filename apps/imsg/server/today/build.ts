@@ -288,6 +288,7 @@ async function buildUpdate(deps: TodayBuildDeps, claim: TodayClaim, signal: Abor
   if (!answer.ok) return nothingToAccept({ ok: false, error: FAILURE_COPY[answer.error.kind] });
 
   const current = new Set<string>(candidates.map((c) => c.conversationId));
+  const cut = new Set(plan.cut);
   const threadsNow: Record<string, TodaySessionThread> = {
     ...Object.fromEntries(Object.entries(session.threads).filter(([id]) => current.has(id))),
     ...Object.fromEntries(threads.map((thread) => [thread.candidate.conversationId, sessionThread(thread)])),
@@ -299,12 +300,12 @@ async function buildUpdate(deps: TodayBuildDeps, claim: TodayClaim, signal: Abor
 
   const reply = JSON.stringify(answer.value);
   const next: TodaySession = {
-    ...session, snapshotAt: claim.startedAt, arrivalsSince: plan.freshCut ? session.arrivalsSince : claim.startedAt, day: claim.day,
+    ...session, snapshotAt: claim.startedAt, arrivalsSince: cut.size ? session.arrivalsSince : claim.startedAt, day: claim.day,
     updates: session.updates + 1,
     turns: [...session.turns, { role: "user", content: turn }, { role: "assistant", content: reply }],
     tokens: sizeAfter(answer, () => session.tokens + estimateTokens(turn + reply)), nextRef, threads: threadsNow,
     items: draft.items.map((item) => item.conversationId),
-    seenCandidates: candidates.map((c) => c.conversationId),
+    seenCandidates: candidates.filter((c) => !cut.has(c)).map((c) => c.conversationId),
   };
   deps.log?.(buildLogLine({
     mode: "update", read: { fresh: plan.fresh.length, deeper: plan.deeper.length, gone: plan.gone.length, room: plan.room },
