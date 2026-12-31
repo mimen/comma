@@ -33,7 +33,7 @@ import { rowChip, type RowChip } from "@/lib/row-chip";
 import { RowAge } from "./conversations/row-age";
 import { ROW_SIGNAL_SIZE, UNREAD_DOT_SIZE, rowSignal } from "@/lib/row-signal";
 import { skipToday } from "@/lib/later";
-import { SWIPE_THRESHOLD } from "@/lib/row-swipe";
+import { rememberRelease, SWIPE_THRESHOLD, takeRelease } from "@/lib/row-swipe";
 import { hapticCommit } from "@/lib/haptics";
 import { useWebContextMenu } from "@/lib/use-web-context-menu";
 
@@ -144,11 +144,16 @@ function SwipeableChatRow({
   readonly children: React.ReactNode;
 }): React.JSX.Element {
   const theme = useTheme();
-  const offset = useSharedValue(0);
+  const [releasedAt] = useState(() => (leaving ? takeRelease(chat.conversationId) : 0));
+  const offset = useSharedValue(releasedAt);
   const dragging = useSharedValue(false);
   const toggleRead = (): void => {
     if (chat.flags.unread) markChatRead(chat);
     else markChatUnread(chat);
+  };
+  const committed = (action: () => void) => (): void => {
+    rememberRelease(chat.conversationId, offset.value);
+    action();
   };
   useAnimatedReaction(
     () => Math.abs(offset.value) >= SWIPE_THRESHOLD && dragging.value,
@@ -164,7 +169,10 @@ function SwipeableChatRow({
     if (slidFor.current !== chat.conversationId) {
       slidFor.current = chat.conversationId;
       offset.value = 0;
-    } else if (!leaving) slideHome();
+    } else if (!leaving) {
+      takeRelease(chat.conversationId);
+      slideHome();
+    }
   }, [chat, leaving, slideHome, offset]);
   const skips = today !== undefined && (chat.flags.unresponded || chat.flags.waiting);
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
@@ -186,7 +194,7 @@ function SwipeableChatRow({
           armedFill={theme.swipeSettle}
         />
       ) : null}
-      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={onSettle} onToggleRead={skips ? () => skipToday(chat) : toggleRead}>
+      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={committed(onSettle)} onToggleRead={committed(skips ? () => skipToday(chat) : toggleRead)}>
         <Reanimated.View style={[styles.slide, { backgroundColor: theme.background }, slide]}>{children}</Reanimated.View>
       </RowPan>
     </View>

@@ -39,3 +39,34 @@ test("a phone row swiped right marks the conversation unread, with gesture-handl
   await swipe(page, "Jordan Lee", 200);
   await expect(page.locator('[data-testid="conversation-row"][aria-label^="Jordan Lee, unread,"]')).toHaveCount(1);
 });
+
+test("a phone row swiped away to settle folds where it was let go, and never jumps back to its place first", async ({ desk }) => {
+  const page = desk.page;
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await openView(page, "To review");
+  const row = page.getByTestId("conversation-row").filter({ hasText: "Launch Crew" });
+  await expect(row).toBeVisible();
+  // Every frame, how far left of its place the row sits.
+  await page.evaluate(() => {
+    const slid: number[] = [];
+    (window as unknown as { __slid: number[] }).__slid = slid;
+    const find = () => [...document.querySelectorAll('[data-testid="conversation-row"]')].find((el) => el.getAttribute("aria-label")?.startsWith("Launch Crew"));
+    const rest = find()!.getBoundingClientRect().left;
+    const tick = () => {
+      const el = find();
+      if (el) slid.push(Math.round(rest - el.getBoundingClientRect().left));
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  // The row takes a swipe once the gesture code has loaded and mounted; only the swipe it took counts.
+  await expect(async () => {
+    await page.evaluate(() => { (window as unknown as { __slid: number[] }).__slid.length = 0; });
+    await swipe(page, "Launch Crew", -200);
+    await expect(row).toHaveCount(0, { timeout: 3_000 });
+  }).toPass();
+  const slid = await page.evaluate(() => (window as unknown as { __slid: number[] }).__slid);
+  const furthest = Math.max(...slid);
+  expect(furthest).toBeGreaterThan(100);
+  expect(Math.min(...slid.slice(slid.indexOf(furthest)))).toBeGreaterThan(furthest - 40);
+});
