@@ -24,6 +24,7 @@ import { addParticipantOptimistic, removeParticipantOptimistic, type ChatInfoDat
 import { chatInfoSnapshot, refreshChatInfo, subscribeChatInfo, updateChatInfo } from "@/lib/chat-info-store";
 import { resolveChatInfo } from "@/lib/chat-info-fallback";
 import { contactService } from "@/lib/contact-service";
+import { groupSize } from "@/lib/format";
 import { useAddChatTag, useWhoIs } from "@/lib/identity";
 import { useLightbox } from "@/lib/lightbox";
 import { showToast } from "@/lib/toast";
@@ -262,7 +263,7 @@ export function ChatInfoContent({
             }}
           >
             <Text style={[styles.title, { color: theme.text }]}>
-              {info.isGroup ? info.displayName || `${info.participants.length} people` : peerName ?? "Details"}
+              {info.isGroup ? info.displayName || groupSize(info.participants) : peerName ?? "Details"}
             </Text>
             {crm?.is_favorite && <Ionicons name="star" size={16} color={theme.text} accessibilityLabel="Favorite" />}
             {rename && <Ionicons name="pencil" size={14} color={rename.ok ? theme.icon : theme.disabled} />}

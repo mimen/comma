@@ -12,6 +12,7 @@ import { PROFILES, platformBadge } from "@shared/platform-profile";
 import type { ScheduledItem } from "@/lib/scheduled";
 import { groupScheduled, isNotSent } from "@/lib/scheduled-groups";
 import { convexReason } from "@/lib/messaging-api";
+import { groupSize } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { ChatAvatar, PersonAvatar } from "./avatar";
 import { TriageGeometry } from "@/constants/triage-theme";
@@ -130,7 +131,7 @@ function ScheduledRow({
   const service = item.platform === "imessage" ? platformBadge(chatGuidRoute(item.chatGuid ?? "")).label : PROFILES[item.platform].name;
   const meta = failed
     ? `${service}, was due ${formatScheduledWhen(item.sendAt).replace(/^(Today|Tomorrow),/, (_m, day: string) => day.toLowerCase())}`
-    : item.subject ? `${service}, ${item.subject}` : chat?.isGroup ? `${service}, ${chat.participants.length + 1} people` : service;
+    : item.subject ? `${service}, ${item.subject}` : chat?.isGroup ? `${service}, ${groupSize(chat.participants)}` : service;
   // Web reveals the row actions as a floating group on hover; touch has no
   // hover, so they sit inline under the text instead.
   const hoverActions = Platform.OS === "web";

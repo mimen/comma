@@ -18,6 +18,7 @@ import {
   type HandleRow,
 } from "@/lib/contact-order";
 import { openExternalUrl } from "@/lib/external-link";
+import { groupSize } from "@/lib/format";
 import { type ContactListRow, type Person, useAddHandle, useRenamePerson, useSetPrimaryHandle } from "@/lib/identity";
 import { showToast } from "@/lib/toast";
 import { ChatAvatar, PersonAvatar } from "./avatar";
@@ -508,7 +509,7 @@ function ConversationsSection({ person, chats, onOpen, grouped }: {
           const title = chat.isGroup ? chat.displayName : person.display_name ?? chat.displayName;
           const line = chat.isGroup ? sharedGroupLine(chat, handles) : chat.lastMessage?.text ?? "";
           if (grouped) {
-            const meta = chat.isGroup ? [state.label && `${state.label} ago`, `${chat.participants.length + 1} people`].filter(Boolean).join(", ") : state.label;
+            const meta = chat.isGroup ? [state.label, groupSize(chat.participants)].filter(Boolean).join(", ") : state.label;
             return (
               <Pressable key={chat.conversationId} accessibilityRole="button" accessibilityLabel={`${title}, ${meta}`} onPress={() => onOpen(chat)} style={[styles.hrowGrouped, styles.convGrouped, rowDivider(colors, i === 0)]}>
                 <Text style={[styles.kGrouped, { color: state.yourTurn ? colors.turn : colors.textSecondary }]}>{meta}</Text>

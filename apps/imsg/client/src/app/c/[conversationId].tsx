@@ -23,6 +23,7 @@ import { SourceIcon } from "@/components/service-label";
 import { openAgentPane } from "@/lib/agent-pane";
 import { openThreadSearch } from "@/lib/thread-search";
 import { goBackOrHome } from "@/lib/back-navigation";
+import { groupSize } from "@/lib/format";
 import type { JumpTarget } from "@/hooks/use-messages";
 
 function HeaderTitle({ chat, maxWidth }: { chat: ChatSummary | null | undefined; maxWidth: number }) {
@@ -41,7 +42,7 @@ function HeaderTitle({ chat, maxWidth }: { chat: ChatSummary | null | undefined;
           {chat ? <SourceIcon badge={platformBadge(conversationRoute(chat))} size={14} /> : null}
         </View>
         {chat?.isGroup && !chat.subject && chat.participants.length > 0 && (
-          <Text style={{ color: theme.textSecondary, fontSize: 11 }}>{chat.participants.length} people</Text>
+          <Text style={{ color: theme.textSecondary, fontSize: 11 }}>{groupSize(chat.participants)}</Text>
         )}
         {/* An email thread's second line is its subject. */}
         {(chat?.subject || shownAddress) && (

@@ -80,3 +80,17 @@ test("navigation: an unknown path lands on Today at every width instead of a bla
     await expect(page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first()).toBeVisible();
   }
 });
+
+test("navigation: a phone counts a group's people as the desktop does, on the person page and above the thread", async ({ desk }) => {
+  const page = desk.page;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/person?address=%2B16195550104&name=Maya+Patel");
+  const group = page.getByRole("button", { name: /^Launch Crew, / });
+  await expect(group).toHaveAccessibleName(/^Launch Crew, Your turn (\d+[mhd]|[A-Z][a-z]{2} \d+), 3 people$/);
+  await group.click();
+  await expect(page.getByTestId("thread-view")).toBeVisible();
+  await expect(page.getByText("3 people", { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByTestId("thread-view").getByText("3 people", { exact: true })).toBeVisible();
+});

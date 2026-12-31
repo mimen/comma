@@ -15,7 +15,7 @@ import * as Clipboard from "expo-clipboard";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
 import { api } from "@/lib/api";
-import { formatDayDivider, formatThreadTime, sameDay } from "@/lib/format";
+import { formatDayDivider, formatThreadTime, groupSize, sameDay } from "@/lib/format";
 import { hapticSelect } from "@/lib/haptics";
 import { usePeerTyping } from "@/lib/presence-api";
 import { useActionSheet } from "@/lib/action-sheet";
@@ -865,7 +865,7 @@ const ThreadHeader = memo(function ThreadHeader({ chat, conversationId, isGroup,
         </View>
         {chat.isGroup && chat.participants.length > 0 && !onClose && (
           <Text numberOfLines={1} style={[styles.peopleCount, { color: theme.textTertiary }]}>
-            {chat.participants.length + 1} people
+            {groupSize(chat.participants)}
           </Text>
         )}
       </Pressable>

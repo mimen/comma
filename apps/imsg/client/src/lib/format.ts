@@ -66,3 +66,7 @@ export function initials(name: string): string {
   return (first + last).toUpperCase() || "#";
 }
 
+/** "3 people": everyone in a group. `participants` leaves out the user, who is one of them. */
+export function groupSize(participants: readonly unknown[]): string {
+  return `${participants.length + 1} people`;
+}

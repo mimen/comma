@@ -11,7 +11,7 @@ import { Springs } from "@/constants/springs";
 import { searchMessagesFromCopy } from "@/device-copy/search-client";
 import { api, type SearchHit } from "@/lib/api";
 import { createTurns, isCopyReady, onSearchOutdated } from "@/lib/copy-start";
-import { formatReceiptTime } from "@/lib/format";
+import { formatReceiptTime, groupSize } from "@/lib/format";
 import {
   agentChatsSection,
   buildPaletteSections,
@@ -501,7 +501,7 @@ function PaletteRowContent({ item, needle, age, now, personalMail }: { item: Pal
         item.kind === "group"
           ? item.matchedMember
             ? `Includes ${item.matchedMember}`
-            : `${chat.participants.length} people`
+            : groupSize(chat.participants)
           : "";
       return (
         <>
