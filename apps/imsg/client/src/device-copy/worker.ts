@@ -4,7 +4,8 @@
  */
 import { createDeviceCopy } from "./index";
 import { pageServer } from "./page-server";
-import { openDatabase, webCipher, webStorage, type Database } from "./web-storage";
+import type { Database } from "./reopening";
+import { openDatabase, webCipher, webStorage } from "./web-storage";
 import { rowsOf, type FromWorker, type ToWorker } from "./wire";
 
 const page = self as unknown as { postMessage(message: FromWorker): void; onmessage: ((event: MessageEvent<ToWorker>) => void) | null };
@@ -54,6 +55,7 @@ async function run(key: Uint8Array): Promise<void> {
       const timer = setTimeout(step, ms);
       return () => clearTimeout(timer);
     },
+    photosGone: (guids) => page.postMessage({ type: "photos_gone", guids }),
   });
   const tellStatus = () => page.postMessage({ type: "status", status: copy.status(), place: copy.place() });
   copy.onStatus(tellStatus);

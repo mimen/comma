@@ -10,10 +10,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { Image } from "expo-image";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { router } from "expo-router";
-import { api, attachmentThumbnailUrl } from "@/lib/api";
+import { api } from "@/lib/api";
 import { ContextMenuArea } from "@/components/context-menu-area";
 import { type PopoverAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openDeferMenu } from "@/lib/later";
@@ -42,7 +41,7 @@ import { useGuestLists } from "@/hooks/use-guest-lists";
 import { GuestListRows } from "./guest-list-quick-add";
 import { useQuery } from "convex/react";
 import { mediaApi } from "@/lib/media-api";
-import { MediaUnavailable } from "./media";
+import { GalleryTile } from "./gallery-tile";
 import { CenteredSpinner } from "./empty-state";
 import { ListRow } from "./list-row";
 import { SourceIcon } from "./service-label";
@@ -404,27 +403,15 @@ export function ChatInfoContent({
             {/* Fixed-pixel square tiles from the measured width: aspectRatio +
                 percentage widths stagger under RN-web, so size them explicitly. */}
             <View style={styles.grid} onLayout={(e) => onGridLayout(e.nativeEvent.layout.width)}>
-              {gallery.slice(0, GRID_MAX).map((item, index) => {
-                const thumbnail = attachmentThumbnailUrl(item, tile);
-                return (
-                  <Pressable
-                    key={item.guid}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.isVideo ? `Open video ${index + 1}` : `Open photo ${index + 1}`}
-                    style={[styles.tile, { width: tile, height: tile }]}
-                    onPress={() => openLightbox(gallery, index)}
-                  >
-                    {thumbnail ? <Image source={{ uri: thumbnail }} style={styles.tileImg} contentFit="cover" /> : <MediaUnavailable />}
-                    {item.isVideo && (
-                      // Play badge sits on a fixed dark scrim over media thumbnails:
-                      // theme-invariant by design.
-                      <View style={styles.playBadge}>
-                        <Ionicons name="play" size={14} color="#fff" />
-                      </View>
-                    )}
-                  </Pressable>
-                );
-              })}
+              {gallery.slice(0, GRID_MAX).map((item, index) => (
+                <GalleryTile
+                  key={item.guid}
+                  item={item}
+                  index={index}
+                  tile={tile}
+                  onPress={() => openLightbox(gallery, index)}
+                />
+              ))}
             </View>
           </Section>
         )}
@@ -680,17 +667,4 @@ const styles = StyleSheet.create({
   dangerText: { fontWeight: "500" },
   dangerNote: { marginBottom: 6, marginLeft: 25 },
   grid: { columnGap: GRID_GAP, flexDirection: "row", flexWrap: "wrap", rowGap: GRID_GAP },
-  tile: { borderRadius: 8, overflow: "hidden" },
-  tileImg: { height: "100%", width: "100%" },
-  playBadge: {
-    alignItems: "center",
-    backgroundColor: "rgba(0,0,0,0.5)",
-    borderRadius: 11,
-    bottom: 4,
-    height: 22,
-    justifyContent: "center",
-    position: "absolute",
-    right: 4,
-    width: 22,
-  },
 });
