@@ -9,7 +9,7 @@ const ALLOWED_SUFFIXES = [
   "/client/src/hooks/use-messages.ts",
   "/client/src/hooks/use-message-window.ts",
   "/client/src/hooks/use-email-thread.ts",
-  "/client/src/hooks/use-today.ts",
+  "/client/src/hooks/use-inbox-mail.ts",
   // Core API definitions, adapters, and optimistic state updaters:
   "/client/src/lib/convex-adapters.ts",
   "/client/src/lib/convex-api.ts",

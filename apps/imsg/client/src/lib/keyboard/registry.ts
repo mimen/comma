@@ -31,6 +31,7 @@ export const BINDINGS: readonly KeyBinding[] = [
   // Triage. Editable-safe on purpose: the composer is where the user lives.
   { commandId: "conversation.settle", combo: "mod+e", scope: "global", allowInEditable: true, allowRepeat: false, preventDefault: true },
   { commandId: "conversation.markUnread", combo: "mod+u", scope: "global", allowInEditable: true, allowRepeat: false, preventDefault: true },
+  { commandId: "conversation.pass", combo: "mod+shift+p", scope: "global", allowInEditable: true, allowRepeat: false, preventDefault: true },
   // ⌘Z only outside text fields: the dispatcher listens on the capture phase, so
   // an editable-safe ⌘Z would take text undo away from the composer. ⌘⇧Z works anywhere.
   { commandId: "action.undo", combo: "mod+z", scope: "global", allowInEditable: false, allowRepeat: false, preventDefault: true },

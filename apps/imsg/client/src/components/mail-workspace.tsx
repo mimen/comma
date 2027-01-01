@@ -25,6 +25,7 @@ import { Image } from "expo-image";
 
 import { ChatRow } from "@/components/chat-row";
 import { useDesktopShellContext, useDesktopShellState } from "@/components/desktop-shell-context";
+import { PassButton } from "@/components/conversations/pass-button";
 import { DesktopSplit } from "@/components/desktop-split";
 import { getSavedEmailReply } from "@/lib/email-reply-drafts";
 import { EmailComposer, type ComposerSource, type ComposerStart } from "@/components/email-composer";
@@ -315,6 +316,7 @@ export function MailWorkspace({ wide, active = false }: {
       settleSelected,
       markUnreadSelected,
       deferSelected,
+      passSelected: () => undefined,
       toggleDetails: () => undefined,
       openAgent,
       focusListSearch: () => searchRef.current?.focus(),
@@ -595,6 +597,7 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
                 {glyph(SparklesIcon)}
               </IconButton>
             ) : null}
+            <PassButton conversationId={conversationId} />
             {conversation ? (
               <IconButton label={settled ? "Move to Inbox" : "Archive"} onPress={archive} style={styles.headerIconButton}>
                 {glyph(settled ? ArchiveRestoreIcon : Archive02Icon)}

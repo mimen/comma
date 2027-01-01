@@ -15,6 +15,7 @@ import { useTheme } from "@/hooks/use-theme";
 import { toggleSettleChat } from "@/hooks/use-triage-actions";
 import { ChatAvatar, PersonAvatar } from "@/components/avatar";
 import { EmailReader, ThreadView } from "@/components/lazy-surfaces";
+import { PassButton } from "@/components/conversations/pass-button";
 import { useFaceTimeActions } from "@/components/facetime-button";
 import { UnavailableState } from "@/components/empty-state";
 import { BackButton } from "@/components/ui/back-button";
@@ -23,6 +24,7 @@ import { SourceIcon } from "@/components/service-label";
 import { openAgentPane } from "@/lib/agent-pane";
 import { openThreadSearch } from "@/lib/thread-search";
 import { goBackOrHome } from "@/lib/back-navigation";
+import { getCatchUp } from "@/lib/catch-up-session";
 import { groupSize } from "@/lib/format";
 import type { JumpTarget } from "@/hooks/use-messages";
 
@@ -84,7 +86,8 @@ function MailArchive({ chat }: { chat: ChatSummary }) {
       accessibilityLabel={settled ? "Move to Inbox" : "Archive"}
       onPress={() => {
         void toggleSettleChat(chat);
-        if (!settled) goBackOrHome(router);
+        // Catch up opens the next one by itself.
+        if (!settled && !getCatchUp()) goBackOrHome(router);
       }}
       hitSlop={8}
     >
@@ -143,6 +146,7 @@ export default function ChatScreen(): React.JSX.Element | null {
                   <Ionicons name="sparkles-outline" size={22} color={theme.accent} />
                 </Pressable>
               ) : null}
+              {mail ? <PassButton conversationId={params.conversationId} phone /> : null}
               {mail && chat ? <MailArchive chat={chat} /> : (
                 <>
                   <Pressable

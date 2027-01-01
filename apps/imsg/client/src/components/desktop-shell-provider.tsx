@@ -284,6 +284,7 @@ export function DesktopShellProvider({ children }: { readonly children: ReactNod
       settleSelected: () => undefined,
       markUnreadSelected: () => undefined,
       deferSelected: () => undefined,
+      passSelected: () => undefined,
       toggleDetails: () => undefined,
       openAgent: () => undefined,
       focusListSearch: () => undefined,

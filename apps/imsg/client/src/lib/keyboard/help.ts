@@ -14,6 +14,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
   { id: "conversation.markUnread", title: "Mark unread", group: "Conversation" },
   { id: "conversation.later", title: "Later (snooze)", group: "Conversation" },
   { id: "conversation.tomorrow", title: "Snooze until tomorrow", group: "Conversation" },
+  { id: "conversation.pass", title: "Pass, in Catch up", group: "Conversation" },
   { id: "conversation.followUp", title: "Follow up if no reply", group: "Conversation" },
   { id: "action.undo", title: "Undo last action", group: "Conversation" },
   { id: "conversation.new", title: "New message", group: "Conversation" },

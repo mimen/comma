@@ -211,6 +211,7 @@ function ChatRowInner({
   onOpen,
   agentLens = false,
   talkLens = false,
+  done = false,
   markUnanswered = false,
   swipeTomorrow = false,
   leaving = false,
@@ -231,6 +232,8 @@ function ChatRowInner({
   agentLens?: boolean;
   /** The To talk to lens: the row shows the first talk item's why and the earliest due date. */
   talkLens?: boolean;
+  /** Handled already in this sitting of Catch up: the row stays, quieter and with a check. */
+  done?: boolean;
   /** The All view: a quiet mark on conversations still unanswered. */
   markUnanswered?: boolean;
   /** The Unanswered view: a phone's swipe right snoozes until tomorrow. */
@@ -271,6 +274,7 @@ function ChatRowInner({
   if (agentDraft) spoken.unshift("agent draft");
   const unanswered = markUnanswered && chat.flags.unresponded;
   if (unanswered) spoken.unshift("unanswered");
+  if (done) spoken.unshift("done");
   const source = platformBadge(conversationRoute(chat));
   const chip = rowChip(chat, { agentLens });
   const signal = rowSignal(chat, { boldUnread });
@@ -323,6 +327,7 @@ function ChatRowInner({
         styles.row,
         compact ? styles.rowWide : styles.rowPhone,
         { backgroundColor: pressed && !selected ? theme.rowSelected : fill },
+        done && styles.done,
         // Drawn inside the pill so the neighbor never clips it, and no content shifts.
         keyboardFocused && ({ outlineColor: theme.focusRing, outlineStyle: "solid", outlineWidth: 2, outlineOffset: -2 } as object),
       ]}
@@ -340,6 +345,7 @@ function ChatRowInner({
             {chat.crm?.is_favorite && (
               <Ionicons name="star" size={12} color={theme.textTertiary} accessibilityLabel="Favorite" style={styles.headerIcon} />
             )}
+            {done ? <Ionicons testID="row-done" name="checkmark" size={compact ? 13 : 15} color={theme.textSecondary} style={styles.headerIcon} /> : null}
             {unanswered ? (
               <Ionicons testID="row-unanswered" name="return-down-back-outline" size={compact ? 12 : 14} color={theme.textTertiary} style={styles.headerIcon} />
             ) : null}
@@ -491,6 +497,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 9,
   },
+  done: { opacity: 0.55 },
   late: { fontWeight: "600" },
   rowPhone: {
     alignItems: "center",

@@ -23,6 +23,9 @@ import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { advanceTarget, publishQueuePosition, queuePosition, useRenderedOrder } from "@/hooks/use-queue-position";
 import { traceTriage } from "@/lib/triage-trace";
 import { openAgentPane } from "@/lib/agent-pane";
+import { goBackOrHome } from "@/lib/back-navigation";
+import { nextInCatchUp } from "@/lib/catch-up";
+import { endCatchUp, getCatchUp, passOn, startCatchUp, trackCatchUp, useCatchUp } from "@/lib/catch-up-session";
 import { useActionSheet } from "@/lib/action-sheet";
 import { markChatUnread, undoLastAction } from "@/lib/chat-actions";
 import { talkItemsApi } from "@/lib/convex-api";
@@ -181,6 +184,7 @@ export function MessagesWorkspace({
   }, [wide, store]);
 
   const applyStateAction = useEffectEvent((next: StateFilter) => {
+    endCatchUp();
     const nextType = lensFilters(next, DEFAULT_INBOX_FILTERS.type).type;
     setState(next);
     setType(nextType);
@@ -191,12 +195,15 @@ export function MessagesWorkspace({
     setType(next);
     dispatch({ type: "messages/filters-changed", filters: { state, type: next } });
   });
-  const clearSelectionAction = useEffectEvent(() => {
-    traceTriage({ kind: "clear", via: "clearSelection" });
+  const closeSelected = (): void => {
     setSelectedId(null);
     setSelectedTalkPersonId(null);
     dispatch({ type: "messages/chat-settled" });
     router.replace("/");
+  };
+  const clearSelectionAction = useEffectEvent(() => {
+    traceTriage({ kind: "clear", via: "clearSelection" });
+    closeSelected();
   });
   const openChatAction = useEffectEvent((chat: ChatSummary) => {
     commitChatSelection(selectionOf(chat), "reply", null, chat.agent);
@@ -288,8 +295,46 @@ export function MessagesWorkspace({
   const phoneThreadRef = useRef<ConversationId | null>(null);
   const setPhoneThread = useCallback((id: ConversationId | null) => { phoneThreadRef.current = id; }, []);
 
+  // Catch up moves on by itself once the open conversation is handled, however it was: a reply, a settle, a snooze or a
+  // pass. The list is what says so, so an undo puts the conversation back among the ones left.
+  const catchUp = useCatchUp();
+  const trackSitting = useEffectEvent((): void => {
+    const justHandled = trackCatchUp(listed);
+    const open = wide ? selectedId : phoneThreadRef.current;
+    const sitting = getCatchUp();
+    if (!sitting || !open || !justHandled.includes(open)) return;
+    const nextId = nextInCatchUp(sitting.items, sitting.done, open);
+    const next = listed.find((chat) => chat.conversationId === nextId);
+    traceTriage({ kind: "advance", from: open, to: nextId, reason: "catch up" });
+    if (!wide) {
+      if (next) router.replace(conversationRoute(next.conversationId));
+      else goBackOrHome(router);
+      return;
+    }
+    if (!next) return closeSelected();
+    setAdvanced({ conversationId: next.conversationId, from: selected?.displayName ?? "" });
+    openChat(next);
+  });
+  useEffect(() => {
+    if (catchUp && !loading) trackSitting();
+  }, [catchUp, listed, loading]);
+  const beginCatchUp = (): void => {
+    const first = startCatchUp(listed)[0];
+    const chat = wide && first ? listed.find((row) => row.conversationId === first.conversationId) : undefined;
+    if (chat) openChat(chat);
+  };
+  const passSelected = useEffectEvent(() => {
+    const sitting = getCatchUp();
+    if (!selected || !sitting?.items.some((item) => item.conversationId === selected.conversationId)) {
+      showToast("Pass works in Catch up");
+      return;
+    }
+    passOn(selected.conversationId);
+  });
+
   const handleTriageSettling = useEffectEvent((conversationId: ConversationId): void => {
     setHeld((current) => (current?.conversationId === conversationId ? null : current));
+    if (catchUp) return;
     if (!ADVANCING.has(state)) return traceTriage({ kind: "advance", from: conversationId, to: null, reason: `lens ${state}` });
     if (!wide) {
       if (phoneThreadRef.current !== conversationId) return traceTriage({ kind: "advance", from: conversationId, to: null, reason: "thread not open" });
@@ -336,6 +381,7 @@ export function MessagesWorkspace({
     const action = settleActionFor(selected);
     traceTriage({ kind: "settle-key", conversationId: selected.conversationId, lens: state, action, next: nextTarget?.conversationId ?? null });
     void toggleSettleChat(selected);
+    if (catchUp) return;
     const advances = action === "settle" && ADVANCING.has(state);
     if (!advances && settleLeavesLens(action, state)) getListAdapter()?.selectNeighborOf(selected.conversationId);
   });
@@ -351,7 +397,7 @@ export function MessagesWorkspace({
       showToast("Select a conversation first");
       return;
     }
-    const leaves = kind !== "followUp" && state !== "all" && state !== "drafts" && state !== "talk";
+    const leaves = !catchUp && kind !== "followUp" && state !== "all" && state !== "drafts" && state !== "talk";
     const onPicked = leaves ? () => getListAdapter()?.selectNeighborOf(selected.conversationId) : undefined;
     if (kind === "tomorrow") {
       snoozeToTomorrow(selected);
@@ -423,6 +469,7 @@ export function MessagesWorkspace({
       settleSelected,
       markUnreadSelected,
       deferSelected,
+      passSelected,
       toggleDetails,
       openAgent,
       focusListSearch: () => getListAdapter()?.focusSearch(),
@@ -436,6 +483,7 @@ export function MessagesWorkspace({
     };
   }, [active, wide, openHelp, openPalette]);
 
+  const lensLabel = catchUp ? "Catch up" : desktopInboxTitle({ state, type });
   const list = (
     <ConversationListPane
       chats={chats}
@@ -451,6 +499,9 @@ export function MessagesWorkspace({
       talkPeople={talkPeople}
       selectedTalkPersonId={wide ? selectedTalkPerson?.personId ?? null : null}
       held={wide ? held : null}
+      catchUp={catchUp}
+      onCatchUp={beginCatchUp}
+      onLeaveCatchUp={endCatchUp}
       onFiltersChange={handleFiltersChange}
       onOpenChat={openChat}
       onOpenTalkPerson={openTalkPerson}
@@ -490,7 +541,7 @@ export function MessagesWorkspace({
                 thread={selected}
                 parentId={selected.thread.parentId}
                 jumpTarget={jumpTarget}
-                lensLabel={desktopInboxTitle({ state, type })}
+                lensLabel={lensLabel}
                 previewOnly={selectionIntent === "preview"}
                 active={active}
                 onClose={openChat}
@@ -500,7 +551,7 @@ export function MessagesWorkspace({
               isGroup={selected.isGroup}
               jumpTarget={jumpTarget}
               headerChat={selected}
-              lensLabel={desktopInboxTitle({ state, type })}
+              lensLabel={lensLabel}
               previewOnly={selectionIntent === "preview"}
               advancedFrom={selected.conversationId === advanced?.conversationId ? advanced.from : undefined}
               active={active}

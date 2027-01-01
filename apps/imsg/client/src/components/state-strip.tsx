@@ -14,11 +14,13 @@ import { useTheme } from "@/hooks/use-theme";
 import { toggleSettleChat } from "@/hooks/use-triage-actions";
 import { openAgentPane } from "@/lib/agent-pane";
 import { agentStripState, type AgentStripState } from "@/lib/agent-strip";
+import { useCanPass } from "@/lib/catch-up-session";
 import { useMinuteClock } from "@/lib/clock";
 import { laterLines } from "@/lib/later-times";
 import { showToast } from "@/lib/toast";
 import { stripCopy, type StripTone } from "@/lib/state-strip";
 
+import { PassButton } from "./conversations/pass-button";
 import { BlurSwap } from "./motion/blur-swap";
 
 function ToneIcon({ tone, colors }: { readonly tone: StripTone; readonly colors: ReturnType<typeof useTheme> }) {
@@ -94,7 +96,8 @@ export function StateStrip({
   const later = laterLines(chat?.later, new Date(now))[0] ?? null;
   const detail = copy?.detail ?? null;
   const tooltip = useDomTitle(detail);
-  if (!chat || (!copy && !agent && !later)) return null;
+  const canPass = useCanPass(conversationId);
+  if (!chat || (!copy && !agent && !later && !canPass)) return null;
 
   const actionLabel = copy?.action === "unsettle" ? "Un-settle" : "Settle";
   const actionName = wide ? `${actionLabel} (⌘E)` : actionLabel;
@@ -128,6 +131,7 @@ export function StateStrip({
       {lead}
       <View style={styles.spacer} />
       {agent ? <AgentButton conversationId={conversationId} agent={agent} colors={colors} /> : null}
+      <PassButton conversationId={conversationId} phone={!wide} />
       {/* Waiting has a settle action too, but the strip only offers it where it is the next step. */}
       {copy && copy.tone !== "waiting" && copy.action && (
         <Pressable

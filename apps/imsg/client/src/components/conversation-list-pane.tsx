@@ -6,7 +6,6 @@ import { Platform, Pressable, StyleSheet, Text, type TextInput, View } from "rea
 import { MacConversationList } from "./mac-lists/mac-conversation-list";
 import { NativeFlashList } from "./mac-lists/native-message-list";
 
-
 import { disambiguators, type HandleTiebreak } from "@shared/address";
 import { ChatRow } from "./chat-row";
 import { FilterChipRow, ViewTabs } from "./conversation-filters";
@@ -24,6 +23,7 @@ import { SidebarFrame } from "./sidebar/sidebar-frame";
 import { SidebarHeader } from "./sidebar/sidebar-header";
 import { SidebarSearchField } from "./sidebar/sidebar-search-field";
 import { SyntheticScrollThumb } from "./sidebar/synthetic-scroll-thumb";
+import { CatchUpDonePanel, INBOX_ACTIONS_HEIGHT, InboxActions } from "./conversations/inbox-actions";
 import { useConversationListKeyboard } from "./conversations/use-conversation-list-keyboard";
 import { type ConversationListHandle, useConversationListViewport } from "./conversations/use-conversation-list-viewport";
 import { useConversationSearch } from "./conversations/use-conversation-search";
@@ -36,6 +36,7 @@ import { useTheme } from "@/hooks/use-theme";
 import { useAppBadge } from "@/lib/app-badge";
 import { useType } from "@/hooks/use-type";
 import { useMinuteClock } from "@/lib/clock";
+import type { CatchUp } from "@/lib/catch-up-session";
 import { emptySearchText } from "@/lib/conversation-search";
 import { listCounts } from "@/lib/list-counts";
 import { accountsApi, commaApi } from "@/lib/convex-api";
@@ -46,6 +47,7 @@ import {
   DEFAULT_INBOX_FILTERS,
   DEFAULT_REFINEMENTS,
   deriveInboxModel,
+  listModel,
   desktopInboxTitle,
   filterInbox,
   includeTalkPeople,
@@ -106,6 +108,10 @@ interface ConversationListPaneProps {
   selectedTalkPersonId?: string | null;
   /** The open conversation the workspace keeps in its slot after it is handled (desktop). */
   held?: HeldRow | null;
+  /** The sitting of Catch up, whose conversations are the whole list while it lasts. */
+  catchUp: CatchUp | null;
+  onCatchUp: () => void;
+  onLeaveCatchUp: () => void;
   onFiltersChange: (filters: InboxFilters) => void;
   onOpenChat: (chat: ChatSummary) => void;
   onOpenTalkPerson?: (person: OpenTalkPerson) => void;
@@ -130,6 +136,9 @@ export function ConversationListPane({
   talkPeople,
   selectedTalkPersonId = null,
   held = null,
+  catchUp,
+  onCatchUp,
+  onLeaveCatchUp,
   onFiltersChange,
   onOpenChat,
   onOpenTalkPerson,
@@ -157,8 +166,9 @@ export function ConversationListPane({
   }, [filters, refinements, onFiltersChange]);
   const selectLens = useCallback((lens: InboxFilters["state"]) => {
     const remembered = lensFilters(lens, DEFAULT_INBOX_FILTERS.type);
+    onLeaveCatchUp();
     search.applyFilters({ state: lens, type: remembered.type });
-  }, [search]);
+  }, [onLeaveCatchUp, search]);
   // Once the remembered filters load, the lens on screen takes its own People filter without wiping an active search.
   const syncHydratedLens = useEffectEvent(() => {
     const remembered = lensFilters(filters.state, DEFAULT_INBOX_FILTERS.type);
@@ -167,8 +177,9 @@ export function ConversationListPane({
   useEffect(() => { void hydrateInboxFilters().then(() => syncHydratedLens()); }, []);
   const openView = useCallback((view: SavedView) => {
     setLensFilters(view.state, { type: view.type, refinements: view.refinements });
+    onLeaveCatchUp();
     search.applyFilters({ state: view.state, type: view.type });
-  }, [search]);
+  }, [onLeaveCatchUp, search]);
   // ⌘1..⌘9 open the views in VIEWS order, while Messages is in front. Editable-safe: a chord never types.
   const selectLensFromKey = useEffectEvent(selectLens);
   useEffect(() => {
@@ -197,7 +208,7 @@ export function ConversationListPane({
     };
   }, [onRefresh]);
   // Wide chrome sits in the flow above the list; the phone bar floats over it.
-  const topBarH = wide ? 0 : SIDEBAR_TITLE_HEIGHT;
+  const topBarH = wide ? 0 : SIDEBAR_TITLE_HEIGHT + INBOX_ACTIONS_HEIGHT;
   const filterBtnRef = useRef<View>(null);
 
   // Desktop opens filters as a popover mounted at the button; mobile as a sheet.
@@ -238,11 +249,16 @@ export function ConversationListPane({
   useAppBadge(loading ? undefined : listCounts(listed, DEFAULT_INBOX_FILTERS.type).unread);
   // A tab lists email threads too. Search leaves them to its "in Mail" link.
   const universe = isTab(filters.state) && !search.query.trim() ? listed : allChats;
+  // Searching looks past the sitting, and clearing the search returns to it.
+  const sitting = search.active ? null : catchUp;
+  const sittingOver = sitting !== null && sitting.done.size === sitting.items.length;
   // Explicitly memoised: full passes over every conversation, plus a per-chat
   // participant scan while searching.
   const deskModel = useMemo(
-    () => deriveInboxModel(universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held),
-    [universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held],
+    () => sitting
+      ? listModel(sittingOver ? [] : sitting.items.flatMap(({ conversationId }) => listed.find((chat) => chat.conversationId === conversationId) ?? []))
+      : deriveInboxModel(universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held),
+    [sitting, sittingOver, listed, universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held],
   );
   const talkPeopleTotal = filters.state === "talk" && includeTalkPeople(filters.type) ? talkPeopleCount : 0;
   const talkPeopleShowing = filters.state === "talk" && includeTalkPeople(filters.type, refine) ? talkPeopleCount : 0;
@@ -281,16 +297,17 @@ export function ConversationListPane({
   // Tracked during render, not in an effect, so the row is never missing for a frame.
   // Section rows ride the same path, so an emptied age group folds away with its last row.
   const modelRows = deskModel.rows;
+  const viewKey = sitting ? `catch-up|${sitting.items[0]?.conversationId}|${sittingOver}` : search.viewKey;
   const [seen, setSeen] = useState<{
     viewKey: string;
     rows: readonly InboxRow[];
     leaving: ReadonlyMap<string, LeavingRow<InboxRow>>;
-  }>({ viewKey: search.viewKey, rows: modelRows, leaving: new Map() });
-  if (seen.viewKey !== search.viewKey || seen.rows !== modelRows) {
+  }>({ viewKey, rows: modelRows, leaving: new Map() });
+  if (seen.viewKey !== viewKey || seen.rows !== modelRows) {
     setSeen({
-      viewKey: search.viewKey,
+      viewKey,
       rows: modelRows,
-      leaving: seen.viewKey === search.viewKey ? nextLeaving(seen.rows, modelRows, seen.leaving, rowKey) : new Map(),
+      leaving: seen.viewKey === viewKey ? nextLeaving(seen.rows, modelRows, seen.leaving, rowKey) : new Map(),
     });
   }
   const leaving = seen.leaving;
@@ -314,7 +331,7 @@ export function ConversationListPane({
   const viewport = useConversationListViewport({
     renderedChats: deskModel.listChats,
     chromeHeight: topBarH,
-    viewKey: search.viewKey,
+    viewKey,
     listRef,
   });
 
@@ -340,11 +357,12 @@ export function ConversationListPane({
         agentLens={filters.state === "agents"}
         talkLens={filters.state === "talk"}
         boldUnread={filters.state === "unresponded" || filters.state === "unread"}
-        markUnanswered={filters.state === "all"}
+        done={row.kind === "chat" && sitting?.done.has(row.chat.conversationId) === true}
+        markUnanswered={filters.state === "all" && !sitting}
         swipeTomorrow={filters.state === "unresponded"}
       />
     ),
-    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state],
+    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting],
   );
   // Unanswered and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
@@ -398,6 +416,17 @@ export function ConversationListPane({
   const viewTabs = <ViewTabs state={filters.state} counts={lensCounts} onSelect={selectLens} phone={!wide} />;
   // The tabs show the view; this names it for screen readers and the page outline.
   const viewHeading = <Text accessibilityRole="header" style={styles.visuallyHidden}>{desktopInboxTitle(filters)}</Text>;
+  const actions = (
+    <InboxActions
+      phone={!wide}
+      catchingUp={sitting ? catchUpTitle(sitting) : null}
+      onCatchUp={() => {
+        search.clear();
+        onCatchUp();
+      }}
+      onLeaveCatchUp={sittingOver ? null : onLeaveCatchUp}
+    />
+  );
   const newButton = <ChromeIconButton hugeIcon={PencilEdit02Icon} accessibilityLabel="New message" onPress={onNewMessage} />;
   const chrome = wide ? (
     <SidebarHeader
@@ -413,11 +442,12 @@ export function ConversationListPane({
         <>
           {viewHeading}
           {viewTabs}
+          {actions}
         </>
       }
     />
   ) : (
-    <SidebarChrome tabs={<>{viewHeading}{viewTabs}</>} actions={<>{filterButton}{newButton}</>} />
+    <SidebarChrome tabs={<>{viewHeading}{viewTabs}</>} actions={<>{filterButton}{newButton}</>} below={actions} />
   );
 
   const listHeader = (
@@ -444,7 +474,7 @@ export function ConversationListPane({
           </Text>
         </Pressable>
       ) : null}
-      {!search.active ? (
+      {!search.active && !sitting ? (
         <FilterChipRow
           chips={chips}
           views={store.views}
@@ -461,6 +491,8 @@ export function ConversationListPane({
 
   const listEmpty = loading ? (
     <SkeletonList />
+  ) : sitting ? (
+    <CatchUpDonePanel empty={sitting.items.length === 0} onNextFive={onCatchUp} onLeave={onLeaveCatchUp} />
   ) : emptyLens ? (
     <EmptyLens
       lens={emptyLens}
@@ -560,11 +592,16 @@ export function ConversationListPane({
   return pane;
 }
 
+/** "Catch up, 2 of 5": the one the sitting is on. Only the name once it is over. */
+function catchUpTitle({ items, done }: CatchUp): string {
+  return done.size === items.length ? "Catch up" : `Catch up, ${done.size + 1} of ${items.length}`;
+}
+
 /**
  * One list cell. Memoized with primitive props so a click or a lens switch re-renders only the
  * cells whose row, selection or leave state changed, not all ~700 mounted ones.
  */
-const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, markUnanswered, swipeTomorrow }: {
+const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
   readonly row: InboxRow;
   readonly gone: boolean;
   readonly onCollapsed: (key: string) => void;
@@ -578,6 +615,8 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
   readonly agentLens: boolean;
   readonly talkLens: boolean;
   readonly boldUnread: boolean;
+  /** Handled already in this sitting of Catch up. */
+  readonly done: boolean;
   readonly markUnanswered: boolean;
   readonly swipeTomorrow: boolean;
 }) {
@@ -593,7 +632,7 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
         ) : row.kind === "talk-person" ? (
           <TalkPersonRow person={row.person} selected={selected} onOpen={onOpenTalkPerson} />
         ) : (
-          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
+          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
         )}
       </Collapse>
     </View>

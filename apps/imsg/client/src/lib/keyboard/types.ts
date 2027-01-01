@@ -19,6 +19,7 @@ export type CommandId =
   | "conversation.markUnread"
   | "conversation.later"
   | "conversation.tomorrow"
+  | "conversation.pass"
   | "conversation.followUp"
   | "conversation.details"
   | "list.focusSearch"
@@ -70,6 +71,8 @@ export interface KeyboardRuntime {
   markUnreadSelected(): void;
   /** Opens the Later… or Follow up… menu for the selected conversation; "tomorrow" skips it for today with no menu. */
   deferSelected(kind: "later" | "followUp" | "tomorrow"): void;
+  /** Catch up: moves past the open conversation and leaves it unanswered. */
+  passSelected(): void;
   toggleDetails(): void;
   /** Opens the Agent tab for the open conversation and focuses its input. */
   openAgent(): void;

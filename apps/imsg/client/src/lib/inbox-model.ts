@@ -612,10 +612,17 @@ export function deriveInboxModel(
     : filters.state === "agents" ? groupByAttention(filtered, now, oldestFirst)
     : filters.state === "talk" ? groupByTalk(filtered, now, oldestFirst, visibleTalkPeople)
     : groupByAge(filtered, now, oldestFirst, held);
+  return modelOf(rows);
+}
+
+function modelOf(rows: readonly InboxRow[]): InboxModel {
   const kept = rows.map(keepRow);
   const navigationEntries = kept.flatMap((row, index) => (row.kind === "chat" ? [{ chat: row.chat, index }] : []));
   return { listChats: navigationEntries.map((e) => e.chat), rows: kept, navigationEntries };
 }
+
+/** A list whose order is already decided, as Catch up's is. */
+export const listModel = (chats: readonly ChatSummary[]): InboxModel => modelOf(chats.map(chatRow));
 
 /** How many conversations each Only show / Also include box would leave showing, if it were on. */
 export function checkboxCounts(

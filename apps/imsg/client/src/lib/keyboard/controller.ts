@@ -230,6 +230,9 @@ export function runCommand(id: CommandId, _source: CommandSource): boolean {
     case "conversation.tomorrow":
       rt.deferSelected("tomorrow");
       return true;
+    case "conversation.pass":
+      rt.passSelected();
+      return true;
     case "conversation.followUp":
       rt.deferSelected("followUp");
       return true;
