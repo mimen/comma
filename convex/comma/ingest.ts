@@ -45,10 +45,6 @@ const ROUTES = {
   agentPersonContext: internal.comma.agentContext.agentPersonContext,
   agentAttachment: internal.comma.agentContext.agentAttachment,
   agentRecordUpload: internal.comma.drafts.recordUpload,
-  todaySchedule: internal.comma.today.todaySchedule,
-  todayClaim: internal.comma.today.todayClaim,
-  todayCandidates: internal.comma.today.todayCandidates,
-  todayFinish: internal.comma.today.todayFinish,
   personSummaryContext: internal.comma.personSummaries.personSummaryContext,
   personSummaryPublish: internal.comma.personSummaries.personSummaryPublish,
 } as const;

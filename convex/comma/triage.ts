@@ -64,7 +64,7 @@ async function sameSend(ctx: MutationCtx, conversation: Doc<"comma_conversations
 /**
  * Who moved a conversation's triage state. The user's settle of an email thread is written back to Gmail as an archive
  * (its unsettle as an unarchive); a move Gmail itself reported (`mailbox`) is not. `quiet` leaves no clear in the log, for
- * settles a backfill or resync finds rather than ones the user made, so Today's cleared count does not jump.
+ * settles a backfill or resync finds rather than ones the user made.
  */
 export type TriageSource = { by: "user" } | { by: "mailbox"; quiet: boolean };
 const USER: TriageSource = { by: "user" };

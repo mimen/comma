@@ -113,7 +113,7 @@ describe("what the summary reads and keeps", () => {
     expect(context?.lines.map((line) => [line.platform, line.text]).sort()).toEqual([["imessage", "text of m1"], ["slack", "dm words"]]);
   });
 
-  test("a summary lands unless a newer one already did, and the agent and Today read it", async () => {
+  test("a summary lands unless a newer one already did, and the agent reads it", async () => {
     const w = await world();
     const summary = (basedOnAt: number, text: string) => ({ text, points: ["Stage plot unanswered"], model: "claude-haiku-5-5", generatedAt: 1, basedOnAt });
     expect(await w.t.mutation(internal.comma.personSummaries.personSummaryPublish, { personId: w.personId, summary: summary(5, "Newer.") })).toBe(true);

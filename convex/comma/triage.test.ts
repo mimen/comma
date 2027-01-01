@@ -1,7 +1,6 @@
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { todayWindow } from "../../apps/imsg/shared/pacific-day";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { ALLOWED_EMAIL } from "../_lib/authed";
@@ -429,11 +428,9 @@ describe("enqueue from a client before comma/triage", () => {
   });
 });
 
-describe("Today's clear log", () => {
-  test("sees settles and replies made today", async () => {
+describe("the clear log", () => {
+  test("logs settles and replies", async () => {
     const { t, as, c } = await setup();
-    const { day, start } = todayWindow(Date.now());
-    await as.mutation(api.comma.today.requestBuild, { day, dayStart: start });
     const other = await t.run((ctx) => ctx.db.insert("comma_conversations", {
       conversationKey: "dm:+15550002222", primaryChatGuid: "iMessage;-;+15550002222", chatGuids: ["iMessage;-;+15550002222"],
       displayName: "Alex", isGroup: false, participants: [], lastMessageAt: 0, isSpam: false, hasGroupPhoto: false, updatedAt: 0,
@@ -441,11 +438,11 @@ describe("Today's clear log", () => {
     await ingest(t, c, { guid: "in-1", at: Date.now() - 1_000, fromMe: false });
     await as.mutation(api.comma.triage.settle, { conversationId: c, anchor: "in-1" });
     await ingest(t, other, { guid: "in-2", at: Date.now() - 2_000, fromMe: false }, { guid: "out-2", at: Date.now() - 500, fromMe: true });
-    const cleared = (await as.query(api.comma.today.get, { day }))?.cleared.map((row) => row.conversationId);
-    expect(cleared?.sort()).toEqual([c, other].sort());
+    const cleared = (await t.run((ctx) => ctx.db.query("comma_triage_events").collect())).map((row) => row.conversationId);
+    expect(cleared.sort()).toEqual([c, other].sort());
   });
 
-  test("Slack channel thread settle logs mentionAnchor so unsettle cleans Today's clear log, and clears mentions past a failed send", async () => {
+  test("Slack channel thread settle logs mentionAnchor so unsettle cleans the clear log, and clears mentions past a failed send", async () => {
     const { t, as } = await setup();
     const thread = await t.run(async (ctx) => {
       const accountId = await ctx.db.insert("comma_accounts", {

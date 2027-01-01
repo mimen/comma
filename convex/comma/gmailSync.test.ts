@@ -116,7 +116,7 @@ describe("the backfill", () => {
     const archived = (await thread(t, "t-old-sam"))!;
     expect(archived.gmail).toMatchObject({ inInbox: false, bulk: false });
     expect((await stateOf(t, archived._id))?.dismissedUnrespondedGuid).toBe("m4");
-    // Nothing the backfill found counts as cleared today.
+    // Nothing the backfill found lands in the clear log.
     expect(await clears(t)).toEqual([]);
     expect((await stateOf(t, (await thread(t, "t-sam"))!._id))?.dismissedUnrespondedGuid).toBeUndefined();
   });
@@ -205,20 +205,12 @@ describe("the backfill", () => {
     expect(await clears(t)).toEqual([]);
   });
 
-  test("email stays out of the Messages list; Today takes only the People lens, a known sender owed a reply", async () => {
+  test("email stays out of the conversation list", async () => {
     seedMailbox();
     const { t, as } = await setup();
     await connect(t, as);
     const listed = await as.query(api.comma.queries.listConversations, { paginationOpts: { numItems: 50, cursor: null } });
     expect(listed.page).toEqual([]);
-    const sam = (await thread(t, "t-sam"))!;
-    const candidates = async () => (await t.mutation(internal.comma.today.todayCandidates, { cursor: null, numItems: 50 })).page;
-    expect((await candidates()).map((row) => [row.conversationId, row.platform, row.state, row.unreadCount])).toEqual([[sam._id, "gmail", "needsYou", 1]]);
-
-    google.relabel("t-sam", { remove: ["INBOX"] });
-    await push(t, await google.oidcToken());
-    await settle(t);
-    expect(await candidates()).toEqual([]);
   });
 
   test("a thread is unread while Gmail labels a message UNREAD; reading it in Gmail clears it", async () => {

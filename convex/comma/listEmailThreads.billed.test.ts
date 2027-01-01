@@ -8,7 +8,7 @@ import { countReads, report } from "../readCounter.vitest";
 import { email, readTest, seedIdentityGraph } from "../readFixture.vitest";
 
 // Production: 36 calls/day, 18.8 MB/day, about 528 KB per call (usage API 2026-12-01..07). The Mail workspace and the
-// Today hook subscribe to the newest 50 inbox threads; the metric is that first page.
+// inbox subscribe to the newest 50 inbox threads; the metric is that first page.
 const CEILING = 203;
 // The page as the client sees it, ids and creation times aside (compact conversationView wire projection).
 const RESULT_SHA256 = "5acd73f09e13e8481197d3f49086bb27a0be43eebb2956b9ade3eb32de7e8f3a";
