@@ -138,7 +138,7 @@ test("B13: a quiet Slack channel is neither settled nor settleable", async ({ de
   await desk.request.post("/__fixture/slack", { data: { seedChannel: true } });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await openView(page, "All");
-  await page.getByTestId("conversation-row").filter({ hasText: "Doors at 8" }).click();
+  await page.getByTestId("conversation-row").filter({ hasText: "Doors at 8, set times" }).click();
   await expect(page.getByTestId("thread-view").first().getByText("Doors at 8, set times to follow")).toBeVisible();
   await expect(page.getByTestId("thread-settle")).toHaveCount(0);
   await expect(page.getByText(/texts again/)).toHaveCount(0);

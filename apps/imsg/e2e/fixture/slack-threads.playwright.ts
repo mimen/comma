@@ -19,7 +19,7 @@ test("slack-threads desk: the inbox lists only the thread that wants Milad, and 
   const threadRow = rows.filter({ hasText: MENTION });
   await expect(threadRow).toHaveCount(1);
   await expect(threadRow).toContainText("Thread, 2 replies");
-  await expect(rows.filter({ hasText: "Doors at 8" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Doors at 8, set times" })).toHaveCount(1);
   await expect(rows.filter({ hasText: "thanks!" }), "a thread Milad isn't in stays in its channel").toHaveCount(0);
   await expect(rows.filter({ hasText: "Thanks Dana" }), "a thread Milad answered stays in its channel").toHaveCount(0);
   await page.screenshot({ path: join(evidence, "1-inbox-after.png") });
@@ -55,7 +55,7 @@ test("slack-threads phone: a channel's thread chip pushes the thread as its own 
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await openView(page, "All");
-  await page.getByTestId("conversation-row").filter({ hasText: "Doors at 8" }).click();
+  await page.getByTestId("conversation-row").filter({ hasText: "Doors at 8, set times" }).click();
   await expect(page.getByText(ROOT)).toBeVisible();
   await page.getByRole("button", { name: "Open thread, 2 replies" }).click();
   await expect(page).toHaveURL(/\/c\/fx/);

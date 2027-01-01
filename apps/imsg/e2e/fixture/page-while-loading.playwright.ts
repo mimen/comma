@@ -17,7 +17,7 @@ const PAGES = {
   },
   "a conversation": {
     from: "/", files: /thread-view|conversationId/, shows: (page: Page) => page.getByTestId("thread-message-list"),
-    press: (page: Page) => page.getByTestId("conversation-row").nth(2),
+    press: (page: Page) => page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }),
   },
   "Ask the agent": {
     from: `/c/${fixtureConversationId("iMessage;-;+16195550101")}`, files: /\/agent/, shows: (page: Page) => page.getByRole("textbox", { name: /agent/i }),

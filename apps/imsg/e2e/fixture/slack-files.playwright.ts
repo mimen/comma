@@ -13,7 +13,7 @@ test("slack-files: a Slack image draws inline and opens in the lightbox, a file 
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await openView(page, "All");
-  await page.getByTestId("conversation-row").filter({ hasText: "Sam Lee" }).click();
+  await page.getByTestId("conversation-row").filter({ hasText: "Flyer and rider" }).click();
 
   const thread = page.getByTestId("thread-view");
   await expect(thread.getByText("Flyer and rider for Saturday")).toBeVisible();
@@ -47,7 +47,7 @@ test("slack-files: sending a PNG, ZIP and caption together in a Slack DM posts o
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await openView(page, "All");
-  await page.getByTestId("conversation-row").filter({ hasText: "Sam Lee" }).click();
+  await page.getByTestId("conversation-row").filter({ hasText: "Are we still on" }).click();
 
   const thread = page.getByTestId("thread-view");
   await expect(thread).toBeVisible();

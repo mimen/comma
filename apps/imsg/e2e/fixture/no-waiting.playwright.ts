@@ -98,6 +98,10 @@ async function readClock(page: Page, label: string): Promise<number> {
   return ms;
 }
 
+/** In the page: More carries this view's name and count. It shows no number for none. */
+const moreReads = (name: string, count: number) =>
+  `/^${name}\\D*${count || ""}\\D*$/.test(document.querySelector('[aria-label="More views, ${name}"]')?.textContent ?? "")`;
+
 const row = (page: Page, name: string) => page.getByTestId("conversation-row").filter({ hasText: name });
 const menu = (page: Page) => page.getByRole("dialog");
 
@@ -130,10 +134,10 @@ test("snooze, unsnooze, follow up, and clear follow-up update before a 1 s serve
   release = answerBy((name) => (name === "comma/later:unsnooze" ? mode : "pass"));
   await row(page, "Alex Rivera").click({ button: "right" });
   await menu(page).getByText("Snoozed…", { exact: true }).click();
-  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="Snoozed, 0"]') !== null`);
+  await armClock(page, "pointerdown", `() => ${moreReads("Snoozed", 0)}`);
   await menu(page).getByText("Unsnooze", { exact: true }).click();
   await readClock(page, "unsnooze (before refusal)");
-  await expect(page.locator('[aria-label="Snoozed, 1"]')).toBeVisible({ timeout: 5_000 });
+  await expect.poll(() => viewCount(page, "Snoozed"), { timeout: 5_000 }).toBe(1);
   await expect(row(page, "Alex Rivera")).toBeVisible();
   await expect(page.getByText("Couldn't unsnooze. Try again.")).toBeVisible();
   await release();
@@ -143,7 +147,7 @@ test("snooze, unsnooze, follow up, and clear follow-up update before a 1 s serve
   release = answerBy((name) => (name === "comma/later:unsnooze" ? mode : "pass"));
   await row(page, "Alex Rivera").click({ button: "right" });
   await menu(page).getByText("Snoozed…", { exact: true }).click();
-  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="Snoozed, 0"]') !== null`);
+  await armClock(page, "pointerdown", `() => ${moreReads("Snoozed", 0)}`);
   await menu(page).getByText("Unsnooze", { exact: true }).click();
   await readClock(page, "unsnooze");
   await release();
@@ -219,10 +223,10 @@ test("talk items Done updates before a 1 s server and rolls back on refusal", as
   await expect(detail).toBeVisible();
 
   let release = answerBy((name) => (name === "comma/talkItems:markDone" ? "refuse" : "pass"));
-  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="To talk to, 1"]') !== null && !document.querySelector('[data-testid="talk-person-detail"]')`);
+  await armClock(page, "pointerdown", `() => ${moreReads("To talk to", 1)} && !document.querySelector('[data-testid="talk-person-detail"]')`);
   await detail.getByRole("button", { name: "Done", exact: true }).click();
   await readClock(page, "talk-item-done (before refusal)");
-  await expect(page.locator('[aria-label="To talk to, 2"]')).toBeVisible({ timeout: 5_000 });
+  await expect.poll(() => viewCount(page, "To talk to"), { timeout: 5_000 }).toBe(2);
   await expect(erinRow).toBeVisible();
   await expect(page.getByText("Couldn't mark done. Try again.")).toBeVisible();
   await release();
@@ -231,7 +235,7 @@ test("talk items Done updates before a 1 s server and rolls back on refusal", as
   await erinRow.click();
   await expect(detail).toBeVisible();
   release = answerBy((name) => (name === "comma/talkItems:markDone" ? "delay" : "pass"));
-  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="To talk to, 1"]') !== null && !document.querySelector('[data-testid="talk-person-detail"]')`);
+  await armClock(page, "pointerdown", `() => ${moreReads("To talk to", 1)} && !document.querySelector('[data-testid="talk-person-detail"]')`);
   await detail.getByRole("button", { name: "Done", exact: true }).click();
   await readClock(page, "talk-item-done (person detail)");
   await release();
@@ -271,7 +275,7 @@ test("custom schedule Save and scheduled edit update before a 1 s server and rol
 
   // Open Scheduled view and verify the scheduled message landed.
   await page.getByRole("button", { name: /^Scheduled/ }).click();
-  await expect(page.getByText("Doors at 8")).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByText("Doors at 8", { exact: true })).toBeVisible({ timeout: 5_000 });
 
   // 2. Edit scheduled message with 1 s delay: list updates to "Doors at 9" immediately after editor closes.
   // Click the left edge of the text so the right-aligned hover action pill cannot intercept the center of the row.

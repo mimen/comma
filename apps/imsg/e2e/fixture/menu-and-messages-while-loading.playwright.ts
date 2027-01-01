@@ -60,13 +60,14 @@ async function openInbox(page: Page): Promise<void> {
   await expect(page.getByTestId("conversation-row").first()).toBeVisible();
 }
 
-/** The menu is there, under its button, with the keys on the chosen row; the first arrow moves them by one row. */
+/** The menu is there, under its button, with the keys on the chosen row, or the first when the open view is a tab; an arrow moves them by one row. */
 async function menuWorks(page: Page): Promise<void> {
   await expect(menu(page)).toBeVisible();
   const { lit, chosen } = await rows(page);
-  expect(lit).toBe(chosen);
+  const start = Math.max(chosen, 0);
+  expect(lit).toBe(start);
   await page.keyboard.press("ArrowDown");
-  await expect.poll(async () => (await rows(page)).lit).toBe(chosen + 1);
+  await expect.poll(async () => (await rows(page)).lit).toBe(start + 1);
   const [button, list] = [(await view(page).boundingBox())!, (await menu(page).boundingBox())!];
   expect(Math.abs(list.x - button.x)).toBeLessThan(8);
   expect(Math.abs(list.y - (button.y + button.height))).toBeLessThan(12);

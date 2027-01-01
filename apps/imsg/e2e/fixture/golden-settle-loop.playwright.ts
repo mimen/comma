@@ -70,8 +70,10 @@ test("settle-loop: strip, ⌘E settle with toast and undo, auto-advance, positio
   // J/K buttons step through the queue.
   const position = page.getByText(new RegExp(`^\\d+ of ${before}$`));
   const at = Number((await position.textContent())!.split(" ")[0]);
+  await page.getByRole("button", { name: "Previous conversation (K)" }).click();
+  await expect(page.getByText(`${at - 1} of ${before}`, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Next conversation (J)" }).click();
-  await expect(page.getByText(`${at + 1} of ${before}`, { exact: true })).toBeVisible();
+  await expect(page.getByText(`${at} of ${before}`, { exact: true })).toBeVisible();
 
   // Send from Unanswered stays on the conversation; only a settle moves on.
   const sender = (await heading(page).textContent())!;
