@@ -7,7 +7,8 @@ import { MacConversationList } from "./mac-lists/mac-conversation-list";
 import { NativeFlashList } from "./mac-lists/native-message-list";
 
 import { disambiguators, type HandleTiebreak } from "@shared/address";
-import { ChatRow } from "./chat-row";
+import { settleActionFor } from "@shared/chat-state";
+import { ChatRow, type RowPick } from "./chat-row";
 import { FilterChipRow, ViewTabs } from "./conversation-filters";
 import { ConversationFiltersPanel, EmptyLens, TalkPersonRow } from "./lazy-surfaces";
 import { Collapse } from "./motion/collapse";
@@ -111,6 +112,8 @@ interface ConversationListPaneProps {
   /** The sitting of Catch up, whose conversations are the whole list while it lasts. */
   catchUp: CatchUp | null;
   onCatchUp: () => void;
+  /** Settles the ticked rows, each on the message it showed. */
+  onSettleMany: (targets: readonly { chat: ChatSummary; anchor: string }[]) => void;
   onLeaveCatchUp: () => void;
   onFiltersChange: (filters: InboxFilters) => void;
   onOpenChat: (chat: ChatSummary) => void;
@@ -139,6 +142,7 @@ export function ConversationListPane({
   catchUp,
   onCatchUp,
   onLeaveCatchUp,
+  onSettleMany,
   onFiltersChange,
   onOpenChat,
   onOpenTalkPerson,
@@ -167,6 +171,7 @@ export function ConversationListPane({
   const selectLens = useCallback((lens: InboxFilters["state"]) => {
     const remembered = lensFilters(lens, DEFAULT_INBOX_FILTERS.type);
     onLeaveCatchUp();
+    setPicked(null);
     search.applyFilters({ state: lens, type: remembered.type });
   }, [onLeaveCatchUp, search]);
   // Once the remembered filters load, the lens on screen takes its own People filter without wiping an active search.
@@ -175,6 +180,20 @@ export function ConversationListPane({
     if (remembered.type !== filters.type) onFiltersChange({ ...filters, type: remembered.type });
   });
   useEffect(() => { void hydrateInboxFilters().then(() => syncHydratedLens()); }, []);
+  // The rows ticked to settle together, each with the message it showed then; null while not selecting.
+  const [picked, setPicked] = useState<ReadonlyMap<ConversationId, string> | null>(null);
+  const canSelect = isTab(filters.state) && !search.active && !catchUp;
+  const ticked = canSelect ? picked : null;
+  const togglePick = useCallback((chat: ChatSummary): void => {
+    const guid = chat.lastMessage?.guid;
+    if (guid === undefined) return;
+    setPicked((current) => {
+      const next = new Map(current);
+      if (next.get(chat.conversationId) === guid) next.delete(chat.conversationId);
+      else next.set(chat.conversationId, guid);
+      return next;
+    });
+  }, []);
   const openView = useCallback((view: SavedView) => {
     setLensFilters(view.state, { type: view.type, refinements: view.refinements });
     onLeaveCatchUp();
@@ -352,6 +371,8 @@ export function ConversationListPane({
         personal={row.kind === "chat" && row.chat.route.accountId !== null && personalMail.has(row.chat.route.accountId)}
         selected={wide && (row.kind === "chat" ? selectedId === row.chat.conversationId : row.kind === "talk-person" ? selectedTalkPersonId === row.person.personId : false)}
         keyboardFocused={row.kind === "chat" && wide && glide && keyboardNav && selectedId === row.chat.conversationId}
+        pick={ticked === null || row.kind !== "chat" ? undefined : pickOf(row.chat, ticked)}
+        onPick={togglePick}
         onOpen={onOpenChat}
         onOpenTalkPerson={onOpenTalkPerson}
         agentLens={filters.state === "agents"}
@@ -362,7 +383,7 @@ export function ConversationListPane({
         swipeTomorrow={filters.state === "unresponded"}
       />
     ),
-    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting],
+    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting, ticked, togglePick],
   );
   // Unanswered and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
@@ -375,7 +396,11 @@ export function ConversationListPane({
     model: keyboardModel,
     selectedId,
     viewport,
-    search,
+    clear: () => {
+      if (!ticked) return search.clear();
+      setPicked(null);
+      return true;
+    },
     onOpenChat,
     onPreviewChat,
   });
@@ -416,6 +441,7 @@ export function ConversationListPane({
   const viewTabs = <ViewTabs state={filters.state} counts={lensCounts} onSelect={selectLens} phone={!wide} />;
   // The tabs show the view; this names it for screen readers and the page outline.
   const viewHeading = <Text accessibilityRole="header" style={styles.visuallyHidden}>{desktopInboxTitle(filters)}</Text>;
+  const targets = ticked ? deskModel.listChats.flatMap((chat) => pickOf(chat, ticked) === "on" && chat.lastMessage ? [{ chat, anchor: chat.lastMessage.guid }] : []) : null;
   const actions = (
     <InboxActions
       phone={!wide}
@@ -425,6 +451,14 @@ export function ConversationListPane({
         onCatchUp();
       }}
       onLeaveCatchUp={sittingOver ? null : onLeaveCatchUp}
+      selected={targets ? targets.length : null}
+      canSelect={canSelect}
+      onSelect={() => setPicked(new Map())}
+      onCancelSelect={() => setPicked(null)}
+      onSettleSelected={() => {
+        if (targets) onSettleMany(targets);
+        setPicked(null);
+      }}
     />
   );
   const newButton = <ChromeIconButton hugeIcon={PencilEdit02Icon} accessibilityLabel="New message" onPress={onNewMessage} />;
@@ -592,6 +626,10 @@ export function ConversationListPane({
   return pane;
 }
 
+/** A row's box: nothing where there is nothing to settle, and empty again once a newer message arrives. */
+const pickOf = (chat: ChatSummary, ticked: ReadonlyMap<ConversationId, string>): RowPick =>
+  settleActionFor(chat) !== "settle" || !chat.lastMessage ? "none" : ticked.get(chat.conversationId) === chat.lastMessage.guid ? "on" : "off";
+
 /** "Catch up, 2 of 5": the one the sitting is on. Only the name once it is over. */
 function catchUpTitle({ items, done }: CatchUp): string {
   return done.size === items.length ? "Catch up" : `Catch up, ${done.size + 1} of ${items.length}`;
@@ -601,7 +639,7 @@ function catchUpTitle({ items, done }: CatchUp): string {
  * One list cell. Memoized with primitive props so a click or a lens switch re-renders only the
  * cells whose row, selection or leave state changed, not all ~700 mounted ones.
  */
-const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
+const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, pick, onPick, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
   readonly row: InboxRow;
   readonly gone: boolean;
   readonly onCollapsed: (key: string) => void;
@@ -610,6 +648,8 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
   readonly personal: boolean;
   readonly selected: boolean;
   readonly keyboardFocused: boolean;
+  readonly pick: RowPick | undefined;
+  readonly onPick: (chat: ChatSummary) => void;
   readonly onOpen: (chat: ChatSummary) => void;
   readonly onOpenTalkPerson?: (person: OpenTalkPerson) => void;
   readonly agentLens: boolean;
@@ -632,7 +672,7 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
         ) : row.kind === "talk-person" ? (
           <TalkPersonRow person={row.person} selected={selected} onOpen={onOpenTalkPerson} />
         ) : (
-          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
+          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} pick={pick} onPick={onPick} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
         )}
       </Collapse>
     </View>

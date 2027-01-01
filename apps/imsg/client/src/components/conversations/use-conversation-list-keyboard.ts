@@ -3,7 +3,6 @@ import { useEffect, useEffectEvent } from "react";
 import type { ChatSummary, ConversationId } from "@shared/types";
 
 import type { ConversationListViewport } from "./use-conversation-list-viewport";
-import type { ConversationSearchController } from "./use-conversation-search";
 
 import {
   neighborAfterRemoval,
@@ -24,12 +23,13 @@ export function useConversationListKeyboard(args: {
   readonly model: InboxModel;
   readonly selectedId: ConversationId | undefined;
   readonly viewport: ConversationListViewport;
-  readonly search: ConversationSearchController;
+  /** What Escape clears in the list: a selection, else the search. Answers whether there was anything. */
+  readonly clear: () => boolean;
   readonly onOpenChat: (chat: ChatSummary) => void;
   /** REQUIRED: glide moves must never fall back to opening (marking read). */
   readonly onPreviewChat: (chat: ChatSummary) => void;
 }): void {
-  const { enabled, model, selectedId, viewport, search, onOpenChat, onPreviewChat } = args;
+  const { enabled, model, selectedId, viewport, clear, onOpenChat, onPreviewChat } = args;
 
   const move = useEffectEvent((delta: -1 | 1) => {
     const target = nextNavigationTarget(model.navigationEntries, selectedId, delta);
@@ -53,7 +53,7 @@ export function useConversationListKeyboard(args: {
     requestFocus("list-search");
   });
 
-  const clearSearch = useEffectEvent(() => search.clear());
+  const clearSearch = useEffectEvent(() => clear());
 
   const selectNeighborOf = useEffectEvent((conversationId: ConversationId) => {
     // Runs synchronously after the removal action, before re-render — so

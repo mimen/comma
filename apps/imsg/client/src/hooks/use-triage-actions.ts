@@ -50,10 +50,10 @@ function settleFailure(error: unknown): string {
 /**
  * Forward triage on one conversation: clear whichever triage flags it carries, and its agent chats. The row leaves
  * in the frame of the gesture, through the write's optimistic update. Once Convex has the settle, hands `settled` the
- * write that reverses it. `pinned` overrides the live newest message as the anchor; `quiet` leaves failures to the
- * caller's toast.
+ * write that reverses it. `pinned` overrides the live newest message as the anchor; A `batch` settle leaves failures to
+ * the caller's one toast, and tells nobody to move on to the next conversation.
  */
-function settleWrite(chat: ChatSummary, settled: (reverse: () => Promise<void>) => void, opts: { pinned?: string; quiet?: boolean } = {}): Promise<TriageWriteOutcome> {
+function settleWrite(chat: ChatSummary, settled: (reverse: () => Promise<void>) => void, opts: { pinned?: string; batch?: boolean } = {}): Promise<TriageWriteOutcome> {
   return runExclusiveTriageWrite(chat.conversationId, async () => {
     if (settleActionFor(chat) !== "settle") return;
 
@@ -67,13 +67,13 @@ function settleWrite(chat: ChatSummary, settled: (reverse: () => Promise<void>) 
       await state.settleAgents(chat.conversationId);
       return { archived: null };
     });
-    emit(settlingListeners, chat.conversationId);
+    if (!opts.batch) emit(settlingListeners, chat.conversationId);
     try {
       const { archived } = await written;
       // A refused archive un-settles the thread in Convex; this says so.
       archived?.catch((error: unknown) => showToast(`Gmail didn't archive ${chat.displayName}, so it's back in the inbox. ${error instanceof Error ? error.message : ""}`.trim()));
     } catch (error) {
-      if (!opts.quiet) showToast(settleFailure(error));
+      if (!opts.batch) showToast(settleFailure(error));
       throw error;
     }
     emit(resolvedListeners, chat.conversationId);
@@ -114,7 +114,7 @@ export async function settleTriageChats(targets: readonly { chat: ChatSummary; a
   const undoToken = beginUndoAction();
   const reversals: (() => Promise<void>)[] = [];
   const outcomes = await Promise.allSettled(targets.map(({ chat, anchor }) =>
-    settleWrite(chat, (reverse) => reversals.push(reverse), { pinned: anchor, quiet: true })));
+    settleWrite(chat, (reverse) => reversals.push(reverse), { pinned: anchor, batch: true })));
   if (reversals.length > 0) {
     commitUndoAction(undoToken, () => {
       void Promise.allSettled(reversals.map((reverse) => reverse())).then((results) => {

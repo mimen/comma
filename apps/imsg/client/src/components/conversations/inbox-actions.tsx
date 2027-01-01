@@ -7,25 +7,30 @@ import { useTheme } from "@/hooks/use-theme";
 /** The phone's fixed row under the tabs. The desktop row sits in the sidebar header's own flow. */
 export const INBOX_ACTIONS_HEIGHT = 40;
 
-function RowButton({ label, onPress, phone }: {
+function RowButton({ label, onPress, phone, strong = false, disabled = false }: {
   readonly label: string;
   readonly onPress: () => void;
   readonly phone: boolean;
+  readonly strong?: boolean;
+  readonly disabled?: boolean;
 }): React.JSX.Element {
   const theme = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       onPress={onPress}
       hitSlop={4}
       style={(state: InteractionState) => [
         styles.button,
         { backgroundColor: stepFill(theme, state, "transparent") },
+        disabled && styles.disabled,
         focusVisible(state) && focusRing(theme),
       ]}
     >
-      <Text style={[styles.label, phone && styles.labelPhone, { color: theme.textSecondary }]}>{label}</Text>
+      <Text style={[styles.label, phone && styles.labelPhone, { color: strong ? theme.text : theme.textSecondary }]}>{label}</Text>
     </Pressable>
   );
 }
@@ -34,13 +39,20 @@ interface InboxActionsProps {
   readonly phone: boolean;
   /** Where the sitting is ("Catch up, 2 of 5"), or null outside Catch up. */
   readonly catchingUp: string | null;
+  /** How many rows are ticked, or null while not selecting. */
+  readonly selected: number | null;
+  /** Whether this view lets several be settled at once. */
+  readonly canSelect: boolean;
   readonly onCatchUp: () => void;
   /** Null once the sitting is over, when the list itself offers the way back. */
   readonly onLeaveCatchUp: (() => void) | null;
+  readonly onSelect: () => void;
+  readonly onCancelSelect: () => void;
+  readonly onSettleSelected: () => void;
 }
 
-/** The one row under the tabs: Catch up, or where its sitting is and the way out. */
-export function InboxActions({ phone, catchingUp, onCatchUp, onLeaveCatchUp }: InboxActionsProps): React.JSX.Element {
+/** The one row under the tabs: Catch up and Select, or what either of them is in the middle of. */
+export function InboxActions({ phone, catchingUp, selected, canSelect, onCatchUp, onLeaveCatchUp, onSelect, onCancelSelect, onSettleSelected }: InboxActionsProps): React.JSX.Element {
   const theme = useTheme();
   return (
     <View testID="inbox-actions" style={[styles.row, phone && styles.rowPhone]}>
@@ -49,7 +61,17 @@ export function InboxActions({ phone, catchingUp, onCatchUp, onLeaveCatchUp }: I
           <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={[styles.label, styles.title, phone && styles.labelPhone, { color: theme.text }]}>{catchingUp}</Text>
           {onLeaveCatchUp ? <RowButton phone={phone} label="Back to inbox" onPress={onLeaveCatchUp} /> : null}
         </>
-      ) : <RowButton phone={phone} label="Catch up" onPress={onCatchUp} />}
+      ) : selected !== null ? (
+        <>
+          <RowButton phone={phone} strong label={`Settle ${selected}`} disabled={selected === 0} onPress={onSettleSelected} />
+          <RowButton phone={phone} label="Cancel" onPress={onCancelSelect} />
+        </>
+      ) : (
+        <>
+          <RowButton phone={phone} label="Catch up" onPress={onCatchUp} />
+          {canSelect ? <RowButton phone={phone} label="Select" onPress={onSelect} /> : null}
+        </>
+      )}
     </View>
   );
 }
@@ -90,6 +112,7 @@ const styles = StyleSheet.create({
   row: { alignItems: "center", flexDirection: "row", height: 34, justifyContent: "space-between", marginHorizontal: -6 },
   rowPhone: { height: INBOX_ACTIONS_HEIGHT },
   button: { alignItems: "center", borderRadius: Radius.sm, height: 26, justifyContent: "center", paddingHorizontal: 6 },
+  disabled: { opacity: 0.4 },
   label: { fontSize: 12.5, fontVariant: ["tabular-nums"], fontWeight: "500" },
   labelPhone: { fontSize: 15 },
   title: { fontWeight: "600", paddingHorizontal: 6 },

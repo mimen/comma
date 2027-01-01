@@ -19,7 +19,7 @@ import { useInboxMail } from "@/hooks/use-inbox-mail";
 import { type JumpTarget } from "@/hooks/use-messages";
 import { Springs } from "@/constants/springs";
 import { useTheme } from "@/hooks/use-theme";
-import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
+import { onTriageSettling, settleAllChats, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { advanceTarget, publishQueuePosition, queuePosition, useRenderedOrder } from "@/hooks/use-queue-position";
 import { traceTriage } from "@/lib/triage-trace";
 import { openAgentPane } from "@/lib/agent-pane";
@@ -323,6 +323,11 @@ export function MessagesWorkspace({
     const chat = wide && first ? listed.find((row) => row.conversationId === first.conversationId) : undefined;
     if (chat) openChat(chat);
   };
+  /** Several settled together move nowhere: an open conversation among them closes. */
+  const settleMany = (targets: readonly { chat: ChatSummary; anchor: string }[]): void => {
+    if (targets.some(({ chat }) => chat.conversationId === selectedId)) closeSelected();
+    void settleAllChats(targets);
+  };
   const passSelected = useEffectEvent(() => {
     const sitting = getCatchUp();
     if (!selected || !sitting?.items.some((item) => item.conversationId === selected.conversationId)) {
@@ -502,6 +507,7 @@ export function MessagesWorkspace({
       catchUp={catchUp}
       onCatchUp={beginCatchUp}
       onLeaveCatchUp={endCatchUp}
+      onSettleMany={settleMany}
       onFiltersChange={handleFiltersChange}
       onOpenChat={openChat}
       onOpenTalkPerson={openTalkPerson}

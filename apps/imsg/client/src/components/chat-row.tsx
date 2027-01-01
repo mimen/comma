@@ -41,6 +41,9 @@ import { ChatAvatar } from "./avatar";
 import { HandleIcon, SourceIcon } from "./service-label";
 import { RowPan } from "./lazy-surfaces";
 
+/** Whether a row is ticked while several are being selected; "none" has nothing to settle. */
+export type RowPick = "on" | "off" | "none";
+
 /** The Agents lens status word's color: the attention's own, so the line reads like the badge. */
 const STATUS_COLOR = {
   needs_you: "turn",
@@ -208,6 +211,8 @@ function ChatRowInner({
   boldUnread = false,
   selected,
   keyboardFocused = false,
+  pick,
+  onPick,
   onOpen,
   agentLens = false,
   talkLens = false,
@@ -227,6 +232,9 @@ function ChatRowInner({
   selected: boolean;
   /** Glide-mode cursor: the blue ring on the selected row while the keyboard drives the list. */
   keyboardFocused?: boolean;
+  /** While several are being selected, the row ticks instead of opening. */
+  pick?: RowPick;
+  onPick?: (chat: ChatSummary) => void;
   onOpen: (chat: ChatSummary) => void;
   /** The Agents lens: the row also shows the agent chat's title and status, and its time is the agent's. */
   agentLens?: boolean;
@@ -251,7 +259,7 @@ function ChatRowInner({
   const [focusedWithin, setFocusedWithin] = useState(false);
   const [settleHovered, setSettleHovered] = useState(false);
   const [moreHovered, setMoreHovered] = useState(false);
-  const actionsVisible = compact && (hovered || focusedWithin || keyboardFocused);
+  const actionsVisible = compact && pick === undefined && (hovered || focusedWithin || keyboardFocused);
   const last = chat.lastMessage;
   // A send that did not go out (from this session or persisted on the row) marks it until retried or discarded.
   const localFailed = usePendingSends(chat.conversationId).some((m) => m.sendState === "failed" || m.sendState === "notSent");
@@ -316,22 +324,29 @@ function ChatRowInner({
     <Pressable
       testID={testID}
       ref={rowRef as never}
-      role="button"
+      role={pick === undefined ? "button" : "checkbox"}
+      aria-checked={pick === undefined ? undefined : pick === "on"}
+      disabled={pick === "none"}
       // The dot is drawn, so unread has to be spoken here too.
       aria-label={[chat.displayName, chat.subject, sendFailed ? "not delivered" : null, chat.flags.unread || chat.unreadCount > 0 ? "unread" : null, chat.agent ? AGENT_ATTENTION[chat.agent.attention].spoken : null, ...spoken].filter(Boolean).join(", ")}
       aria-selected={selected}
-      onPress={() => onOpen(chat)}
-      onPressIn={() => markOpenStart(chat.conversationId)}
-      onLongPress={() => openMenu(chat)}
+      onPress={() => (pick === undefined ? onOpen(chat) : onPick?.(chat))}
+      onPressIn={pick === undefined ? () => markOpenStart(chat.conversationId) : undefined}
+      onLongPress={pick === undefined ? () => openMenu(chat) : undefined}
       style={({ pressed }) => [
         styles.row,
         compact ? styles.rowWide : styles.rowPhone,
         { backgroundColor: pressed && !selected ? theme.rowSelected : fill },
-        done && styles.done,
+        (done || pick === "none") && styles.done,
         // Drawn inside the pill so the neighbor never clips it, and no content shifts.
         keyboardFocused && ({ outlineColor: theme.focusRing, outlineStyle: "solid", outlineWidth: 2, outlineOffset: -2 } as object),
       ]}
     >
+      {pick === undefined ? null : (
+        <View style={[styles.box, { borderColor: pick === "none" ? "transparent" : pick === "on" ? theme.switchOn : theme.switchOff }, pick === "on" && { backgroundColor: theme.switchOn }]}>
+          {pick === "on" ? <Ionicons aria-hidden name="checkmark" size={13} color={theme.background} /> : null}
+        </View>
+      )}
       <ChatAvatar chat={chat} size={compact ? 32 : 44} />
       <View style={styles.content}>
         <View style={styles.topLine}>
@@ -455,7 +470,7 @@ function ChatRowInner({
     </Pressable>
   );
 
-  if (compact) return <View style={styles.gap}>{row}</View>;
+  if (compact || pick !== undefined) return <View style={styles.gap}>{row}</View>;
 
   return (
     <SwipeableChatRow
@@ -498,6 +513,7 @@ const styles = StyleSheet.create({
     paddingTop: 9,
   },
   done: { opacity: 0.55 },
+  box: { alignItems: "center", alignSelf: "center", borderRadius: 5, borderWidth: 1.5, height: 18, justifyContent: "center", width: 18 },
   late: { fontWeight: "600" },
   rowPhone: {
     alignItems: "center",

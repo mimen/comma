@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, settledCount, test } from "../fixtures/desk";
+import { expect, openView, settledCount, test } from "../fixtures/desk";
 import { FIXTURE_NOW } from "./world";
 
 const WIDE = { width: 1280, height: 800 };
@@ -111,3 +111,53 @@ for (const [device, size] of [["desktop", WIDE], ["phone", PHONE]] as const) {
     await expect(row(page, five[1]!), "a settle does not").toHaveCount(0);
   });
 }
+
+for (const [device, size] of [["desktop", WIDE], ["phone", PHONE]] as const) {
+  test(`select on ${device}: several settle together, a newer message unticks its row, and one Undo brings them all back`, async ({ desk }) => {
+    const { page } = desk;
+    await openInbox(page, size);
+    const before = await names(page);
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Settle 0" })).toBeDisabled();
+    for (const name of ["Avery Brooks", "Nina Park", "Mina Patel"]) await row(page, name).click();
+    await expect(row(page, "Nina Park")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("thread-view"), "ticking opens nothing").toHaveCount(0);
+
+    // Mina writes again before the press, so what was ticked is no longer her last message.
+    await desk.receive("iMessage;-;+16195550211", "One more thing about Saturday", "+16195550211");
+    await expect(page.getByRole("button", { name: "Settle 2" })).toBeVisible();
+    await expect(row(page, "Mina Patel")).toHaveAttribute("aria-checked", "false");
+    await page.getByRole("button", { name: "Settle 2" }).click();
+
+    await expect(page.getByText("Settled 2 conversations", { exact: true })).toBeVisible();
+    await expect(row(page, "Avery Brooks")).toHaveCount(0);
+    await expect(row(page, "Nina Park")).toHaveCount(0);
+    await expect(row(page, "Mina Patel")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Select", exact: true }), "it leaves selecting").toBeVisible();
+    await page.getByRole("button", { name: /^Undo/ }).click();
+    await expect(row(page, "Avery Brooks")).toHaveCount(1);
+    await expect(row(page, "Nina Park")).toHaveCount(1);
+    expect((await names(page)).toSorted()).toEqual(before.toSorted());
+  });
+}
+
+test("select: All offers no box where there is nothing to settle, and Cancel or Escape leaves without settling", async ({ desk }) => {
+  const { page } = desk;
+  await openInbox(page, WIDE);
+  await openView(page, "All");
+  await row(page, "Avery Brooks").hover();
+  await row(page, "Avery Brooks").getByRole("button", { name: "Settle Avery Brooks" }).click();
+  await expect(row(page, "Avery Brooks").getByTestId("row-unanswered")).toHaveCount(0);
+  await expect(row(page, "Nina Park").getByTestId("row-unanswered")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await expect(row(page, "Avery Brooks")).toBeDisabled();
+  await row(page, "Nina Park").click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Select", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Settle 0" }), "Cancel forgets what was ticked").toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+  await openView(page, "Waiting");
+  await expect(page.getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
+});
