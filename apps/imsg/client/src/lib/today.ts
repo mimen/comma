@@ -1,6 +1,7 @@
 import type { FunctionReturnType } from "convex/server";
 import { matchesFilters } from "@shared/chat-state";
-import { TODAY_SETTLE_GROUP, TODAY_TIME_ZONE, todayWindow } from "@shared/today";
+import { PACIFIC_TIME_ZONE, todayWindow } from "@shared/pacific-day";
+import { TODAY_SETTLE_GROUP } from "@shared/today";
 import type { ChatSummary, ConversationId } from "@shared/types";
 import { agentModelLabel } from "./agent-models";
 import type { todayApi } from "./convex-api";
@@ -145,11 +146,11 @@ export interface TodayPlan {
 }
 
 export function todayTime(at: number): string {
-  return new Date(at).toLocaleTimeString("en-US", { timeZone: TODAY_TIME_ZONE, hour: "numeric", minute: "2-digit" });
+  return new Date(at).toLocaleTimeString("en-US", { timeZone: PACIFIC_TIME_ZONE, hour: "numeric", minute: "2-digit" });
 }
 
 export function todayDate(at: number): string {
-  return new Date(at).toLocaleDateString("en-US", { timeZone: TODAY_TIME_ZONE, weekday: "long", month: "short", day: "numeric" });
+  return new Date(at).toLocaleDateString("en-US", { timeZone: PACIFIC_TIME_ZONE, weekday: "long", month: "short", day: "numeric" });
 }
 
 const NEW_DETAIL = "Arrived after the queue was built. Newest first, not ranked. Update ranks them in.";
@@ -318,7 +319,7 @@ const BUSY_COPY: Record<TodayMode, { label: string; meta: string }> = {
 /** The header's button label and meta line while a build runs. */
 export const busyCopy = (busy: TodayBusy): { label: string; meta: string } => BUSY_COPY[busy.mode];
 
-const shortDate = (at: number): string => new Date(at).toLocaleDateString("en-US", { timeZone: TODAY_TIME_ZONE, month: "short", day: "numeric" });
+const shortDate = (at: number): string => new Date(at).toLocaleDateString("en-US", { timeZone: PACIFIC_TIME_ZONE, month: "short", day: "numeric" });
 
 /** The idle meta line: when the queue was built or updated, the session an Update continued, and what was read. */
 /** The card's meta line: when the queue was built, or last updated. */

@@ -8,7 +8,7 @@ import { liveThoughtLine } from "@/components/agent/vendor/live-thought-line";
 import type { AgentChatSummary } from "./agent-api";
 import type { talkItemsApi } from "./convex-api";
 import { chunkToday, type TodayPlan, type TodaySectionKey } from "./today";
-import { todayWindow } from "@shared/today";
+import { todayWindow } from "@shared/pacific-day";
 import { conversationRoute } from "@shared/imessage";
 import { platformBadge, platformServiceBadges, PROFILES, type PlatformBadge } from "@shared/platform-profile";
 import type { ChatSummary, ConversationId, Platform, StateCounts, StateFilter, TypeFilter } from "@shared/types";

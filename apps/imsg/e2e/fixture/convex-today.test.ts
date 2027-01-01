@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { TodayView } from "../../../../convex/schema/comma/validators";
+import type { TodayView } from "../../../../convex/schema/comma/todayQueue";
 import { createApp } from "../../server/app";
 import type { Config } from "../../server/config";
 import { OverlayDb } from "../../server/db";

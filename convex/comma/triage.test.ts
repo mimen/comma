@@ -1,7 +1,7 @@
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { todayWindow } from "../../apps/imsg/shared/today";
+import { todayWindow } from "../../apps/imsg/shared/pacific-day";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { ALLOWED_EMAIL } from "../_lib/authed";

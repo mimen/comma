@@ -1,16 +1,4 @@
 import { Database } from "bun:sqlite";
-import type { TodaySession } from "./today/session";
-
-export interface TodayCardRow {
-  conversation_id: string;
-  window_size: number;
-  /** Hash of the card's exact input; see cardKey. */
-  input_hash: string;
-  model: string;
-  payload: string;
-}
-
-const TODAY_SESSION_TTL_MS = 7 * 86_400_000;
 
 export class OverlayDb {
   private db: Database;
@@ -58,15 +46,8 @@ export class OverlayDb {
     `);
     // Reply suggestions were removed; drop their local caches and feedback tables.
     this.db.exec("DROP TABLE IF EXISTS suggestion_result_cache; DROP TABLE IF EXISTS suggestion_feedback; DROP TABLE IF EXISTS suggestion_cache;");
-    // Today build state, written only by the Today worker: when a conversation was last read, for the
-    // backlog rotation, each thread's card per message window, valid while its input hash matches, and the
-    // model sessions that Updates continue.
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS today_read (
-        conversation_id TEXT PRIMARY KEY,
-        read_at INTEGER NOT NULL
-      );
-    `);
+    // The daily Today plan was removed; drop its read times, thread cards and model sessions, all rebuilt each morning.
+    this.db.exec("DROP TABLE IF EXISTS today_read; DROP TABLE IF EXISTS today_card_cache; DROP TABLE IF EXISTS today_session;");
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS today_card_cache (
         conversation_id TEXT NOT NULL,
@@ -209,52 +190,6 @@ export class OverlayDb {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       )
       .run(key, value);
-  }
-
-  todayReadAt(): Map<string, number> {
-    const rows = this.db.query<{ id: string; at: number }, []>("SELECT conversation_id AS id, read_at AS at FROM today_read").all();
-    return new Map(rows.map((row) => [row.id, row.at]));
-  }
-
-  markTodayRead(conversationIds: readonly string[], at: number): void {
-    const upsert = this.db.query(`INSERT INTO today_read (conversation_id, read_at) VALUES (?, ?)
-      ON CONFLICT(conversation_id) DO UPDATE SET read_at = excluded.read_at`);
-    this.db.transaction(() => { for (const id of conversationIds) upsert.run(id, at); })();
-  }
-
-  getTodayCard(conversationId: string, windowSize: number): TodayCardRow | null {
-    return this.db.query<TodayCardRow, [string, number]>(
-      `SELECT conversation_id, window_size, input_hash, model, payload FROM today_card_cache
-       WHERE conversation_id = ? AND window_size = ?`,
-    ).get(conversationId, windowSize) ?? null;
-  }
-
-  setTodayCard(row: TodayCardRow): void {
-    this.db.query(`INSERT INTO today_card_cache (conversation_id, window_size, input_hash, model, payload, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(conversation_id, window_size) DO UPDATE SET
-        input_hash = excluded.input_hash, model = excluded.model, payload = excluded.payload, created_at = excluded.created_at`)
-      .run(row.conversation_id, row.window_size, row.input_hash, row.model, row.payload, Date.now());
-  }
-
-  getTodaySession(id: string): TodaySession | null {
-    const row = this.db.query<{ payload: string }, [string]>("SELECT payload FROM today_session WHERE id = ?").get(id);
-    if (!row) return null;
-    try {
-      return JSON.parse(row.payload) as TodaySession;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Upserts the session and drops any untouched for a week; an Update only ever continues the newest. */
-  setTodaySession(session: TodaySession): void {
-    const now = Date.now();
-    this.db.transaction(() => {
-      this.db.query(`INSERT INTO today_session (id, payload, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`).run(session.id, JSON.stringify(session), now);
-      this.db.query("DELETE FROM today_session WHERE updated_at < ?").run(now - TODAY_SESSION_TTL_MS);
-    })();
   }
 
   // ----------------------------------------------------- comma media queue

@@ -3,7 +3,7 @@ import type { FunctionReturnType } from "convex/server";
 import type { GenericId } from "convex/values";
 import type { internal } from "../../../../convex/_generated/api";
 import { cutText } from "../../shared/cut-text";
-import { TODAY_TIME_ZONE } from "../../shared/today";
+import { PACIFIC_TIME_ZONE } from "../../shared/pacific-day";
 import { personMessage } from "../agent/context";
 import type { ConvexIngest } from "../bridge/convex-ingest";
 import { formatMessages, neutralize } from "./context";
@@ -40,7 +40,7 @@ export function renderSummaryPrompt(context: SummaryContext): { system: string; 
   const prompt = [
     ...head,
     "Their recent messages across Milad's conversations, newest first, with Milad's side of their one-to-one threads:",
-    `<person_messages>\n${formatMessages(context.lines.map(personMessage), { timeZone: TODAY_TIME_ZONE })}\n</person_messages>`,
+    `<person_messages>\n${formatMessages(context.lines.map(personMessage), { timeZone: PACIFIC_TIME_ZONE })}\n</person_messages>`,
   ].join("\n");
   return { system, prompt };
 }

@@ -40,7 +40,6 @@ export function settleHint(chat: ChatSummary, now: number): SettleHint | null {
   const last = chat.lastMessage;
   if (!last || last.isFromMe || last.hasAttachments || now - last.dateCreated < HINT_AGE_MS) return null;
   if (chat.kind !== "dm" || !chat.flags.unresponded || chat.flags.pinned || chat.draft || chat.agent || chat.talk) return null;
-  if (chat.later?.followUp?.due || chat.later?.returned) return null;
-  const hint = hintOfText(last.text, chat.participants[0]?.address);
-  return hint === "closing" && chat.settleHintsOff ? null : hint;
+  if (chat.settleHintsOff || chat.later?.followUp?.due || chat.later?.returned) return null;
+  return hintOfText(last.text, chat.participants[0]?.address);
 }

@@ -2,11 +2,12 @@ import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 
 import { conversationFlags } from "../../apps/imsg/shared/chat-state";
-import { TODAY_TIME_ZONE, todayCandidateState, todayWindow } from "../../apps/imsg/shared/today";
+import { PACIFIC_TIME_ZONE, todayWindow } from "../../apps/imsg/shared/pacific-day";
+import { todayCandidateState } from "../../apps/imsg/shared/today";
 import type { Doc, Id } from "../_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "../_generated/server";
 import { assertAllowed } from "../_lib/authed";
-import { todayCandidate, todayMode, todayQueue, todayRun, todayView, type TodayCandidate, type TodayMode, type TodayRun } from "../schema/comma/validators";
+import { todayCandidate, todayMode, todayQueue, todayRun, todayView, type TodayCandidate, type TodayMode, type TodayRun } from "../schema/comma/todayQueue";
 
 import { sameSecret } from "./bridgeAuth";
 import { internalMutation, mutation } from "./changeLog";
@@ -96,7 +97,7 @@ export const pendingBuild = query({
 
 // Ingest routes. They are mutations because the ingest route runs mutations.
 
-const laHour = new Intl.DateTimeFormat("en-US", { timeZone: TODAY_TIME_ZONE, hour: "2-digit", hourCycle: "h23" });
+const laHour = new Intl.DateTimeFormat("en-US", { timeZone: PACIFIC_TIME_ZONE, hour: "2-digit", hourCycle: "h23" });
 
 /** A build Milad ran before 7:00 AM LA wall clock is overnight work, so the morning build still runs, once. */
 function builtOvernight(run: TodayRun, day: string): boolean {

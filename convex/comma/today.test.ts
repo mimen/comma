@@ -1,12 +1,12 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { todayWindow } from "../../apps/imsg/shared/today";
+import { todayWindow } from "../../apps/imsg/shared/pacific-day";
 import { api, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
-import type { TodayQueue } from "../schema/comma/validators";
+import type { TodayQueue } from "../schema/comma/todayQueue";
 
 import { commaModules, namePerson } from "./testModules.vitest";
 

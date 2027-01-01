@@ -24,10 +24,10 @@ import {
   reactionFields,
   scheduledFields,
   syncStateFields,
-  todayQueueFields,
   personSummaryFields,
   triageEventFields,
 } from "./validators";
+import { todayQueueFields } from "./todayQueue";
 
 export const comma_accounts = defineTable(accountFields).index("by_platform_externalId", ["platform", "externalId"]);
 export const comma_oauth_states = defineTable(oauthStateFields).index("by_state", ["state"]);
@@ -127,6 +127,7 @@ export const comma_agent_commands = defineTable(agentCommandFields)
   .index("by_status_createdAt", ["status", "createdAt"])
   .index("by_chatId", ["chatId"]);
 
+/** The daily plan Comma opened on until January 2027. Kept as history; nothing writes it. */
 export const comma_today_queue = defineTable(todayQueueFields).index("by_day", ["day"]);
 
 export const comma_person_summaries = defineTable(personSummaryFields).index("by_personId", ["personId"]);

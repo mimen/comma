@@ -37,8 +37,6 @@ export interface AiConfig {
   gatewayKey: string;
   /** Fast-lane model for suggestions. Effort suffix is part of the id. */
   fastModel: string;
-  /** Vault root, read for the profile blob and contact candidates. */
-  vaultPath: string;
 }
 
 function loopbackHostname(): string {
@@ -107,7 +105,6 @@ export function loadAiSettings(env: Record<string, string | undefined>, gatewayK
       gatewayUrl: (env.AI_GATEWAY_URL ?? "http://127.0.0.1:8317").replace(/\/$/, ""),
       gatewayKey,
       fastModel: env.AI_FAST_MODEL ?? "gpt-5.6-luna(low)",
-      vaultPath: env.AI_VAULT_PATH ?? `${env.HOME ?? ""}/Documents/milad-vault`,
     },
     whisper: {
       binaryPath: env.WHISPER_BINARY_PATH?.trim() || null,

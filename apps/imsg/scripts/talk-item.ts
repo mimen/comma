@@ -1,6 +1,6 @@
 /**
  * Writes, closes or lists a bot's talk items: things Milad owes a conversation with a person. Comma
- * shows them in a strip under that conversation's header, the To talk to view, and Today when due.
+ * shows them in a strip under that conversation's header, the To talk to view, and Catch up when due.
  * Runs `bunx convex run` from the repo root, so it needs the Convex CLI's deployment access.
  *
  *   bun scripts/talk-item.ts --bot uw27 --id UW27-21 (--to <address|chatGuid|conversationId> | --person <personId>) --why "…"

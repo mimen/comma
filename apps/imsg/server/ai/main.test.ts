@@ -10,7 +10,7 @@ const env = { CONVEX_CLOUD_URL: "https://x.convex.cloud/", CONVEX_SITE_URL: "htt
 test("the AI process needs Convex and the bridge secret, never BlueBubbles", () => {
   const config = loadAiProcessConfig(env, "key");
   expect(config).toMatchObject({ convexCloudUrl: "https://x.convex.cloud", dbPath: "imsg.db",
-    ai: { gatewayKey: "key", vaultPath: "/Users/test/Documents/milad-vault" }, whisper: { binaryPath: null } });
+    ai: { gatewayKey: "key" }, whisper: { binaryPath: null } });
   expect(() => loadAiProcessConfig({ ...env, COMMA_BRIDGE_SECRET: "" }, "key")).toThrow("COMMA_BRIDGE_SECRET is unset");
 });
 

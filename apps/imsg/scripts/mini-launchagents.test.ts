@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,6 +23,7 @@ describeMac("Mini LaunchAgent installation", () => {
     mkdirSync(install, { recursive: true });
     writeFileSync(join(install, "com.milad.imsg.plist"), "prior server plist");
     writeFileSync(join(install, "com.milad.imsg-expo.plist"), "prior expo plist");
+    writeFileSync(join(install, "com.milad.imsg-today.plist"), "retired plist");
 
     const result = Bun.spawnSync({
       cmd: ["/bin/bash", installer, "--repo", repo, "--home", home, "--install-dir", install, "--no-load"],
@@ -52,18 +53,11 @@ describeMac("Mini LaunchAgent installation", () => {
     expect(agent).toContain("server/agent/main.ts");
     expect(agent).toContain(`<string>${repo}/apps/imsg</string>`);
     expect(agent).not.toMatch(/__(HOME|REPO_DIR)__/);
-    const today = readFileSync(join(install, "com.milad.imsg-today.plist"), "utf8");
-    expect(today).toContain(`<string>${home}/Programming/Repos/hub/bin/run</string>`);
-    expect(today).toContain("<string>mini.launchd.com.milad.imsg-today</string>");
-    expect(today).toContain("<string>--timeout</string>\n    <string>1200</string>");
-    expect(today).toContain(`cd ${repo}/apps/imsg &amp;&amp; exec -a comma:today ${home}/.bun/bin/bun server/today/trigger.ts`);
-    expect(today).toContain("<key>Hour</key><integer>7</integer><key>Minute</key><integer>0</integer>");
-    expect(today).not.toContain("KeepAlive");
-    expect(today).not.toContain("RunAtLoad");
-    expect(today).not.toMatch(/__(HOME|REPO_DIR)__/);
     const backup = join(home, "Library/Application Support/imsg-deploy/launchagents");
     expect(readFileSync(join(backup, "com.milad.imsg.previous.plist"), "utf8")).toBe("prior server plist");
     expect(readFileSync(join(backup, "com.milad.imsg-expo.previous.plist"), "utf8")).toBe("prior expo plist");
+    expect(existsSync(join(install, "com.milad.imsg-today.plist")), "the retired job is uninstalled").toBe(false);
+    expect(readFileSync(join(backup, "com.milad.imsg-today.previous.plist"), "utf8")).toBe("retired plist");
   });
 
   test("rejects a worktree as the production service checkout", () => {

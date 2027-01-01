@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { todayWindow } from "@shared/today";
+import { todayWindow } from "@shared/pacific-day";
 import type { ConversationId } from "@shared/types";
 import { useQuery } from "convex/react";
 import { useState } from "react";

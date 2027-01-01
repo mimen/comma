@@ -1,8 +1,8 @@
 import type { GenericId } from "convex/values";
-import type { TodayMode as BuildMode, TodayQueue, TodayRun, TodayView } from "../../../../convex/schema/comma/validators";
+import type { TodayMode as BuildMode, TodayQueue, TodayRun, TodayView } from "../../../../convex/schema/comma/todayQueue";
 import { matchesFilters } from "../../shared/chat-state";
 import { fixtureChatGuid } from "../../shared/fixture-ids";
-import { todayWindow } from "../../shared/today";
+import { todayWindow } from "../../shared/pacific-day";
 import type { ChatSummary } from "../../shared/types";
 import { FIXTURE_NOW, TODAY_SEED } from "./world";
 

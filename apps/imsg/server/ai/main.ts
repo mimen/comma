@@ -1,5 +1,4 @@
 import { ConvexClient } from "convex/browser";
-import { makeFunctionReference } from "convex/server";
 import { AI_STATUS_KEY } from "../../shared/executors";
 import { PERSON_SUMMARY_BUDGET, PrecomputeBudget } from "../bridge/budget";
 import { createAiHandlers } from "../bridge/commands/ai";
@@ -8,16 +7,13 @@ import { aiLane, OutboxBridge } from "../bridge/outbox";
 import { StatusPublisher } from "../bridge/state";
 import { loadAiSettings, loadGatewayKey, type AiConfig, type WhisperConfig } from "../config";
 import { OverlayDb } from "../db";
-import { buildToday, todayPort } from "../today/build";
-import { startTodayWorker, type PendingBuild } from "../today/worker";
 import { WhisperService, type AudioSource } from "../whisper";
-import { loadProfile } from "./context";
 import { Gateway } from "./gateway";
 import { summarizePerson } from "./person-summary";
 
 /**
  * comma:ai, the Mini's model process: the ai outbox lane (transcription), the
- * aiBackground lane (person summaries), the Today build, and its own `ai` status row. It reads and writes only Convex,
+ * aiBackground lane (person summaries), and its own `ai` status row. It reads and writes only Convex,
  * through the bridge ingest routes, and never BlueBubbles, so it needs no BB_PASSWORD.
  */
 
@@ -70,8 +66,6 @@ const STORED_AUDIO_EXTENSIONS: Readonly<Record<string, string>> = {
   "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/mpeg": ".mp3", "audio/x-caf": ".caf", "audio/amr": ".amr", "audio/wav": ".wav",
 };
 
-const pendingBuild = makeFunctionReference<"query", { bridgeKey: string }, PendingBuild | null>("comma/today:pendingBuild");
-
 export function startAi(deps: {
   config: AiProcessConfig;
   db: OverlayDb;
@@ -100,18 +94,10 @@ export function startAi(deps: {
   // Background person summaries drain in their own lane, so a user's transcription never waits behind one.
   const outbox = new OutboxBridge({ config, ingest, client, now,
     lanes: [aiLane({ ingest, handlers }), aiLane({ ingest, handlers, lane: "aiBackground" })] });
-  const port = todayPort(ingest);
-  const today = startTodayWorker({
-    subscribe: (receive) => client.onUpdate(pendingBuild, { bridgeKey: config.commaBridgeSecret }, receive,
-      (error) => console.error(`comma ai today subscription: ${String(error)}`)),
-    port,
-    build: (claim, signal) => buildToday({ gateway, profile: () => loadProfile(config.ai.vaultPath), store: db, port, now, log: console.log }, claim, signal),
-  });
   return {
     health: () => ({ personSummaries: summaryBudget.health(), outbox: { inFlight: outbox.inFlight, lastExecutedAt: outbox.lastExecutedAt } }),
     flush: async () => { await status.flush(); await outbox.flush(); },
-    idle: () => today.idle(),
-    stop: () => { today.stop(); outbox.stop(); status.stop(); },
+    stop: () => { outbox.stop(); status.stop(); },
   };
 }
 
@@ -130,7 +116,6 @@ async function main() {
   console.error(`comma ai: started (gateway ${config.ai.gatewayKey ? "configured" : "missing"})`);
   const shutdown = async () => {
     running.stop();
-    await Promise.race([running.idle(), new Promise<void>((resolve) => setTimeout(resolve, 3_000).unref())]);
     await client.close().catch(() => undefined);
     process.exit(0);
   };

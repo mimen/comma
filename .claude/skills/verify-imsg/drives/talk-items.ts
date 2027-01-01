@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, openView, test } from "../fixtures/desk";
-import { todayWindow } from "../../shared/today";
+import { todayWindow } from "../../shared/pacific-day";
 
 const evidence = process.env.VERIFY_IMSG_EVIDENCE!;
 const shot = (name: string) => join(evidence, `${name}.png`);

@@ -28,7 +28,6 @@ describe("extractText", () => {
 
 const config: AiConfig = {
   gatewayUrl: "http://127.0.0.1:8317", gatewayKey: "key", fastModel: "gpt-5.6-luna(low)",
-  vaultPath: "",
 };
 
 describe("structured output capability", () => {
@@ -106,18 +105,6 @@ describe("request shape", () => {
     const bodies = capture(gateway);
     await gateway.completeStructured("x", { type: "object" }, { model: "claude-haiku-5-5", maxTokens: 10, timeoutMs: 100, effort: "low" });
     expect(bodies[0]?.output_config).toMatchObject({ effort: "low" });
-  });
-
-  test("a call with history sends the turns in order and leaves caching to the gateway", async () => {
-    const gateway = new Gateway(config);
-    const bodies = capture(gateway);
-    const history = [{ role: "user" as const, content: "first" }, { role: "assistant" as const, content: '{"brief":"b"}' }];
-    await gateway.completeStructured("next", { type: "object" }, { model: "claude-opus-5-6", maxTokens: 10, timeoutMs: 100, system: "rules", history });
-    expect(bodies[0]?.messages).toEqual([...history, { role: "user", content: "next" }]);
-    expect(bodies[0]).not.toHaveProperty("cache_control");
-    expect(bodies[0]?.system).toBe("rules");
-    await gateway.completeStructured("solo", { type: "object" }, { model: "claude-opus-5-6", maxTokens: 10, timeoutMs: 100, history: [] });
-    expect(bodies[1]?.cache_control, "empty history is a single turn").toEqual({ type: "ephemeral", ttl: "1h" });
   });
 
   test("a large max_tokens passes the SDK's streaming guard with the call's own timeout", async () => {

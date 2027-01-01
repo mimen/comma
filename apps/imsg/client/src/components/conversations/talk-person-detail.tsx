@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatAddress } from "@shared/address";
-import { todayWindow } from "@shared/today";
+import { todayWindow } from "@shared/pacific-day";
 import { router } from "expo-router";
 import { useState, type JSX } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";

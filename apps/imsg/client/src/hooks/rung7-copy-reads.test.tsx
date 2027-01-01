@@ -5,7 +5,7 @@ import { JSDOM } from "jsdom";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatSummary, ConversationId } from "@shared/types";
-import { todayWindow } from "@shared/today";
+import { todayWindow } from "@shared/pacific-day";
 import { createCopyRuntime } from "@/device-copy/boot";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";

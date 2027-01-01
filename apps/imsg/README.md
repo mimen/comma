@@ -80,7 +80,6 @@ The server processes read `apps/imsg/.env` (copy `.env.example`). It is gitignor
 | `AI_GATEWAY_URL` | `http://127.0.0.1:8317` | the AI gateway the AI lanes and the agent call |
 | `AI_GATEWAY_KEY` | `~/.cli-proxy-api-key` | gateway key; `CLAUDE_GPT_GATEWAY_API_KEY` also works. Unset turns the AI surfaces off |
 | `AI_FAST_MODEL` | `gpt-5.6-luna(low)` | model for quick AI work |
-| `AI_VAULT_PATH` | `~/Documents/milad-vault` | vault root, read for the profile and contact candidates |
 | `COMMA_AGENT_ENABLED` | off | `1` starts the agent pane's sessions |
 | `COMMA_AGENT_ADDENDUM` | the vault's `ClaudeConfig/references/comma-agent.md` | instructions added to every agent session |
 | `COMMA_AGENT_SCRATCH` | `~/.local/share/comma-agent` | the agent sessions' working directories |

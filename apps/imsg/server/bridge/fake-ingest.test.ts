@@ -24,6 +24,6 @@ test("every kind the Mini's processes post to /comma/ingest is in the Convex ROU
     .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"))
     .flatMap((path) => [...readFileSync(join(server, path), "utf8")
       .matchAll(/\b(?:ingest|base|port)\.(?:post|request)(?:<[^>]*>)?\(\s*"(\w+)"/g)].map((match) => match[1]!)));
-  for (const kind of ["account", "conversations", "messages", "claim", "agentClaim", "todayClaim"]) expect(posted).toContain(kind);
+  for (const kind of ["account", "conversations", "messages", "claim", "agentClaim"]) expect(posted).toContain(kind);
   expect([...posted].filter((kind) => !ROUTED_KINDS.has(kind))).toEqual([]);
 });

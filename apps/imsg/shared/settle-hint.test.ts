@@ -72,8 +72,8 @@ describe("settleHint", () => {
     expect(settleHint(chat("Sounds good", patch, last), NOW)).toBeNull();
   });
 
-  test("hints off silence closing replies and leave automated texts hinted", () => {
+  test("hints off silence both kinds, so Keep always takes the hint away", () => {
     expect(settleHint(chat("Sounds good", { settleHintsOff: true }), NOW)).toBeNull();
-    expect(settleHint(chat("Doors at 9. Reply STOP to opt out", { settleHintsOff: true }), NOW)).toBe("automated");
+    expect(settleHint(chat("Doors at 9. Reply STOP to opt out", { settleHintsOff: true }), NOW)).toBeNull();
   });
 });

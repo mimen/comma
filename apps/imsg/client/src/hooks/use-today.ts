@@ -1,6 +1,6 @@
 import { useConvex, useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { todayWindow } from "@shared/today";
+import { todayWindow } from "@shared/pacific-day";
 import type { ChatSummary } from "@shared/types";
 import type { Question } from "@/device-copy/port";
 import { conversationToChat, type ConvexConversation } from "@/lib/convex-adapters";
