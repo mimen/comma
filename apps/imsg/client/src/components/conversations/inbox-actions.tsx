@@ -88,6 +88,7 @@ export function CatchUpDonePanel({ empty, onNextFive, onLeave }: {
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
+      hitSlop={6}
       style={(state: InteractionState) => [
         styles.panelButton,
         { backgroundColor: stepFill(theme, state, theme.chipBg), borderColor: theme.chipBorder },

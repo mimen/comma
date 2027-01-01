@@ -1,10 +1,12 @@
 import { settleActionFor } from "@shared/chat-state";
+import { settleHint } from "@shared/settle-hint";
 import type { ChatSummary, Message } from "@shared/types";
 
 import { differenceInCalendarDays, formatMonthDay, formatWeekday } from "@/lib/date-format";
 import { compactAge } from "@/lib/turn-age";
 
-export type StripTone = "turn" | "waiting" | "settled";
+/** "finished" is the user's turn on a message that looks like the end of it. */
+export type StripTone = "turn" | "waiting" | "settled" | "finished";
 
 /** What the state strip above the composer says about the open conversation. */
 export interface StripCopy {
@@ -77,5 +79,6 @@ export function stripCopy({ chat, messages, historyComplete, now, compact }: Str
     : historyComplete && messages.length > 0
       ? "You haven't replied yet"
       : null;
+  if (settleHint(chat, now)) return { tone: "finished", lead: "Looks finished", detail: replied, action };
   return { tone: "turn", lead: `Your turn · ${compactAge(now - since)}`, detail: replied, action };
 }

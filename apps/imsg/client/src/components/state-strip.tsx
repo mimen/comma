@@ -24,7 +24,7 @@ import { PassButton } from "./conversations/pass-button";
 import { BlurSwap } from "./motion/blur-swap";
 
 function ToneIcon({ tone, colors }: { readonly tone: StripTone; readonly colors: ReturnType<typeof useTheme> }) {
-  if (tone === "settled") return <Ionicons name="checkmark-circle-outline" size={16} color={colors.icon} />;
+  if (tone === "settled" || tone === "finished") return <Ionicons name="checkmark-circle-outline" size={16} color={colors.icon} />;
   if (tone === "waiting") return <Ionicons name="time-outline" size={16} color={colors.icon} />;
   return (
     <Svg width={16} height={16} viewBox="0 0 24 24" aria-hidden>
@@ -72,6 +72,11 @@ function AgentButton({ conversationId, agent, colors }: { readonly conversationI
     </Pressable>
   );
 }
+
+/** Keep on a settle hint: nothing in this conversation is suggested again. */
+const keep = (conversationId: ConversationId): Promise<void> =>
+  import("@/lib/conversation-state").then((m) => m.conversationState()).then((state) => state.keepHint(conversationId))
+    .catch(() => showToast("Couldn't save that. Try again."));
 
 /**
  * The one line on top of the composer: whose turn it is and for how long, Later's state, and
@@ -132,6 +137,18 @@ export function StateStrip({
       <View style={styles.spacer} />
       {agent ? <AgentButton conversationId={conversationId} agent={agent} colors={colors} /> : null}
       <PassButton conversationId={conversationId} phone={!wide} />
+      {copy?.tone === "finished" ? (
+        <Pressable
+          testID="thread-keep"
+          accessibilityRole="button"
+          accessibilityLabel="Keep, and stop suggesting to settle here"
+          onPress={() => void keep(conversationId)}
+          hitSlop={4}
+          style={({ hovered, pressed }) => [styles.action, (hovered || pressed) && { backgroundColor: colors.rowHover }]}
+        >
+          <Text style={[styles.actionText, { color: colors.text }]}>Keep</Text>
+        </Pressable>
+      ) : null}
       {/* Waiting has a settle action too, but the strip only offers it where it is the next step. */}
       {copy && copy.tone !== "waiting" && copy.action && (
         <Pressable
