@@ -352,13 +352,8 @@ const ownBubble = (text: string) => `() => [...document.querySelectorAll('[data-
   .filter((element) => element.getAttribute("aria-label") === "You: ${text}").length`;
 
 test("ratchet: a new message shows it is sending within 50 ms of Send", async ({ desk }) => {
+  expect((await desk.request.post("/__fixture/send-timing", { data: { delayMs: 300 } })).ok()).toBe(true);
   const page = desk.page;
-  // send-timing does not reach createChat, so hold its enqueue the way a real bridge would.
-  await page.route("**/__fixture/convex", async (route) => {
-    const body = route.request().postDataJSON() as { name: string; args: { payload?: { kind: string } } };
-    if (body.name === "comma/outbox:enqueue" && body.args.payload?.kind === "createChat") await new Promise((resolve) => setTimeout(resolve, 300));
-    await continueHeld(route);
-  });
   const send = await composeToAlex(page, "palette probe");
   // The palette's Sending ring paints on the click; the thread with the bubble mounts a frame later.
   await timeToFrame(page, "pointerdown", `() => document.querySelector('[aria-label="Sending"]') !== null || (${ownBubble("palette probe")})() > 0`);
@@ -368,13 +363,14 @@ test("ratchet: a new message shows it is sending within 50 ms of Send", async ({
 });
 
 test("a new message shows at once and turns Not delivered with a toast when the bridge fails it", async ({ desk }) => {
-  expect((await desk.request.post("/__fixture/fault", { data: { method: "createChat" } })).ok()).toBe(true);
+  expect((await desk.request.post("/__fixture/fault", { data: { method: "sendText" } })).ok()).toBe(true);
   const page = desk.page;
   const send = await composeToAlex(page, "palette fault probe");
   const shown = page.waitForFunction(`(${ownBubble("palette fault probe")})() > 0`, undefined, { polling: "raf", timeout: 5_000 });
   await send.click();
   await shown;
-  await expect(page.getByText(/^Couldn't start/)).toBeVisible();
+  const toast = page.getByRole("status").filter({ hasText: "Couldn't send. Check the Mac mini connection." });
+  await expect(toast.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(page.getByTestId("thread-view").getByText("Not delivered", { exact: true })).toBeVisible();
 });
 

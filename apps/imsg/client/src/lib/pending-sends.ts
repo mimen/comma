@@ -415,11 +415,6 @@ export const pendingSends = {
   upsert: (conversationId: ConversationId, message: Message) => update(conversationId, (current) => upsertMessage([...current], message)),
   settle: (conversationId: ConversationId, guid: string, message: Message) => update(conversationId, (current) =>
     current.some((m) => m.guid === guid) ? settleTemp([...current], guid, message) : current),
-  /** A bubble this session drew for work that is not a queued send (a new chat's first message) did not go out. Retry sends it. */
-  strand: (conversationId: ConversationId, bubble: Message) => {
-    neverQueued.add(bubble.clientKey!);
-    pendingSends.settle(conversationId, bubble.guid, stranded(bubble, "failed"));
-  },
   /** Drops the sends `keep` rejects. */
   retain: (conversationId: ConversationId, keep: (message: Message) => boolean) =>
     update(conversationId, (current) => current.every(keep) ? current : current.filter(keep)),

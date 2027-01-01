@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { addressesMatch, formatAddress } from "@shared/address";
-import { conversationRoute, fromBridgeMessage } from "@shared/imessage";
-import type { Contact, ConversationId, Message } from "@shared/types";
+import { conversationRoute } from "@shared/imessage";
+import type { Contact, ConversationId } from "@shared/types";
 import { router } from "expo-router";
 import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -17,7 +17,7 @@ import { messagingCommandError } from "@/lib/messaging-api";
 import { afterPaint } from "@/lib/after-paint";
 
 import { composeSections, type ComposeRow } from "@/lib/palette/compose-rows";
-import { draftBubble, pendingSends } from "@/lib/pending-sends";
+import { pendingSends } from "@/lib/pending-sends";
 import { conversationRoute as threadHref, selectChat } from "@/lib/selection";
 import { showToast } from "@/lib/toast";
 
@@ -115,35 +115,23 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
     const body = text.trim();
     if (recipients.length === 0 || body === "" || sending) return;
     setSending(true);
-    // createChat lands one recipient in their iMessage conversation; when that already exists, the message shows there
-    // on the click, as a composer send does. A new chat's first message is not a queued send, so it cannot be cancelled.
-    const temp: Message | null = existing ? { ...draftBubble(existing, { text: body }), sendState: "sending" } : null;
-    let closed = false;
-    let handled = false;
-    const closeOnce = () => {
-      if (closed) return;
-      closed = true;
-      onClose();
-    };
-    if (existing && temp) {
-      pendingSends.upsert(existing.conversationId, temp);
+    // Someone with an iMessage thread gets an ordinary send there, so its bubble, Cancel, Retry and failure toast are the
+    // composer's, and Retry never repeats a message that may have gone out.
+    if (existing) {
+      pendingSends.send(existing, { text: body }).catch(() => undefined);
       // Mounting the thread costs a long frame; the Sending ring paints first, on the frame of the click.
       afterPaint(() => {
-        if (handled) return;
-        closeOnce();
+        onClose();
         show(existing.conversationId, existing.displayName);
       });
+      return;
     }
     runCommand(null, { kind: "createChat", addresses: recipients.map((c) => c.address), text: body })
-      .then(({ conversationId, message }) => {
-        handled = true;
-        if (existing && temp && conversationId === existing.conversationId) return pendingSends.settle(conversationId, temp.guid, fromBridgeMessage(message));
-        if (existing && temp) pendingSends.retain(existing.conversationId, (m) => m.guid !== temp.guid);
-        closeOnce();
+      .then(({ conversationId }) => {
+        onClose();
         if (conversationId) show(conversationId);
       })
       .catch((e: unknown) => {
-        if (existing && temp) pendingSends.strand(existing.conversationId, temp);
         const detail = e instanceof Error ? /"error"\s*:\s*"([^"]+)"/.exec(e.message)?.[1] : undefined;
         showToast(messagingCommandError(e, detail ? `Couldn't start: ${detail.slice(0, 120)}` : e instanceof Error ? `Couldn't start: ${e.message.slice(0, 120)}` : "Couldn't start the conversation"));
       })
