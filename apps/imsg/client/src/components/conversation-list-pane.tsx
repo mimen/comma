@@ -8,7 +8,6 @@ import { NativeFlashList } from "./mac-lists/native-message-list";
 
 import { disambiguators, type HandleTiebreak } from "@shared/address";
 import { settleActionFor } from "@shared/chat-state";
-import { settleHint } from "@shared/settle-hint";
 import { ChatRow, type RowPick } from "./chat-row";
 import { FilterChipRow, ViewTabs } from "./conversation-filters";
 import { ConversationFiltersPanel, EmptyLens, TalkPersonRow } from "./lazy-surfaces";
@@ -372,7 +371,6 @@ export function ConversationListPane({
         personal={row.kind === "chat" && row.chat.route.accountId !== null && personalMail.has(row.chat.route.accountId)}
         selected={wide && (row.kind === "chat" ? selectedId === row.chat.conversationId : row.kind === "talk-person" ? selectedTalkPersonId === row.person.personId : false)}
         keyboardFocused={row.kind === "chat" && wide && glide && keyboardNav && selectedId === row.chat.conversationId}
-        hint={row.kind === "chat" && isTab(filters.state) && !ticked && !sitting?.done.has(row.chat.conversationId) && settleHint(row.chat, now) !== null}
         pick={ticked === null || row.kind !== "chat" ? undefined : pickOf(row.chat, ticked)}
         onPick={togglePick}
         onOpen={onOpenChat}
@@ -385,7 +383,7 @@ export function ConversationListPane({
         swipeTomorrow={filters.state === "unresponded"}
       />
     ),
-    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting, ticked, togglePick, now],
+    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting, ticked, togglePick],
   );
   // Unanswered and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
@@ -641,7 +639,7 @@ function catchUpTitle({ items, done }: CatchUp): string {
  * One list cell. Memoized with primitive props so a click or a lens switch re-renders only the
  * cells whose row, selection or leave state changed, not all ~700 mounted ones.
  */
-const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, hint, pick, onPick, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
+const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, pick, onPick, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
   readonly row: InboxRow;
   readonly gone: boolean;
   readonly onCollapsed: (key: string) => void;
@@ -650,8 +648,6 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
   readonly personal: boolean;
   readonly selected: boolean;
   readonly keyboardFocused: boolean;
-  /** A quiet "Settle?": its last message looks like the end of it. */
-  readonly hint: boolean;
   readonly pick: RowPick | undefined;
   readonly onPick: (chat: ChatSummary) => void;
   readonly onOpen: (chat: ChatSummary) => void;
@@ -676,7 +672,7 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
         ) : row.kind === "talk-person" ? (
           <TalkPersonRow person={row.person} selected={selected} onOpen={onOpenTalkPerson} />
         ) : (
-          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} hint={hint} pick={pick} onPick={onPick} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
+          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} pick={pick} onPick={onPick} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
         )}
       </Collapse>
     </View>

@@ -79,7 +79,6 @@ export const conversationView = v.object({
   unreadCount: v.optional(v.number()),
   later: v.optional(laterView),
   passedAt: v.optional(v.number()),
-  settleHintsOff: v.optional(v.literal(true)),
   /** Omitted when true (default). */
   known: v.optional(v.literal(false)),
   /** Omitted when true (default). */
@@ -150,7 +149,6 @@ export interface CompactConversationInput {
   unreadCount: number;
   later?: Infer<typeof laterView>;
   passedAt?: number;
-  settleHintsOff?: true;
   known: boolean;
   contactsAvailable: boolean;
   searchNames: readonly string[];
@@ -217,7 +215,6 @@ export function compactConversationView(input: CompactConversationInput): Conver
     ...(input.unreadCount > 0 ? { unreadCount: input.unreadCount } : {}),
     ...(input.later ? { later: input.later } : {}),
     ...(input.passedAt !== undefined ? { passedAt: input.passedAt } : {}),
-    ...(input.settleHintsOff ? { settleHintsOff: true as const } : {}),
     ...(!input.known ? { known: false as const } : {}),
     ...(!input.contactsAvailable ? { contactsAvailable: false as const } : {}),
     ...(extraSearchNames.length > 0 ? { searchNames: extraSearchNames } : {}),

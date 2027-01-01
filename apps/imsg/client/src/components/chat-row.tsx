@@ -211,7 +211,6 @@ function ChatRowInner({
   boldUnread = false,
   selected,
   keyboardFocused = false,
-  hint = false,
   pick,
   onPick,
   onOpen,
@@ -233,8 +232,6 @@ function ChatRowInner({
   selected: boolean;
   /** Glide-mode cursor: the blue ring on the selected row while the keyboard drives the list. */
   keyboardFocused?: boolean;
-  /** A quiet "Settle?" on the preview line: the last message looks like the end of it. */
-  hint?: boolean;
   /** While several are being selected, the row ticks instead of opening. */
   pick?: RowPick;
   onPick?: (chat: ChatSummary) => void;
@@ -380,8 +377,7 @@ function ChatRowInner({
           </View>
           {/* Trailing slot: the time, or the hover actions on desktop. */}
           <View style={compact ? styles.timeSlot : null}>
-            {/* A hinted row already offers it, one line down. */}
-            {compact && actionsVisible && settleOffered && !hint ? (
+            {compact && actionsVisible && settleOffered ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`${settleLabel} ${chat.displayName}`}
@@ -444,19 +440,6 @@ function ChatRowInner({
               </>
             ) : snippet}
           </Text>
-          {hint ? (
-            <Pressable
-              testID="row-settle-hint"
-              accessibilityRole="button"
-              accessibilityLabel={`Settle ${chat.displayName}? It looks finished`}
-              tabIndex={-1}
-              onPress={(event) => { event.stopPropagation(); settle(); }}
-              hitSlop={compact ? 5 : 10}
-              style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [styles.hint, (hovered || pressed) && { backgroundColor: pressed ? theme.rowSelected : theme.rowHover }]}
-            >
-              <Text style={[styles.hintText, { color: theme.textTertiary, fontSize: compact ? 12 : 14, lineHeight: compact ? 17 : 20 }]}>Settle?</Text>
-            </Pressable>
-          ) : null}
           {compact && actionsVisible ? (
             <Pressable
               accessibilityRole="button"
@@ -627,8 +610,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     width: ROW_SIGNAL_SIZE,
   },
-  hint: { borderRadius: 6, flexShrink: 0, marginHorizontal: -5, paddingHorizontal: 5 },
-  hintText: { fontWeight: "500" },
   signal: {
     alignItems: "center",
     borderRadius: ROW_SIGNAL_SIZE / 2,

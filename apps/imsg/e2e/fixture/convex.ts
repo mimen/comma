@@ -55,7 +55,6 @@ export function conversationRow(chat: ChatSummary): Conversation {
     ...(chat.unreadCount && chat.firstUnreadAt ? { unread: { count: chat.unreadCount, firstAt: chat.firstUnreadAt } } : {}),
     ...(chat.later ? { later: chat.later } : {}),
     ...(chat.passedAt ? { passedAt: chat.passedAt } : {}),
-    ...(chat.settleHintsOff ? { settleHintsOff: chat.settleHintsOff } : {}),
     ...(chat.crm ? { crm: chat.crm } : {}),
   };
 }

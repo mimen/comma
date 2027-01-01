@@ -36,7 +36,6 @@ describe("rowAfter.settle", () => {
   });
 });
 
-test("passing and keeping a hint leave the conversation unanswered", () => {
+test("passing leaves the conversation unanswered", () => {
   expect(rowAfter.pass(makeRow(), 2000)).toMatchObject({ passedAt: 2000, flags: { unresponded: true } });
-  expect(rowAfter.keepHint(makeRow())).toMatchObject({ settleHintsOff: true, flags: { unresponded: true } });
 });

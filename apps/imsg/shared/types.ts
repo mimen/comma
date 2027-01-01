@@ -243,8 +243,6 @@ export interface ChatSummary {
   later?: ChatLater;
   /** When the user last passed on it in Catch up. It stays open and unanswered. */
   passedAt?: number;
-  /** The user kept or answered a closing message here, so nothing here is hinted again. */
-  settleHintsOff?: true;
   /**
    * Deduped, lowercased name terms (display, first, last, nickname,
    * organization…) drawn from every participant's Identity Mirror record —

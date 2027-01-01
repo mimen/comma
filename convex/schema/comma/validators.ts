@@ -418,8 +418,6 @@ export const conversationStateFields = {
   followUp: v.optional(v.object({ at: v.number(), since: v.number(), due: v.boolean(), job: v.optional(v.id("_scheduled_functions")) })),
   /** When Milad last passed on it in Catch up, which offers it after those never passed. */
   passedAt: v.optional(v.number()),
-  /** He kept a settle hint, or answered a closing message a day or more later: nothing here is hinted again. */
-  settleHintsOff: v.optional(v.literal(true)),
 };
 
 /** What a client sees of a conversation's deferrals: shared/chat-state.ts laterOf. */

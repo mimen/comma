@@ -146,8 +146,8 @@ _Avoid_: tapback (outside iMessage-specific code), tapback row
 
 **Triage state**:
 Comma's own per-conversation state that BlueBubbles knows nothing about: dismissal anchors,
-pin, mute, marked-unread, the read time, when it was passed on in Catch up (`passedAt`), whether settle
-hints are off for it (`settleHintsOff`), and the clear log of settles and replies. Convex owns it
+pin, mute, marked-unread, the read time, when it was passed on in Catch up (`passedAt`), and
+the clear log of settles and replies. Convex owns it
 in `comma_conversation_state` and `comma_triage_events` and is its only writer. Clients write it
 with `comma/triage` mutations whose optimistic updates show the change in the frame of the
 gesture; only a read goes on to the Mini, for iMessage's read receipt. A settle anchors on the
@@ -202,13 +202,6 @@ than a week when there is one. A reply, settle, snooze or pass handles one and o
 conversation open and unanswered and is stored as `passedAt`, which puts it behind the others for a week or until they
 write again. The sitting itself lives on the device and ends with the app.
 _Avoid_: queue, plan, session (for the sitting)
-
-**Settle hint**:
-A quiet "Settle?" on the row of a conversation whose last message looks like the end of it, decided by one rule with no
-model call (`shared/settle-hint.ts`): an unanswered one-to-one, a day old, whose last message is a bare closing reply or
-an automated text that wants nothing. Anything unsure gets none, and hints never sort, group or count. `settleHintsOff`
-ends them for a conversation, set by Keep or by answering a closing reply a day or more after it came.
-_Avoid_: suggestion (the reply shelf), auto-settle
 
 **Outbox lane**:
 The executor a queued command waits for, stamped on its `comma_outbox` row at enqueue from the route's

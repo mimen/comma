@@ -45,7 +45,6 @@ export const rowAfter = {
     return flags ? { ...rest, flags } : rest;
   },
   pass: (row: Row, at: number): Row => ({ ...row, passedAt: at }),
-  keepHint: (row: Row): Row => ({ ...row, settleHintsOff: true }),
   markUnread: (row: Row): Row => ({ ...row, flags: patchFlags(row.flags, { unread: true }) }),
   snooze: (row: Row, until: number): Row => {
     const flags = patchFlags(row.flags, { unresponded: false, waiting: false, unread: false });

@@ -20,14 +20,14 @@ export function createTriageFixture(deps: {
 }) {
   const states = new Map<string, ChatState>();
   /** comma_conversation_state fields the shared flag rules never read. */
-  const marks = new Map<string, Pick<ChatSummary, "passedAt" | "settleHintsOff">>();
+  const marks = new Map<string, Pick<ChatSummary, "passedAt">>();
   const write = (chatGuid: string, fields: Partial<ChatState>) => states.set(chatGuid, {
     mutedUnresponded: false, pinned: false, markedUnread: false, readAt: 0, ...states.get(chatGuid), ...fields,
   });
-  const mark = (chatGuid: string, fields: Pick<ChatSummary, "passedAt" | "settleHintsOff">) => marks.set(chatGuid, { ...marks.get(chatGuid), ...fields });
+  const mark = (chatGuid: string, fields: Pick<ChatSummary, "passedAt">) => marks.set(chatGuid, { ...marks.get(chatGuid), ...fields });
 
   /** What Convex reads onto any conversation's row beside its flags: an email thread's too. */
-  function stateFor(chatGuid: string): Pick<ChatSummary, "later" | "passedAt" | "settleHintsOff"> {
+  function stateFor(chatGuid: string): Pick<ChatSummary, "later" | "passedAt"> {
     const later = laterOf(states.get(chatGuid));
     return { ...(later ? { later } : {}), ...marks.get(chatGuid) };
   }
@@ -106,7 +106,6 @@ export function createTriageFixture(deps: {
     "comma/triage:setMuted": async (args) => { await flag(id(args), { mutedUnresponded: args.muted === true }); return null; },
     "comma/triage:markUnread": async (args) => { await flag(id(args), { markedUnread: true }); return null; },
     "comma/triage:pass": async (args) => { await lastOf(id(args)); mark(id(args), { passedAt: Date.now() }); return null; },
-    "comma/triage:keepHint": async (args) => { await lastOf(id(args)); mark(id(args), { settleHintsOff: true }); return null; },
     "comma/later:snooze": async (args) => { await snooze(id(args), Number(args.until)); return null; },
     "comma/later:unsnooze": async (args) => { write(id(args), { snooze: undefined }); return null; },
     "comma/later:setFollowUp": async (args) => { await followUp(id(args), Number(args.at)); return null; },

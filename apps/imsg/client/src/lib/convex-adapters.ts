@@ -83,7 +83,6 @@ export function conversationToChat(row: ConvexConversation): ChatSummary {
     },
     ...(row.later ? { later: row.later } : {}),
     ...(row.passedAt !== undefined ? { passedAt: row.passedAt } : {}),
-    ...(row.settleHintsOff ? { settleHintsOff: row.settleHintsOff } : {}),
     searchNames,
     ...(row.crm ? { crm: row.crm } : {}),
     ...(row.thread ? { thread: row.thread } : {}),

@@ -110,8 +110,7 @@ test("comma/triage settles against the shown last message, reads with a receipt,
   expect((await conversation()).flags?.unread).toBeUndefined();
   expect(await call("comma/outbox:getCommand", { commandId: failed })).toMatchObject({ status: "failed" });
   await triage("pass");
-  await triage("keepHint");
-  expect(await conversation()).toMatchObject({ passedAt: expect.any(Number), settleHintsOff: true });
+  expect(await conversation()).toMatchObject({ passedAt: expect.any(Number) });
 });
 
 test("settle and un-settle carry the conversation's agent chats, and sending a chat's draft settles it", async () => {

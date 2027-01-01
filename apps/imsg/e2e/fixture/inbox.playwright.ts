@@ -161,39 +161,3 @@ test("select: All offers no box where there is nothing to settle, and Cancel or 
   await openView(page, "Waiting");
   await expect(page.getByRole("button", { name: "Select", exact: true })).toHaveCount(0);
 });
-
-test("settle hints: a day-old closing reply gets one, a warm message and a fresh one never do, and Keep ends them there", async ({ desk }) => {
-  const { page, request } = desk;
-  const HOUR = 3_600_000;
-  const wrote = async (number: string, text: string, ago: number) => {
-    const sent = await request.post("/__fixture/receive", { data: { chatGuid: `iMessage;-;${number}`, text, handle: number, dateCreated: FIXTURE_NOW - ago } });
-    expect(sent.ok()).toBe(true);
-  };
-  await wrote("+16195550211", "Sounds good", 25 * HOUR);
-  await wrote("+16195550210", "Love you, get home safe", 24.3 * HOUR);
-  await wrote("+16195550201", "Got it", HOUR);
-  await openInbox(page, WIDE);
-  const hints = page.getByTestId("row-settle-hint");
-  await expect(hints).toHaveCount(1);
-  await expect(row(page, "Love you, get home safe").getByTestId("row-settle-hint")).toHaveCount(0);
-  await expect(row(page, "Got it").getByTestId("row-settle-hint")).toHaveCount(0);
-  const order = await names(page);
-
-  // The row's hint settles on that message, with the usual Undo, and opens nothing.
-  await row(page, "Mina Patel").hover();
-  await expect(row(page, "Mina Patel").getByRole("button", { name: /^Settle/ }), "hovering adds no second Settle").toHaveCount(1);
-  await row(page, "Mina Patel").getByTestId("row-settle-hint").click();
-  await expect(page.getByText("Settled Mina Patel", { exact: true })).toBeVisible();
-  await expect(row(page, "Mina Patel")).toHaveCount(0);
-  await expect(page.getByTestId("thread-view")).toHaveCount(0);
-  await page.getByRole("button", { name: /^Undo/ }).click();
-  await expect.poll(() => names(page), "a hint never moves its row").toEqual(order);
-
-  await row(page, "Mina Patel").click();
-  const strip = page.getByTestId("state-strip");
-  await expect(strip.getByTestId("strip-lead")).toContainText("Looks finished");
-  await expect(strip.getByTestId("thread-settle")).toBeVisible();
-  await strip.getByTestId("thread-keep").click();
-  await expect(strip.getByTestId("strip-lead")).toContainText("Your turn");
-  await expect(hints).toHaveCount(0);
-});

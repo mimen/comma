@@ -61,7 +61,6 @@ export const optimistic = {
   pin: ((store, { conversationId, pinned }) => patchRow(store, conversationId, (row) => rowAfter.pin(row, pinned))) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.setPinned>>,
   markUnread: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.markUnread)) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.markUnread>>,
   pass: ((store, { conversationId }) => patchRow(store, conversationId, (row) => rowAfter.pass(row, Date.now()))) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.pass>>,
-  keepHint: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.keepHint)) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.keepHint>>,
   snooze: ((store, { conversationId, until }) => patchRow(store, conversationId, (row) => rowAfter.snooze(row, until))) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.snooze>>,
   unsnooze: ((store, { conversationId }) => patchRow(store, conversationId, rowAfter.unsnooze, true)) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.unsnooze>>,
   followUp: ((store, { conversationId, at }) => patchRow(store, conversationId, (row) => rowAfter.followUp(row, at))) satisfies OptimisticUpdate<FunctionArgs<typeof laterApi.setFollowUp>>,
@@ -117,14 +116,6 @@ export function conversationStateVia(client: ConversationStateClient) {
         conversationId,
         (row) => rowAfter.pass(row, at),
         () => client.mutation(triageApi.pass, { conversationId }, { optimisticUpdate: optimistic.pass }),
-      );
-    },
-    /** Keep on a settle hint: nothing here is hinted again. */
-    async keepHint(conversationId: ConversationId): Promise<void> {
-      await withCopyOverlay(
-        conversationId,
-        rowAfter.keepHint,
-        () => client.mutation(triageApi.keepHint, { conversationId }, { optimisticUpdate: optimistic.keepHint }),
       );
     },
     /** Later: out of every queue until `until`, or back early on a new message. */

@@ -213,7 +213,7 @@ describe("pin, mute and mark unread", () => {
   });
 });
 
-describe("pass and keepHint", () => {
+describe("pass", () => {
   test("passing leaves the conversation unanswered and records when", async () => {
     const { t, as, c } = await setup();
     await ingest(t, c, { guid: "in-1", at: 10, fromMe: false });
@@ -224,44 +224,6 @@ describe("pass and keepHint", () => {
     expect(passed.passedAt).toBeGreaterThanOrEqual(before);
     expect(await events(t)).toEqual([]);
     await expect(t.mutation(api.comma.triage.pass, { conversationId: c })).rejects.toThrow("Unauthorized");
-  });
-
-  test("keeping a hint turns the conversation's hints off", async () => {
-    const { t, as, c } = await setup();
-    await ingest(t, c, { guid: "in-1", at: 10, fromMe: false });
-    expect(await row(as, c)).not.toHaveProperty("settleHintsOff");
-    await as.mutation(api.comma.triage.keepHint, { conversationId: c });
-    expect((await row(as, c)).settleHintsOff).toBe(true);
-    await expect(t.mutation(api.comma.triage.keepHint, { conversationId: c })).rejects.toThrow("Unauthorized");
-  });
-});
-
-describe("what a late reply teaches", () => {
-  const DAY = 24 * 60 * 60_000;
-  const hintsOff = async (t: T) => (await t.run((ctx) => ctx.db.query("comma_conversation_state").unique()))?.settleHintsOff;
-
-  test("a reply a day after a closing message turns hints off", async () => {
-    const { t, c } = await setup();
-    await ingest(t, c, { guid: "Sounds good", at: 10, fromMe: false });
-    await ingest(t, c, { guid: "out-1", at: 10 + DAY, fromMe: true });
-    expect(await hintsOff(t)).toBe(true);
-  });
-
-  test("a quicker reply, or a late one to any other message, teaches nothing", async () => {
-    for (const [text, after] of [["Sounds good", DAY - 1], ["Dinner on Friday", DAY], ["Sale today. Reply STOP to opt out", DAY]] as const) {
-      const { t, c } = await setup();
-      await ingest(t, c, { guid: text, at: 10, fromMe: false });
-      await ingest(t, c, { guid: "out-1", at: 10 + after, fromMe: true });
-      expect(await hintsOff(t), text).toBeUndefined();
-    }
-  });
-
-  test("a group teaches nothing, since groups are never hinted", async () => {
-    const { t, c } = await setup();
-    await t.run((ctx) => ctx.db.patch(c, { isGroup: true }));
-    await ingest(t, c, { guid: "Sounds good", at: 10, fromMe: false });
-    await ingest(t, c, { guid: "out-1", at: 10 + DAY, fromMe: true });
-    expect(await hintsOff(t)).toBeUndefined();
   });
 });
 

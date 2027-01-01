@@ -53,16 +53,6 @@ describe("stripCopy", () => {
     expect(copy).toMatchObject({ lead: "Your turn · 3h", detail: "You haven't replied yet" });
   });
 
-  test("a day-old closing reply looks finished, and still offers Settle; a warm one stays the user's turn", () => {
-    const at = NOW - 25 * H;
-    const said = (text: string) => {
-      const base = chat({ unresponded: true }, { at, fromMe: false });
-      return stripCopy({ chat: { ...base, lastMessage: { ...base.lastMessage!, text } }, messages: [msg(at - H, true), msg(at, false)], historyComplete: true, now: NOW, compact: false });
-    };
-    expect(said("Sounds good")).toMatchObject({ tone: "finished", lead: "Looks finished", action: "settle" });
-    expect(said("Love you, sounds good")).toMatchObject({ tone: "turn", lead: "Your turn · 1d" });
-  });
-
   test("waiting names whose move it is", () => {
     const copy = stripCopy({ chat: chat({ waiting: true }, { at: NOW - 2 * 24 * H, fromMe: true }), messages: [], historyComplete: false, now: NOW, compact: false });
     expect(copy).toMatchObject({ tone: "waiting", lead: "Waiting on Tracy · 2d", detail: null });
