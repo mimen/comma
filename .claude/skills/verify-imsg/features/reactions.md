@@ -25,7 +25,7 @@ The drive is `apps/imsg/e2e/fixture/golden-reactions.playwright.ts`. It records 
 
 - The fixture clock is pinned, so every reaction event shares one timestamp. The fixture folds tapbacks in arrival order, which is what a later-wins tie gives in Convex.
 - Chips are labelled by glyph (`Love`, `Like`, `Laugh`, `Emphasize`), not by message, so a drive tells messages apart through the stored rows.
-- The agent pane in the fixture does not read `agentContext`. Reactions in agent and Today context are covered by `convex/comma/agentContext.test.ts`, `apps/imsg/server/agent/context.test.ts` and `apps/imsg/server/today/prompt.test.ts`.
+- The agent pane in the fixture does not read `agentContext`. Reactions in agent context are covered by `convex/comma/agentContext.test.ts`, `apps/imsg/server/agent/context.test.ts` and `apps/imsg/server/today/prompt.test.ts`.
 
 ## Emoji reactions
 

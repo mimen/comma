@@ -7,7 +7,7 @@ const evidence = process.env.VERIFY_IMSG_EVIDENCE!;
 const shot = (name: string) => join(evidence, `${name}.png`);
 const day = (offset: number) => new Date(Date.parse(`${todayWindow(Date.now()).day}T00:00:00Z`) + offset * 86_400_000).toISOString().slice(0, 10);
 
-test("talk-items: the To talk to view, Today's section, and the conversation strip with Done and Done all", async ({ desk }) => {
+test("talk-items: the To talk to view and the conversation strip with Done and Done all", async ({ desk }) => {
   test.setTimeout(90_000);
   const { page, request } = desk;
   const convex = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
@@ -42,20 +42,6 @@ test("talk-items: the To talk to view, Today's section, and the conversation str
   await page.waitForTimeout(800);
   await page.screenshot({ path: shot("01-to-talk-to-view"), animations: "disabled" });
 
-  await openView(page, "Today");
-  // Alex Rivera and Jordan Lee are ranked today, so only the SMS chat lands in the section, past the ranked groups.
-  const talkSection = page.getByRole("heading", { name: "To talk to" });
-  await expect(async () => {
-    await page.mouse.move(170, 600);
-    await page.mouse.wheel(0, 1500);
-    await expect(talkSection).toBeVisible({ timeout: 500 });
-  }).toPass({ timeout: 20_000 });
-  await talkSection.scrollIntoViewIfNeeded();
-  const sectionRows = page.locator('[data-testid="conversation-row"]').filter({ hasText: "Sam Chen" });
-  await expect(sectionRows).toHaveCount(1);
-  await page.waitForTimeout(800);
-  await page.screenshot({ path: shot("02-today-section"), animations: "disabled" });
-
   await openView(page, "To talk to");
   await rows.filter({ hasText: "Alex Rivera" }).click();
   const strip = page.getByTestId("talk-strip");
@@ -65,18 +51,18 @@ test("talk-items: the To talk to view, Today's section, and the conversation str
   await expect(strip.getByTestId("talk-item")).toHaveCount(3);
   await expect(strip.getByTestId("talk-item").first()).toContainText("Share drops 10% to 8%");
   await page.waitForTimeout(500);
-  await page.screenshot({ path: shot("03-strip-open"), animations: "disabled" });
+  await page.screenshot({ path: shot("02-strip-open"), animations: "disabled" });
   writeFileSync(join(evidence, "aria.txt"), await strip.ariaSnapshot());
 
   await strip.getByRole("button", { name: "Hide 3 talk items" }).click();
   await expect(strip.getByTestId("talk-item")).toHaveCount(0);
-  await page.screenshot({ path: shot("04-strip-folded"), animations: "disabled" });
+  await page.screenshot({ path: shot("03-strip-folded"), animations: "disabled" });
   await strip.getByRole("button", { name: "Show 3 talk items" }).click();
 
   await strip.getByRole("button", { name: "Done: Settle the share and his commitments" }).click();
   await expect(strip.getByTestId("talk-item")).toHaveCount(2);
   await expect(strip).toContainText("2 open with Alex Rivera");
-  await page.screenshot({ path: shot("05-after-done"), animations: "disabled" });
+  await page.screenshot({ path: shot("04-after-done"), animations: "disabled" });
 
   await strip.getByRole("button", { name: "Done with all 2 talk items" }).click();
   await expect(strip).toHaveCount(0);
@@ -84,5 +70,5 @@ test("talk-items: the To talk to view, Today's section, and the conversation str
   const left = await convex<Array<{ count: number }>>("comma/talkItems:listOpen", {});
   expect(left.map((entry) => entry.count)).toEqual([1, 1, 1]);
   await expect(rows.filter({ hasText: "Alex Rivera" })).toHaveCount(0);
-  await page.screenshot({ path: shot("06-after-done-all"), animations: "disabled" });
+  await page.screenshot({ path: shot("05-after-done-all"), animations: "disabled" });
 });

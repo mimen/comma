@@ -9,7 +9,7 @@ async function needsReply(page: Page, scheme: "light" | "dark"): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
   await page.goto("/");
   await expect(page.getByTestId("conversation-row").first()).toBeVisible();
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await page.waitForTimeout(400);
 }
 
@@ -20,39 +20,39 @@ async function renderedNames(page: Page): Promise<string[]> {
 deskTest("signal-filters: desktop light", async ({ desk }) => {
   const page = desk.page;
   await needsReply(page, "light");
-  await page.getByRole("button", { name: /^View, / }).click();
-  for (const name of ["Today", "To review", "Waiting", "Unread", "All"]) {
+  await page.getByRole("button", { name: /^More views/ }).click();
+  for (const name of ["Waiting", "Unread", "Snoozed", "Drafts", "To talk to", "Agents", "Settled"]) {
     await expect(page.getByRole("option").filter({ hasText: new RegExp(`${name}(\\d+|999\\+)?\\W?$`) })).toHaveCount(1);
   }
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("heading", { name: "Today" }).or(page.getByRole("heading", { name: "This week" })).or(page.getByRole("heading", { name: "Older" })).first()).toBeVisible();
+  for (const name of ["Today", "This week", "Older"]) await expect(page.getByRole("heading", { name })).toHaveCount(0);
 
   // The thread's "N of M" counts the rendered order.
   // The list virtualizes, so the total comes from the view's count; the index from the clicked row.
-  const total = await viewCount(page, "To review");
+  const total = await viewCount(page, "Unanswered");
   const names = await renderedNames(page);
   await page.getByTestId("conversation-row").nth(1).click();
   await expect(page.getByTestId("thread-view")).toBeVisible();
   await expect(page.getByLabel(`Conversation 2 of ${total}`)).toBeVisible();
   await expect(page.getByTestId("thread-view").getByText(names[1]!, { exact: true }).first()).toBeVisible();
 
-  // ⌘N selects the Nth view, Today first: ⌘4 switches to Unread, ⌘2 back to To review.
+  // ⌘N selects the Nth view, Unanswered first: ⌘4 switches to Unread, ⌘1 back.
   await page.mouse.move(700, 300);
   await page.keyboard.press("Meta+4");
-  await expect(page.getByRole("button", { name: "View, Unread" })).toBeVisible();
-  await page.keyboard.press("Meta+2");
-  await expect(page.getByRole("button", { name: "View, To review" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "More views, Unread" })).toBeVisible();
+  await page.keyboard.press("Meta+1");
+  await expect(page.getByRole("tab", { name: /^Unanswered/ })).toHaveAttribute("aria-selected", "true");
   await page.waitForTimeout(700);
   await page.screenshot({ path: join(evidence, "desk-main-light.png") });
 
   // Filter popover with live counts; a service dropdown open.
   await page.getByRole("button", { name: /^Filter conversations/ }).click();
   const dialog = page.getByRole("dialog", { name: "Filter conversations" });
-  await expect(dialog.getByText(/^Showing \d+ of \d+ in To review$/)).toBeVisible();
+  await expect(dialog.getByText(/^Showing \d+ of \d+ in Unanswered$/)).toBeVisible();
   await dialog.getByRole("checkbox", { name: /^Pinned/ }).click();
   await dialog.getByRole("checkbox", { name: /^Pinned/ }).click();
   await dialog.getByRole("button", { name: /^Service,/ }).click();
-  await page.getByRole("option", { name: "iMessage" }).click();
+  await page.getByRole("option", { name: "iMessage", exact: true }).click();
   await expect(dialog.getByRole("button", { name: "Service, iMessage" })).toBeVisible();
   const showing = Number((await dialog.getByText(/^Showing \d+ of/).textContent())?.match(/Showing (\d+)/)?.[1]);
   await dialog.getByRole("button", { name: /^Service,/ }).click();
@@ -93,7 +93,7 @@ deskTest("signal-filters: phone chips and sheet", async ({ desk }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
   await expect(page.getByTestId("conversation-row").first()).toBeVisible();
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(evidence, "phone-list.png") });
   await page.getByRole("button", { name: /^Filter conversations/ }).click();

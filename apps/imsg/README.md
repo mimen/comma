@@ -16,13 +16,12 @@ Expo app (web, iOS, desktop shell) ──Convex queries and mutations──▶ C
 Mini: comma:server ──bridge (COMMA_BRIDGE_SECRET)──▶ Convex
        ├─ BlueBubbles (localhost:1234) and chat.db: iMessage ingest, iMessage commands
        └─ session, release and health routes, plus the web app
-Mini: comma:ai, comma:agent, comma:today ──▶ Convex and the AI gateway
+Mini: comma:ai, comma:agent ──▶ Convex and the AI gateway
 ```
 
 - `server/index.ts` (launch agent `comma:server`) is the Hono app and the iMessage bridge (`server/bridge/`). It mirrors BlueBubbles and chat.db into Convex and runs the iMessage lane's commands. It serves the Convex session (`GET /api/convex-token`), release and deploy-status routes, `GET /api/health`, and the web export. The client makes no other REST call and opens no event stream to the Mini.
-- `server/ai/main.ts` (`comma:ai`) runs the AI lanes: reply suggestions, person summaries, voice-memo transcription and the Today build, through the AI gateway.
+- `server/ai/main.ts` (`comma:ai`) runs the AI lanes: reply suggestions, person summaries and voice-memo transcription, through the AI gateway.
 - `server/agent/main.ts` (`comma:agent`) runs the agent pane's Claude Code sessions. It starts only with `COMMA_AGENT_ENABLED=1`.
-- `server/today/trigger.ts` (`comma:today`) is the 7:00 AM job that asks for the day's Today build.
 - `client/` is the Expo app: the web export the server serves, the iOS app, and the content of the Tauri desktop shell in `desktop/`.
 - `shared/` holds types and rules both sides use, such as the platform profiles and executor keys.
 - Launch agent templates are in `scripts/launchagents/`.

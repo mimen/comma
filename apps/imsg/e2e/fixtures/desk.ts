@@ -199,8 +199,10 @@ export async function openView(page: Page, name: string): Promise<void> {
   await page.mouse.move(0, 0);
 }
 
-/** The open view's count, read off its heading. */
+/** The open view's count, read off its tab, or off More while it carries the view's name. */
 export async function viewCount(page: Page, name: string): Promise<number> {
+  const more = page.getByRole("button", { name: `More views, ${name}`, exact: true });
+  if (await more.count()) return Number((await more.textContent())?.match(/\d+/)?.[0] ?? 0);
   const label = await page.locator(`[aria-label^="${name}, "]`).first().getAttribute("aria-label");
   return Number(label?.slice(name.length + 2));
 }

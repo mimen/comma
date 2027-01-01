@@ -57,10 +57,10 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: /^Filter conversations/ }).click();
     const dialog = page.getByRole("dialog", { name: "Filter conversations" });
     await dialog.getByRole("button", { name: /^Service,/ }).click();
-    await expect(page.getByRole("option", { name: "SMS" })).toBeVisible();
+    await expect(page.getByRole("option", { name: "SMS", exact: true })).toBeVisible();
     await settle(page);
     await shot(page, `filter-service-${scheme}`);
-    await page.getByRole("option", { name: "SMS" }).click();
+    await page.getByRole("option", { name: "SMS", exact: true }).click();
     await expect(dialog.getByRole("button", { name: "Service, SMS" })).toBeVisible();
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");

@@ -43,20 +43,21 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("signal-wire empty To review view", async ({ desk }) => {
+test("signal-wire empty Unanswered view", async ({ desk }) => {
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const rows = page.getByTestId("conversation-row");
   await expect(rows.first()).toBeVisible();
-  // Settle every row in To review; each leaving row collapses out.
+  // Settle every row in Unanswered; each leaving row collapses out.
   test.setTimeout(120_000);
-  await openView(page, "To review");
-  for (let i = 0; i < 40 && (await viewCount(page, "To review")) > 0; i++) {
-    const before = await viewCount(page, "To review");
+  await openView(page, "Unanswered");
+  for (let i = 0; i < 40 && (await viewCount(page, "Unanswered")) > 0; i++) {
+    const before = await viewCount(page, "Unanswered");
     await rows.first().click();
-    await page.getByRole("button", { name: /^Settle \(/ }).click();
-    await expect.poll(() => viewCount(page, "To review")).toBeLessThan(before);
+    // ⌘E settles a conversation and archives an email.
+    await page.keyboard.press("Meta+e");
+    await expect.poll(() => viewCount(page, "Unanswered")).toBeLessThan(before);
     await page.waitForTimeout(500);
   }
   await expect(page.getByRole("heading", { name: "You've replied to everyone" })).toBeVisible();
@@ -84,7 +85,7 @@ test("signal-wire phone", async ({ desk }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("conversation-row").first()).toBeVisible();
-  await expect(page.getByRole("tab", { name: /Messages, \d+ need a reply/ })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /^Messages, \d+ unread/ })).toBeVisible();
   await page.screenshot({ path: `${OUT}/phone-list.png` });
   await page.getByTestId("conversation-row").first().click();
   await expect(page.getByTestId("state-strip")).toBeVisible();

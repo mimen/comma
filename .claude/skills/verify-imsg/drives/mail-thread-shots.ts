@@ -8,7 +8,7 @@ const out = join(process.env.VERIFY_IMSG_EVIDENCE!, process.env.SHOTS ?? "shots"
 
 test.setTimeout(120_000);
 
-test("mail-thread-shots: source icons in Today and a long quoted thread, light and dark, desktop and phone", async ({ desk }) => {
+test("mail-thread-shots: source icons in the list and a long quoted thread, light and dark, desktop and phone", async ({ desk }) => {
   mkdirSync(out, { recursive: true });
   const page = desk.page;
   await page.addInitScript((fixtureNow) => {

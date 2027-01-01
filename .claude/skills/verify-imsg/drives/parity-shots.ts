@@ -89,7 +89,7 @@ test("parity desk empty", async ({ desk }) => {
   }
   await page.keyboard.press("Escape");
   await shot(page, "desk-empty-unread");
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await shot(page, "desk-empty-needs");
   await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await shot(page, "desk-empty-dark");

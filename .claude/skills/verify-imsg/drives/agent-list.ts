@@ -20,7 +20,7 @@ const listOrder = async (page: Page) => (await page.locator('[role="heading"], [
 /** The color the row's age is drawn in: the innermost text that reads like "9w". */
 const ageColor = (row: Locator) => row.getByText(/^\d+[mhdwy]$/).last().evaluate((node) => getComputedStyle(node).color);
 
-test("agent-list: chips in every view, agent rows in To review, the Agents view, settle carries the chats, the pane opens itself, toasts and ⌘K", async ({ desk }) => {
+test("agent-list: chips in every view, agent rows in Unanswered, the Agents view, settle carries the chats, the pane opens itself, toasts and ⌘K", async ({ desk }) => {
   test.setTimeout(150_000);
   const page = desk.page;
   const convex = async <T>(name: string, args: Record<string, unknown>): Promise<T> => {
@@ -74,17 +74,17 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   await row("Marcus Reed").click();
   await expect(page.getByTestId("thread-view")).toContainText("Marcus Reed");
   await expect(pane, "an open chat does not open the pane").toBeHidden();
-  await openView(page, "To review");
-  const needsBefore = await viewCount(page, "To review");
+  await openView(page, "Unanswered");
+  const needsBefore = await viewCount(page, "Unanswered");
   await openView(page, "All");
   const composer = page.getByPlaceholder("iMessage");
   await composer.fill("Ninety minutes works");
   await composer.press("Enter");
   await expect(row("Marcus Reed")).toContainText("You: Ninety minutes works");
   await row("Alex Rivera").click();
-  await openView(page, "To review");
-  await expect(row("Marcus Reed"), "replied to, still in To review for its agent chat").toBeVisible();
-  await expect.poll(() => viewCount(page, "To review")).toBe(needsBefore);
+  await openView(page, "Unanswered");
+  await expect(row("Marcus Reed"), "replied to, still in Unanswered for its agent chat").toBeVisible();
+  await expect.poll(() => viewCount(page, "Unanswered")).toBe(needsBefore);
   const marcusAge = await ageColor(row("Marcus Reed"));
   const alexAge = await ageColor(row("Alex Rivera"));
   expect(marcusAge, "a row there only for its agent keeps a gray time").not.toBe(alexAge);
@@ -105,7 +105,7 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   await expect(row("Taylor Morgan")).toContainText("Working · Searching the thread");
   await expect(row("Marcus Reed")).toContainText("Marcus plays 90 minutes, 11 to 12:30.");
   writeFileSync(join(evidence, "aria-agents.txt"), [
-    await page.getByRole("button", { name: /^View, / }).ariaSnapshot(),
+    await page.getByRole("button", { name: /^More views/ }).ariaSnapshot(),
     ...await rows.evaluateAll((nodes) => nodes.map((node) => `- row "${node.getAttribute("aria-label")}"`)),
   ].join("\n"));
   await page.screenshot({ path: shot("04-agents-light"), clip: SIDEBAR });
@@ -159,12 +159,12 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   await page.keyboard.press("Meta+,");
   await expect(shell).toHaveAttribute("data-utility-kind", "");
 
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await row("Diego Santos").click();
   await expect(pane, "a question opens the pane").toBeVisible();
   await page.screenshot({ path: shot("09-before-settle"), clip: SIDEBAR });
   await page.keyboard.press("Meta+e");
-  await expect(row("Diego Santos"), "⌘E takes Diego out of To review").toHaveCount(0);
+  await expect(row("Diego Santos"), "⌘E takes Diego out of Unanswered").toHaveCount(0);
   await expect.poll(async () => (await convex<Summary[]>("comma/agent:chatsFor", { conversationId: fixtureConversationId(AGENT_CHAT_GUIDS.needsYou) }))
     .map((chat) => chat.settledAt !== undefined)).toEqual([true]);
   effects.settled = await convex<Summary[]>("comma/agent:chatsFor", { conversationId: fixtureConversationId(AGENT_CHAT_GUIDS.needsYou) });
@@ -172,7 +172,7 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   await openView(page, "All");
   await row("Diego Santos").hover();
   await page.getByRole("button", { name: "Un-settle Diego Santos" }).click();
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await expect(row("Diego Santos"), "Un-settle brings Diego back with his chat").toBeVisible();
   await expect(row("Diego Santos")).toHaveAttribute("aria-label", /agent chat open/);
   await expect.poll(async () => (await convex<Summary[]>("comma/agent:chatsFor", { conversationId: fixtureConversationId(AGENT_CHAT_GUIDS.needsYou) }))
@@ -219,8 +219,8 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   // Shut before the turn ends, so the chat finishes unseen and comes back from Undo as ready.
   await closePane();
   await expect.poll(async () => (await alexChats()).map((chat) => chat.state)).toEqual(["idle"]);
-  await openView(page, "To review");
-  await expect(row("Alex Rivera"), "his agent chat alone brings Alex back to To review").toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(row("Alex Rivera"), "his agent chat alone brings Alex back to Unanswered").toBeVisible();
   await expect(page.getByTestId("thread-view")).toContainText("Alex Rivera");
   const strip = page.getByTestId("state-strip");
   await expect(strip).toContainText("Agent chat open");
@@ -229,7 +229,7 @@ test("agent-list: chips in every view, agent rows in To review, the Agents view,
   await page.screenshot({ path: shot("18-agent-only-strip") });
   const bridgeBefore = enqueued.length;
   await page.keyboard.press("Meta+e");
-  await expect(row("Alex Rivera"), "⌘E takes Alex out of To review").toHaveCount(0);
+  await expect(row("Alex Rivera"), "⌘E takes Alex out of Unanswered").toHaveCount(0);
   await expect.poll(async () => (await alexChats()).map((chat) => chat.settledAt !== undefined)).toEqual([true]);
   await page.screenshot({ path: shot("19-agent-only-settled"), clip: SIDEBAR });
   await page.getByRole("button", { name: "Undo", exact: true }).click();

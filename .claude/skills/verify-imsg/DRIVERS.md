@@ -81,7 +81,7 @@ The `desk` fixture gives every drive four things:
 | `getByRole("button", { name: "Schedule message" })` | Schedule |
 | `getByRole("button", { name: "Record voice message" })` | Voice |
 | `getByRole("button", { name: "Remove attachment" })` | A staged attachment |
-| `getByRole("heading", { name: "To review" })` | The queue headings |
+| `getByRole("tab", { name: /^Unanswered/ })`, `getByRole("button", { name: /^More views/ })` | The Unanswered and All tabs, and the menu of other views |
 
 **Fixture chats** (`desk.chats`):
 

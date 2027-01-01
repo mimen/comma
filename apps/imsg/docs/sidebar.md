@@ -10,7 +10,8 @@ needs a deliberate decision, not a drive-by edit.
 ```
 components/sidebar/            shared, passive
 ├── sidebar-frame.tsx          safe area + scroll-behind-chrome host + thumb seam
-├── sidebar-chrome.tsx         the ONLY fixed top chrome (title/search/nav on wide)
+├── sidebar-header.tsx         the wide fixed top: brand, search, and the rows under it
+├── sidebar-chrome.tsx         the phone's fixed top bar: the tabs, actions, and the row under them
 ├── sidebar-footer.tsx         wide settings footer
 ├── sidebar-scroll-fades.tsx   top/bottom scroll-edge fades on wide
 ├── sidebar-search-field.tsx   presentation-only field (list-header | chrome placements)
@@ -21,6 +22,8 @@ components/sidebar/            shared, passive
 components/conversations/      Messages-specific policy
 ├── use-conversation-search.ts     query + lens wipe + debounced deep search (wraps the
 │                                  pure reducer in lib/conversation-search.ts)
+├── inbox-actions.tsx              the row under the tabs: Catch up and Select, and the Done panel
+├── pass-button.tsx                Catch up's Pass, in the open thread
 ├── use-conversation-list-viewport.ts  THE owner of FlashList imperative scrolling
 └── use-conversation-list-keyboard.ts  glide adapter + list-search focus target
 
@@ -33,6 +36,23 @@ the single navigation rail and keeps both `MessagesWorkspace` and
 `ContactsWorkspace` mounted above the still-mounted root Stack; each active
 workspace owns its `DesktopSplit`. Compact route adapters remain under
 `app/(tabs)/*.tsx` and render no wide duplicate.
+
+## Tabs, Catch up and Select
+
+- Unanswered and All are always visible at the top on both devices. Every other
+  view is an option of More, which takes the open view's name. ⌘1 to ⌘9 follow
+  `VIEWS`, so Unanswered is ⌘1 and All is ⌘2.
+- Both tabs are flat: pinned first, then newest first, no age headers. CRM
+  priority never moves a row.
+- The row under the tabs holds Catch up, and Select on the two tabs. It keeps
+  its height in every mode, so nothing below it moves.
+- During Catch up the list is its five conversations in their fixed order.
+  Typing a search looks past them and clearing it returns; choosing a view, or
+  Back to inbox, ends the sitting.
+- A tick remembers the message its row showed. A newer message unticks the
+  row, so Settle N never settles a message nobody saw.
+- A message that arrives while the list is scrolled down moves its row above
+  the viewport and leaves the visible rows where they are.
 
 ## 1. Platform and module-graph rules
 

@@ -6,7 +6,6 @@ import { expect, openView, test } from "../fixtures/desk";
 const evidence = process.env.VERIFY_IMSG_EVIDENCE!;
 const SLOW_MS = Number(process.env.SETTLE_SLOW_MS ?? 1500);
 const WATCH_MS = SLOW_MS + 2500;
-const VIEW = process.env.SETTLE_LENS === "today" ? "Today" : "To review";
 
 /** `h`: visible height, see startSampler. `x`: how far the row sits left of where it rests, in px. */
 interface Frame { t: number; h: number; x: number }
@@ -117,7 +116,7 @@ test("settle-flicker: a sidebar settle never shows the row again", async ({ desk
   await slowSettle(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await openView(page, VIEW);
+  await openView(page, "Unanswered");
   const row = page.getByTestId("conversation-row").nth(1);
   await expect(row).toBeVisible();
   const name = (await row.getAttribute("aria-label"))!.split(",")[0]!;
@@ -141,7 +140,7 @@ test.describe("phone", () => {
     const page = desk.page;
     await slowSettle(page);
     await page.goto("/");
-    await openView(page, VIEW);
+    await openView(page, "Unanswered");
     const row = page.getByTestId("conversation-row").nth(1);
     await expect(row).toBeVisible();
     const name = (await row.getAttribute("aria-label"))!.split(",")[0]!;

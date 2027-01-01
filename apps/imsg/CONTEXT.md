@@ -73,7 +73,7 @@ _Avoid_: filter logic, flag logic
 **Platform profile**:
 What a platform's rules are and what a route can do, as data in `shared/platform-profile.ts`. Its **attention** reads a
 conversation's last message as needs you, waiting or none, and Unresponded and Waiting are that attention until the
-message is dismissed. Its **screening** says known, stranger, spam or bulk, which the type lens and Today's candidates use;
+message is dismissed. Its **screening** says known, stranger, spam or bulk, which the type lens uses;
 for iMessage, junk is spam and a participant who resolves to a named person makes the conversation known. Slack's
 attention follows iMessage's in a DM, group DM or thread; a channel needs you only when its last message is someone
 else's and mentions you (`mentionsMe` on the last message), and never waits; a thread Milad doesn't follow wants
@@ -81,7 +81,7 @@ nothing, and costs the list no read. Slack screens nothing: everyone in the
 workspace is known. On Slack, Comma sends, replies in a thread, reacts (any number per sender), edits, deletes,
 schedules and sends attachments; mentions grey with "Not in Comma's Slack yet". Gmail's attention follows iMessage's; its
 screening says bulk for mail sent to a list (a List-Unsubscribe or List-Id header, `Precedence: bulk`, `Auto-Submitted`,
-a Promotions, Social, Updates or Forums label, or a no-reply sender), which stays out of People and Today. On Gmail,
+a Promotions, Social, Updates or Forums label, or a no-reply sender), which stays out of People and the Messages tabs. On Gmail,
 Comma sends, replies, forwards, archives and schedules, and an email carries attachments; an email send carries its To, Cc
 and subject (`email` on the send), and Convex refuses one with no recipients. For routes,
 each feature (reactions and which
@@ -146,7 +146,8 @@ _Avoid_: tapback (outside iMessage-specific code), tapback row
 
 **Triage state**:
 Comma's own per-conversation state that BlueBubbles knows nothing about: dismissal anchors,
-pin, mute, marked-unread, the read time, and the clear log of settles and replies. Convex owns it
+pin, mute, marked-unread, the read time, when it was passed on in Catch up (`passedAt`), whether settle
+hints are off for it (`settleHintsOff`), and the clear log of settles and replies. Convex owns it
 in `comma_conversation_state` and `comma_triage_events` and is its only writer. Clients write it
 with `comma/triage` mutations whose optimistic updates show the change in the frame of the
 gesture; only a read goes on to the Mini, for iMessage's read receipt. A settle anchors on the
@@ -182,16 +183,32 @@ does not follow, bulk mail and history a backfill posts never do. The rebuild is
 `aiBackground` lane: `comma:ai` reads the person's recent messages (`personSummaryContext`, channels left out), makes one
 `claude-haiku-5-5` call at low effort (`server/ai/person-summary.ts`), and writes the answer (`personSummaryPublish`),
 at most 100 a day. The agent pane heads a one-to-one conversation with the person, their platforms, the summary and
-their open threads on every platform (`personSummaries.get`); the agent's session and Today's cards read the summary
+their open threads on every platform (`personSummaries.get`); the agent's session reads the summary
 beside the raw messages.
 
-**Today's platforms**:
-Today ranks every platform through the profile's attention and screening hooks (`todayCandidateState`): iMessage as
-before, Needs you and Waiting; Slack when it needs Milad (a DM, group DM or followed thread owed a reply, a channel
-mention), never Waiting, since a thread he answered last would take most of the Waiting reads; email only as Mail's People
-lens, a known sender owed a reply, never bulk. `todayCandidates` drops a row on its flags before projecting it. The
-client ranks the People threads among the newest 50 inbox threads beside the Messages directory, and an email row opens
-the Mail reader in the thread pane (on a phone, the Mail tab).
+**Unanswered and All**:
+The two tabs of the Messages list (`VIEWS` and `isTab` in `client/src/lib/inbox-model.ts`). The app opens on Unanswered,
+every conversation that is Unresponded or has an open agent chat; All is everything, with a quiet mark on the unanswered
+ones. Both run pinned first, then newest first, with no age headers, and both list email threads from people beside the
+messages (`client/src/hooks/use-inbox-mail.ts`: Mail's People lens over the newest 50 inbox threads). Bulk mail stays in
+Mail, and the Known filter keeps strangers and junk out. Every other view sits under More. The app icon, dock and phone
+tab badge count unread conversations under Known, not the unanswered ones.
+_Avoid_: To review, Needs reply, Today (the daily AI queue this replaced; `comma_today_queue` keeps its rows and nothing writes it)
+
+**Catch up**:
+An optional sitting of up to five conversations, picked once by `pickCatchUp` (`client/src/lib/catch-up.ts`): due
+reminders and returned snoozes, then talk items due, then the newest unanswered one-to-ones with people, with one older
+than a week when there is one. A reply, settle, snooze or pass handles one and opens the next. A **pass** leaves the
+conversation open and unanswered and is stored as `passedAt`, which puts it behind the others for a week or until they
+write again. The sitting itself lives on the device and ends with the app.
+_Avoid_: queue, plan, session (for the sitting)
+
+**Settle hint**:
+A quiet "Settle?" on the row of a conversation whose last message looks like the end of it, decided by one rule with no
+model call (`shared/settle-hint.ts`): an unanswered one-to-one, a day old, whose last message is a bare closing reply or
+an automated text that wants nothing. Anything unsure gets none, and hints never sort, group or count. `settleHintsOff`
+ends them for a conversation, set by Keep or by answering a closing reply a day or more after it came.
+_Avoid_: suggestion (the reply shelf), auto-settle
 
 **Outbox lane**:
 The executor a queued command waits for, stamped on its `comma_outbox` row at enqueue from the route's
@@ -267,7 +284,7 @@ Convex names participants when it serves a query, not when the Mini ingests. Eac
 participant address resolves through the identity graph (`identities.by_normalized`, then
 its `people` row), memoized per query. That gives the conversation's `displayName`,
 participant names, message and reaction sender names, the last-message sender, the
-Today row title, the agent context, and `searchNames`, every name a participant's person
+agent context, and `searchNames`, every name a participant's person
 goes by. A rename in the graph (an in-app rename, or an Apple name arriving through
 Identity Sync) shows everywhere on the next read. A named group chat keeps the name the
 chat itself carries; an unnamed group lists its members. `known` means a participant
@@ -297,8 +314,8 @@ channel or thread shows there only. A strip under the conversation header lists 
 Done and Done all, open by default when anything is due today or overdue, folded otherwise, and the
 fold is remembered per conversation on the device. The To talk to view lists one row per
 conversation, a person's on their newest iMessage one-to-one, else where the bot sent it, grouped Overdue, Today, This week,
-Later and No date against the Pacific day; Today adds a To talk to section for conversations due by
-today that no other section shows. The strip says "draft in composer" when the conversation holds
+Later and No date against the Pacific day. One due today or overdue also gets a place in Catch up when its conversation
+exists; a person with items and no conversation shows only in To talk to. The strip says "draft in composer" when the conversation holds
 an agent draft. Two bots' items about the same thing both show. Bots write them with
 `bun scripts/talk-item.ts --bot <bot> --id <itemId> --to <address|chatGuid|conversationId> --why …
 [--point … …] [--due YYYY-MM-DD]`, close one with `--done`, and read theirs with `--list`, which
@@ -323,7 +340,7 @@ _Avoid_: assistant (that is one item kind), suggestion
 What an agent chat wants from the user, derived in `shared/agent-attention.ts` from its state,
 `seenAt`, `lastTurnEndedAt` and `settledAt`: needs you (a question waits), failed, ready (a turn
 ended unseen), working, open, or settled. A conversation carries its most urgent unsettled chat as
-`ChatSummary.agent`, drawn as the avatar badge in every lens. Needs you includes every conversation
+`ChatSummary.agent`, drawn as the avatar badge in every lens. Unanswered includes every conversation
 with an unsettled agent chat, and the Agents tab lists them grouped by attention. Settling a
 conversation settles its agent chats and un-settling reopens them; sending the draft a chat wrote
 settles that chat. On wide screens the pane opens itself on a conversation whose chat needs you, is
