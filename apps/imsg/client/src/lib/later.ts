@@ -4,7 +4,7 @@ import { beginUndoAction, commitUndoAction, runUndo } from "@/lib/action-undo";
 import type { PopoverAnchor, SheetAction } from "@/lib/action-sheet";
 const conversationState = () => import("@/lib/conversation-state").then((m) => m.conversationState());
 import { formatScheduledWhen } from "@/lib/scheduled";
-import { canFollowUp, deferOptions, skipTodayAt, type DeferKind } from "@/lib/later-times";
+import { canFollowUp, deferOptions, tomorrowMorning, type DeferKind } from "@/lib/later-times";
 import { showToast } from "@/lib/toast";
 
 /** One write with its reversal on the undo stack, answered by a toast. */
@@ -30,8 +30,8 @@ export function deferChat(chat: ChatSummary, kind: DeferKind, when: number): voi
   }
 }
 
-/** Skip today: out of every queue until tomorrow morning, in one gesture. */
-export const skipToday = (chat: ChatSummary): void => deferChat(chat, "later", skipTodayAt());
+/** Out of every queue until tomorrow morning, in one gesture. */
+export const snoozeToTomorrow = (chat: ChatSummary): void => deferChat(chat, "later", tomorrowMorning());
 
 export function unsnoozeChat(chat: ChatSummary): void {
   conversationState().then((s) => s.unsnooze(chat.conversationId)).then(() => showToast("Unsnoozed"))

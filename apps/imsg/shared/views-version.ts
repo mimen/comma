@@ -1,2 +1,2 @@
 /** Names the view code here. Written by `bun scripts/views-version.ts`, which says why it exists. */
-export const VIEWS_VERSION = "56aaf6d748d1";
+export const VIEWS_VERSION = "4141e10a4a38";

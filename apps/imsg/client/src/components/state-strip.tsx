@@ -8,9 +8,9 @@ import Svg, { Circle } from "react-native-svg";
 import { useDesktopShellState } from "@/components/desktop-shell-context";
 import { useAgentChats, useAgentEnabled } from "@/hooks/use-agent";
 import { useConversation } from "@/hooks/use-chat-directory";
+import { useDomTitle } from "@/hooks/use-dom-title";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useTheme } from "@/hooks/use-theme";
-import { useToday } from "@/hooks/use-today";
 import { toggleSettleChat } from "@/hooks/use-triage-actions";
 import { openAgentPane } from "@/lib/agent-pane";
 import { agentStripState, type AgentStripState } from "@/lib/agent-strip";
@@ -18,10 +18,8 @@ import { useMinuteClock } from "@/lib/clock";
 import { laterLines } from "@/lib/later-times";
 import { showToast } from "@/lib/toast";
 import { stripCopy, type StripTone } from "@/lib/state-strip";
-import { classifyToday } from "@/lib/today";
 
 import { BlurSwap } from "./motion/blur-swap";
-import { useDomTitle } from "./today-header";
 
 function ToneIcon({ tone, colors }: { readonly tone: StripTone; readonly colors: ReturnType<typeof useTheme> }) {
   if (tone === "settled") return <Ionicons name="checkmark-circle-outline" size={16} color={colors.icon} />;
@@ -75,7 +73,7 @@ function AgentButton({ conversationId, agent, colors }: { readonly conversationI
 
 /**
  * The one line on top of the composer: whose turn it is and for how long, Later's state, and
- * Settle or Un-settle. Why it is your turn, Today's rank and reason stay in the lead's tooltip, or a tap on touch.
+ * Settle or Un-settle. Why it is your turn stays in the lead's tooltip, or a tap on touch.
  */
 export function StateStrip({
   conversationId,
@@ -92,13 +90,10 @@ export function StateStrip({
   const now = useMinuteClock();
   const [actionHovered, setActionHovered] = useState(false);
   const agent = useAgentStrip(conversationId);
-  const { view } = useToday();
-  const place = chat ? classifyToday(view, chat) : null;
-  const today = place?.at === "ranked" ? { rank: place.rank, reason: place.reason } : null;
-  const copy = chat ? stripCopy({ chat, messages, historyComplete, now, compact: !wide, today }) : null;
+  const copy = chat ? stripCopy({ chat, messages, historyComplete, now, compact: !wide }) : null;
   const later = laterLines(chat?.later, new Date(now))[0] ?? null;
-  const details = [copy?.detail, copy?.today ? `#${copy.today.rank} today · ${copy.today.reason}` : null].filter((line): line is string => !!line);
-  const tooltip = useDomTitle(details.length > 0 ? details.join("\n") : null);
+  const detail = copy?.detail ?? null;
+  const tooltip = useDomTitle(detail);
   if (!chat || (!copy && !agent && !later)) return null;
 
   const actionLabel = copy?.action === "unsettle" ? "Un-settle" : "Settle";
@@ -107,10 +102,10 @@ export function StateStrip({
     <Pressable
       ref={tooltip}
       testID="strip-lead"
-      accessibilityRole={details.length > 0 ? "button" : "text"}
-      accessibilityLabel={[copy?.lead, later, ...details].filter(Boolean).join(". ")}
-      disabled={details.length === 0}
-      onPress={() => showToast(details.join(" · "))}
+      accessibilityRole={detail ? "button" : "text"}
+      accessibilityLabel={[copy?.lead, later, detail].filter(Boolean).join(". ")}
+      disabled={!detail}
+      onPress={() => detail && showToast(detail)}
       style={styles.leadHost}
     >
       {/* Keyed on the state, so a settle or a new message swaps the lead in rather than cutting. */}

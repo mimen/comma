@@ -1,6 +1,7 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { todayQueueFields } from "./todayQueue";
 import {
   accountFields,
   agentBridgeStateFields,
@@ -27,7 +28,6 @@ import {
   personSummaryFields,
   triageEventFields,
 } from "./validators";
-import { todayQueueFields } from "./todayQueue";
 
 export const comma_accounts = defineTable(accountFields).index("by_platform_externalId", ["platform", "externalId"]);
 export const comma_oauth_states = defineTable(oauthStateFields).index("by_state", ["state"]);

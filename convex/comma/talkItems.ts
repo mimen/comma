@@ -215,7 +215,7 @@ const listOpenEntry = v.object({
   conversationId: v.id("comma_conversations"), count: v.number(), due: v.optional(v.string()), why: v.string(), bots: v.array(v.string()),
 });
 
-/** The To talk to lens and Today: one entry per conversation with open items. */
+/** The To talk to lens and Catch up: one entry per conversation with open items. */
 export const listOpen = query({
   args: {},
   returns: v.array(listOpenEntry),

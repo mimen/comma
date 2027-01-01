@@ -23,31 +23,29 @@ beforeAll(async () => {
 
 afterAll(() => rm(bundlePath, { force: true }));
 
-test("To review names today's work only when the counts are known", () => {
-  expect(emptyLensCopy("unresponded", { unresponded: 0, repliedToday: 18, settledToday: 9 })).toEqual({
+test("Unanswered says what will show up there and points at Waiting", () => {
+  expect(emptyLensCopy("unresponded", { unresponded: 0 })).toEqual({
     title: "You've replied to everyone",
-    line2: "New messages show up here as they arrive. 18 replied and 9 settled today.",
+    line2: "New messages show up here as they arrive.",
     sectionTitle: "Waiting on them the longest",
     footer: "See all in Waiting",
     footerHint: "⌘3",
   });
-  expect(emptyLensCopy("unresponded", { unresponded: 0 }).line2).toBe("New messages show up here as they arrive.");
-  expect(emptyLensCopy("unresponded", { unresponded: 0, repliedToday: 3 }).line2).toBe("New messages show up here as they arrive. 3 replied today.");
 });
 
 test("Unread points at what still needs a reply and drops the sentence at zero", () => {
   expect(emptyLensCopy("unread", { unresponded: 41 })).toEqual({
     title: "Nothing unread",
-    line2: "You've opened every message. 41 conversations still to review.",
+    line2: "You've opened every message. 41 conversations are still unanswered.",
     sectionTitle: "Your turn the longest",
-    footer: "Go to To review",
-    footerHint: "⌘2",
+    footer: "Go to Unanswered",
+    footerHint: "⌘1",
   });
-  expect(emptyLensCopy("unread", { unresponded: 1 }).line2).toBe("You've opened every message. 1 conversation still to review.");
+  expect(emptyLensCopy("unread", { unresponded: 1 }).line2).toBe("You've opened every message. 1 conversation is still unanswered.");
   expect(emptyLensCopy("unread", { unresponded: 0 }).line2).toBe("You've opened every message.");
 });
 
 test("the footer's chord follows the views' order", () => {
   expect(emptyLensCopy("unresponded", { unresponded: 0 }).footerHint).toBe("⌘3");
-  expect(emptyLensCopy("unread", { unresponded: 0 }).footerHint).toBe("⌘2");
+  expect(emptyLensCopy("unread", { unresponded: 0 }).footerHint).toBe("⌘1");
 });

@@ -107,7 +107,7 @@ describe("buildPaletteSections", () => {
     const titles = unre
       .find((s) => s.title === "Commands")!
       .items.map((i) => (i.kind === "command" ? i.command.title : "?"));
-    expect(titles).toEqual(["Unread", "To review"]);
+    expect(titles).toEqual(["Unread", "Unanswered"]);
 
     const help = buildPaletteSections({ query: "help", chats: [], messages: [], contacts: [] });
     expect(

@@ -72,8 +72,8 @@ export class FixtureBlueBubbles implements BlueBubbles {
     for (const listener of this.listeners) listener(event);
   }
 
-  receiveMessage(chatGuid: string, text: string, handle?: string): BBMessage {
-    const message = this.fake.receiveMessage(chatGuid, text, { handle });
+  receiveMessage(chatGuid: string, text: string, handle?: string, dateCreated?: number): BBMessage {
+    const message = this.fake.receiveMessage(chatGuid, text, { handle, dateCreated });
     this.emit({ kind: "new-message", message });
     return message;
   }

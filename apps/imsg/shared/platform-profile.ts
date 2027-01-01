@@ -53,7 +53,7 @@ interface FeatureRule {
 /** What a conversation wants from the user, read off its last message: a reply, their reply, or nothing. */
 export type Attention = "needsYou" | "waiting" | "none";
 
-/** Where a conversation sits against the screening boundary of the type lens and Today. Bulk is mail sent to a list. */
+/** Where a conversation sits against the screening boundary of the type lens. Bulk is mail sent to a list. */
 export type Screening = "known" | "stranger" | "spam" | "bulk";
 
 /** What screening reads. `bulk` is set at ingest on email threads (convex/comma/gmailMessage.ts). */

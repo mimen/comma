@@ -39,10 +39,10 @@ export const test = base.extend<SidebarFixtures>({
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
     const search = page.getByRole("textbox", { name: SEARCH_NAME });
-    const heading = page.getByRole("heading", { name: "To review" });
-    const needs = page.getByRole("button", { name: /^To review, \d+/ });
+    const heading = page.getByRole("heading", { name: "Unanswered" });
+    const needs = page.getByRole("button", { name: /^Unanswered, \d+/ });
     const waiting = page.getByRole("button", { name: "Waiting" });
-    const all = page.getByRole("button", { name: "All messages" });
+    const all = page.getByRole("button", { name: "All" });
     const scroll = page.getByTestId("conversation-list-scroll");
 
     await expect(search).toBeVisible();

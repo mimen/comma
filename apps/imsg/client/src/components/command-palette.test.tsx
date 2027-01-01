@@ -33,7 +33,7 @@ if (process.env.COMMA_PALETTE_CHILD !== "1") {
   mock.module("convex/react", () => ({ useQuery: nothing }));
   mock.module("@/constants/springs", () => ({ Springs: {} }));
   for (const [name, exports] of Object.entries({
-    "@/hooks/use-theme": { useTheme: () => ({}) }, "@/hooks/use-today": { useToday: () => ({}) }, "@/hooks/use-triage-actions": { toggleSettleChat: nothing },
+    "@/hooks/use-theme": { useTheme: () => ({}) }, "@/hooks/use-triage-actions": { toggleSettleChat: nothing },
     "@/hooks/use-chat-directory": { useConversation: () => null }, "@/hooks/use-agent-toasts": { openAgentChat: nothing },
     "@/lib/palette/saved-views": { inboxFilterSnapshot: () => ({ views: [] }), setLensFilters: nothing }, "@/lib/settings": { useAgentSettings: () => ({ agentPane: false }) },
     "@/lib/keyboard/controller": { getListAdapter: () => null, runCommand: nothing }, "@/lib/timings": { startWait: () => nothing },

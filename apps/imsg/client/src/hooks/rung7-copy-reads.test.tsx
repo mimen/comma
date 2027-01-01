@@ -1,11 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { ConvexProvider, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import type { ChatSummary, ConversationId } from "@shared/types";
-import { todayWindow } from "@shared/pacific-day";
+import type { ConversationId } from "@shared/types";
 import { createCopyRuntime } from "@/device-copy/boot";
 import type { CopyLink } from "@/device-copy/link";
 import type { Answer, CopyStatus, Question } from "@/device-copy/port";
@@ -14,21 +13,10 @@ import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { addCopyOverlay, resetCopyOverlaysForTests } from "@/lib/copy-overlays";
 import { rowAfter } from "@/lib/row-after";
-import { planToday } from "@/lib/today";
-import {
-  getCachedTodayRow,
-  hydrateTodaySnapshot,
-  noteTodaySnapshot,
-  resetTodaySnapshotForTests,
-  setTodaySnapshotStorageForTests,
-  TODAY_SNAPSHOT_KEY,
-  type TodayGetRow,
-  type TodaySnapshotStorage,
-} from "@/lib/today-snapshot";
 import { ChatDirectoryContext, useConversation } from "./use-chat-directory";
 import { useEmailThread } from "./use-email-thread";
 import { useMessages } from "./use-messages";
-import { TodayProvider, useToday } from "./use-today";
+import { InboxMailProvider, useInboxMail } from "./use-inbox-mail";
 
 function makeFakeCopy(initialStatus: CopyStatus = { loaded: true, filled: true, caughtUp: true }) {
   const status = initialStatus;
@@ -125,16 +113,6 @@ function makeFakeConvex(connOverrides: Partial<{ isWebSocketConnected: boolean; 
       values.set(key, value);
       for (const cb of listeners.get(key) ?? []) cb();
     },
-  };
-}
-
-function makeMemoryStorage(seed: Record<string, string> = {}): TodaySnapshotStorage & { map: Map<string, string> } {
-  const map = new Map<string, string>(Object.entries(seed));
-  return {
-    map,
-    getItem: async (k) => map.get(k) ?? null,
-    setItem: async (k, v) => { map.set(k, v); },
-    removeItem: async (k) => { map.delete(k); },
   };
 }
 
@@ -258,18 +236,12 @@ function mount(element: ReactNode) {
 
 const useAuthenticated = () => ({ isLoading: false, isAuthenticated: true, fetchAccessToken: async () => "tok" });
 
-/** Today's ranking is kept here, or the sealed store the app shares would be opened, without a key, for every later test file. */
-beforeEach(() => {
-  setTodaySnapshotStorageForTests({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined });
-});
-
 afterEach(() => {
   resetCopyForTests();
-  resetTodaySnapshotForTests();
 });
 
-describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
-  test("TodayProvider shares device-copy emailThreads with MailWorkspace and skips duplicate subscriptions", async () => {
+describe("Rung 7: Mail and Slack threads", () => {
+  test("InboxMailProvider shares device-copy emailThreads with MailWorkspace and skips duplicate subscriptions", async () => {
     const copy = makeFakeCopy();
     const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
     setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
@@ -279,9 +251,9 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
     copy.setAnswer({ ask: "emailThreads" }, { value: [thread1, thread2], complete: true });
 
     const convex = makeFakeConvex();
-    let seen!: ReturnType<typeof useToday>;
+    let seen!: ReturnType<typeof useInboxMail>;
     function Consumer() {
-      seen = useToday();
+      seen = useInboxMail();
       return null;
     }
 
@@ -289,7 +261,7 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
       createElement(
         ConvexProviderWithAuth,
         { client: convex.client, useAuth: useAuthenticated },
-        createElement(TodayProvider, null, createElement(Consumer)),
+        createElement(InboxMailProvider, null, createElement(Consumer)),
       ),
     );
 
@@ -408,190 +380,6 @@ describe("Rung 7: Mail, Slack threads, and cached Today order", () => {
       expect(threadResult.messages.map((m) => m.guid)).toEqual(["s-r1", "s-r2"]);
     } finally {
       mounted.unmount();
-    }
-  });
-
-  test("a saved Today ranking orders the list before Convex answers, and without one the list still shows at once", async () => {
-    const { day, start } = todayWindow(Date.now());
-    const olderHighPriority = {
-      conversationId: "c-high" as ConversationId,
-      route: { platform: "imessage", accountId: null, imessage: { chatGuid: "iMessage;-;high" } },
-      displayName: "High Priority",
-      kind: "dm",
-      isGroup: false,
-      hasGroupPhoto: false,
-      groupPhotoUrl: null,
-      participants: [{ address: "+15550001", name: "High Priority", photoUrl: null }],
-      known: true,
-      contactsAvailable: true,
-      isSpam: false,
-      lastMessage: { guid: "m-high", text: "urgent", dateCreated: start + 1000, isFromMe: false, senderName: "High Priority", hasAttachments: false },
-      unreadCount: 1,
-      firstUnreadAt: start + 1000,
-      flags: { unresponded: true, waiting: false, unread: true, mutedUnresponded: false, pinned: false },
-      muted: false,
-    } as ChatSummary;
-    const newerLowPriority = {
-      ...olderHighPriority,
-      conversationId: "c-low" as ConversationId,
-      displayName: "Newer Low Priority",
-      lastMessage: { guid: "m-low", text: "fyi", dateCreated: start + 9000, isFromMe: false, senderName: "Newer Low Priority", hasAttachments: false },
-    } as ChatSummary;
-
-    // 1. No ranking saved and none from Convex yet (view === undefined): the conversations show at once, newest first.
-    const pendingPlan = planToday(undefined, [newerLowPriority, olderHighPriority], { held: null, now: start + 10_000 });
-    expect(pendingPlan.mode).toBe("fallback");
-    expect(pendingPlan.sections.flatMap((s) => s.rows.map((r) => r.chat.conversationId as string))).toEqual(["c-low", "c-high"]);
-
-    // 2. With a sealed cached Today row for today, TodayProvider yields prioritized queue while live todayApi.get is still undefined
-    const cachedTodayRow: NonNullable<TodayGetRow> = {
-      day,
-      dayStart: start,
-      run: { status: "done", finishedAt: start + 5000 },
-      queue: {
-        snapshotAt: start + 5000,
-        model: "claude-opus-5-6",
-        brief: "Handle urgent first",
-        readCount: 2,
-        candidateCount: 2,
-        groups: [{ id: "now", title: "Do now", context: "" }],
-        items: [
-          { conversationId: "c-high" as ConversationId, rank: 1, group: "now", reason: "Urgent" },
-          { conversationId: "c-low" as ConversationId, rank: 2, group: "now", reason: "Later" },
-        ],
-        openAtSnapshot: ["c-high" as ConversationId, "c-low" as ConversationId],
-      },
-      cleared: [],
-    } as unknown as NonNullable<TodayGetRow>;
-
-    const storage = makeMemoryStorage({
-      [TODAY_SNAPSHOT_KEY]: JSON.stringify({ day, row: cachedTodayRow }),
-    });
-    setTodaySnapshotStorageForTests(storage);
-
-    const copy = makeFakeCopy();
-    const sideBySide = createSideBySide({ now: () => 0, after: () => () => undefined });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
-
-    const convex = makeFakeConvex();
-    // Note: live `comma/today:get` is NOT set (simulating cold boot before Convex answers!)
-    let seen!: ReturnType<typeof useToday>;
-    function Consumer() {
-      seen = useToday();
-      return null;
-    }
-
-    const mounted = mount(
-      createElement(
-        ConvexProviderWithAuth,
-        { client: convex.client, useAuth: useAuthenticated },
-        createElement(TodayProvider, null, createElement(Consumer)),
-      ),
-    );
-
-    try {
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      expect(seen.view).not.toBeUndefined();
-      const plan = planToday(seen.view, [newerLowPriority, olderHighPriority], { held: null, now: start + 10_000 });
-      expect(plan.mode).toBe("queue");
-      // Prioritized order puts c-high (#1) before c-low (#2), even though c-low has a newer timestamp!
-      expect(plan.sections[0]?.rows.map((r) => r.chat.conversationId as string)).toEqual(["c-high", "c-low"]);
-    } finally {
-      mounted.unmount();
-    }
-  });
-
-  test("without a ranking, saved as none or not saved, Today shows its conversations offline too", async () => {
-    const { day, start } = todayWindow(Date.now());
-    const chat = {
-      conversationId: "c-only" as ConversationId,
-      route: { platform: "imessage", accountId: null, imessage: { chatGuid: "iMessage;-;only" } },
-      displayName: "Only Chat",
-      kind: "dm",
-      isGroup: false,
-      hasGroupPhoto: false,
-      groupPhotoUrl: null,
-      participants: [{ address: "+15550002", name: "Only Chat", photoUrl: null }],
-      known: true,
-      contactsAvailable: true,
-      isSpam: false,
-      lastMessage: { guid: "m-only", text: "hello", dateCreated: start + 2000, isFromMe: false, senderName: "Only Chat", hasAttachments: false },
-      unreadCount: 1,
-      firstUnreadAt: start + 2000,
-      flags: { unresponded: true, waiting: false, unread: true, mutedUnresponded: false, pinned: false },
-      muted: false,
-    } as ChatSummary;
-
-    // 1. Online session sees liveRow === null -> persists `{ day, row: null }` instead of deleting the key.
-    const storage = makeMemoryStorage();
-    setTodaySnapshotStorageForTests(storage);
-    noteTodaySnapshot(day, null);
-    await Promise.resolve();
-    expect(storage.map.get(TODAY_SNAPSHOT_KEY)).toBe(JSON.stringify({ day, row: null }));
-
-    // 2. Cold offline restart hydrates `{ day, row: null }` -> getCachedTodayRow(day) is null (not undefined).
-    setTodaySnapshotStorageForTests(makeMemoryStorage(Object.fromEntries(storage.map)));
-    await hydrateTodaySnapshot();
-    expect(getCachedTodayRow(day)).toBeNull();
-
-    const copy = makeFakeCopy({ loaded: true, filled: true, caughtUp: false });
-    setCopyRuntimeForTests(createCopyRuntime(copy.link, createSideBySide({ now: () => 0, after: () => () => undefined })));
-    const convexCachedNull = makeFakeConvex({ isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 0 });
-    let seenCachedNull!: ReturnType<typeof useToday>;
-    function ConsumerCachedNull() {
-      seenCachedNull = useToday();
-      return null;
-    }
-    const mounted1 = mount(
-      createElement(
-        ConvexProviderWithAuth,
-        { client: convexCachedNull.client, useAuth: useAuthenticated },
-        createElement(TodayProvider, null, createElement(ConsumerCachedNull)),
-      ),
-    );
-    try {
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(seenCachedNull.view).toBeNull();
-      const plan1 = planToday(seenCachedNull.view, [chat], { held: null, now: start + 10_000 });
-      expect(plan1.mode).toBe("fallback");
-      expect(plan1.sections.flatMap((s) => s.rows.map((r) => r.chat.conversationId as string))).toEqual(["c-only"]);
-    } finally {
-      mounted1.unmount();
-    }
-
-    // 3. Cold offline with no saved row: the ranking stays unknown, and the conversations show all the same.
-    setTodaySnapshotStorageForTests(makeMemoryStorage({}));
-    const convexUnreachable = makeFakeConvex({ isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 1 });
-    let seenUnreachable!: ReturnType<typeof useToday>;
-    function ConsumerUnreachable() {
-      seenUnreachable = useToday();
-      return null;
-    }
-    const mounted2 = mount(
-      createElement(
-        ConvexProviderWithAuth,
-        { client: convexUnreachable.client, useAuth: useAuthenticated },
-        createElement(TodayProvider, null, createElement(ConsumerUnreachable)),
-      ),
-    );
-    try {
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      expect(seenUnreachable.view).toBeUndefined();
-      const plan2 = planToday(seenUnreachable.view, [chat], { held: null, now: start + 10_000 });
-      expect(plan2.mode).toBe("fallback");
-      expect(plan2.sections.flatMap((s) => s.rows.map((r) => r.chat.conversationId as string))).toEqual(["c-only"]);
-    } finally {
-      mounted2.unmount();
     }
   });
 

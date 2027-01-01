@@ -12,7 +12,7 @@ import { useColorScheme } from "@/hooks/use-color-scheme";
 import { DesktopShellProvider } from "@/components/desktop-shell-provider";
 import { AiStatusProvider } from "@/hooks/use-ai";
 import { ChatDirectoryProvider } from "@/hooks/use-chats";
-import { TodayProvider } from "@/hooks/use-today";
+import { InboxMailProvider } from "@/hooks/use-inbox-mail";
 import { LaterPicker, ReleaseUpdateBanners } from "@/components/lazy-surfaces";
 import { getPickRequest, subscribePickRequest } from "@/lib/later";
 import { ActionSheetProvider } from "@/lib/action-sheet";
@@ -86,7 +86,7 @@ export default function RootLayout() {
     <GestureRoot style={{ flex: 1 }}>
       <ClientAuthProvider>
       <ChatDirectoryProvider>
-      <TodayProvider>
+      <InboxMailProvider>
       <AiStatusProvider>
         <ThemeProvider value={colorScheme === "dark" ? DarkTheme : DefaultTheme}>
           <ActionSheetProvider>
@@ -128,7 +128,7 @@ export default function RootLayout() {
           </ActionSheetProvider>
         </ThemeProvider>
       </AiStatusProvider>
-      </TodayProvider>
+      </InboxMailProvider>
       </ChatDirectoryProvider>
       </ClientAuthProvider>
     </GestureRoot>

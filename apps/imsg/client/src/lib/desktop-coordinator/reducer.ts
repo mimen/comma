@@ -9,7 +9,7 @@ import type {
 } from "./types";
 
 const DEFAULT_FILTERS = {
-  state: "today",
+  state: "unresponded",
   type: DEFAULT_INBOX_FILTERS.type,
 } as const;
 

@@ -28,8 +28,8 @@ test("web mic: click toggles, short take and Esc send nothing, explicit send upl
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?voice", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await page.getByTestId("conversation-row").first().click();
   const mic = page.getByRole("button", { name: "Record voice message" });
   await page.getByPlaceholder("iMessage").fill("labelled");

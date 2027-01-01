@@ -5,7 +5,6 @@
 const FORBIDDEN_IMPORT_PATTERNS = [
   /^@shared\/chat-state$/,
   /(^|\/)inbox-model(\.[cm]?[jt]sx?)?$/,
-  /(^|\/)today(\.[cm]?[jt]sx?)?$/,
   /(^|\/)conversation-search(\.[cm]?[jt]sx?)?$/,
   /(^|\/)message-window(\.[cm]?[jt]sx?)?$/,
   /(^|\/)mail-lens(\.[cm]?[jt]sx?)?$/,
@@ -17,8 +16,6 @@ const FORBIDDEN_SYMBOLS = new Set([
   "formatDayDivider",
   "computeCounts",
   "matchesFilters",
-  "planToday",
-  "classifyToday",
   "deriveInboxModel",
   "filterInbox",
   "searchMatch",

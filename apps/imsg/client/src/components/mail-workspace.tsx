@@ -48,7 +48,7 @@ import { useEmailThread } from "@/hooks/use-email-thread";
 import { useEmailRead } from "@/hooks/use-email-read";
 import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
-import { useToday } from "@/hooks/use-today";
+import { useInboxMail } from "@/hooks/use-inbox-mail";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
 import { pressAnchor, useActionSheet } from "@/lib/action-sheet";
 import { openAgentPane } from "@/lib/agent-pane";
@@ -68,7 +68,7 @@ import { useLightbox } from "@/lib/lightbox";
 import { runEscapeClosers, setKeyboardRuntime } from "@/lib/keyboard/controller";
 import { shortcutFor } from "@/lib/keyboard/registry";
 import { EMAIL_SANDBOX, emailDocument, foldQuotes, messageFiles, openByDefault, threadFiles, type MailFile } from "@/lib/mail";
-import { openDeferMenu, skipToday } from "@/lib/later";
+import { openDeferMenu, snoozeToTomorrow } from "@/lib/later";
 import { inLens, type MailLens } from "@/lib/mail-lens";
 import { setMailSelection } from "@/lib/mail-selection";
 import { conversationRoute } from "@/lib/selection";
@@ -123,7 +123,7 @@ export function MailWorkspace({ wide, active = false }: {
     setMailSelection(wide ? selectedId : null);
     return () => setMailSelection(null);
   }, [wide, selectedId]);
-  const { emailThreads: results, emailThreadsStatus: status, loadMoreEmailThreads: loadMore, regularSenders: regular } = useToday();
+  const { emailThreads: results, emailThreadsStatus: status, loadMoreEmailThreads: loadMore, regularSenders: regular } = useInboxMail();
   // Later takes a thread out of Mail until it comes back, as it leaves every Messages queue.
   const inbox = useMemo(() => results.filter((row) => !isSnoozed(row)), [results]);
   const accounts = useQuery(accountsApi.listAccounts, isAuthenticated ? {} : "skip");
@@ -239,8 +239,8 @@ export function MailWorkspace({ wide, active = false }: {
   const agentOpen = useDesktopShellState((state) => state.utility?.kind === "agent" && state.utility.workspace === "mail");
   const agentEnabled = useAgentEnabled();
   const selectedChat = useConversation(selectedId);
-  // Archiving or snoozing the open thread moves on to the next one, as Today, Needs you and Unread do in Messages; the
-  // last one stays.
+  // Archiving or snoozing the open thread moves on to the next one, as Unanswered and Unread do in Messages; the last
+  // one stays.
   const advanceFrom = useEffectEvent((conversationId: ConversationId) => {
     if (conversationId !== selectedId) return;
     const at = chats.findIndex((chat) => chat.conversationId === conversationId);
@@ -284,7 +284,7 @@ export function MailWorkspace({ wide, active = false }: {
     const chat = currentThread();
     if (!chat) return;
     if (kind === "tomorrow") {
-      skipToday(chat);
+      snoozeToTomorrow(chat);
       advanceFrom(chat.conversationId);
       return;
     }
@@ -484,12 +484,12 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
 }): JSX.Element {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  // Opened from Today, the reader judges images by the same inbox threads Mail does.
-  const today = useToday();
-  const regular = listed ?? today.regularSenders;
+  // Opened from Messages, the reader judges images by the same inbox threads Mail does.
+  const inbox = useInboxMail();
+  const regular = listed ?? inbox.regularSenders;
   const listedConversation = useMemo(
-    () => today.emailThreads.find((row) => row._id === conversationId),
-    [today.emailThreads, conversationId],
+    () => inbox.emailThreads.find((row) => row._id === conversationId),
+    [inbox.emailThreads, conversationId],
   );
   const { messages, conversation, status, loadMore } = useEmailThread(conversationId, listedConversation);
   const draft = useQuery(commaApi.getDraft, { conversationId });

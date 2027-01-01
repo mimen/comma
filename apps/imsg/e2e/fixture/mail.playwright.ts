@@ -5,9 +5,12 @@ test("Mail lists the inbox under People and All inbox, and newsletters never rea
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("Alex Rivera", { exact: true }).first()).toBeVisible();
-  // Email threads list in Mail, not in the Messages lenses; only Today ranks them beside chats.
-  await openView(page, "All");
-  await expect(page.getByText("Load-in for Saturday")).toHaveCount(0);
+  // Both tabs list a person's email beside the chats; bulk mail stays in Mail.
+  for (const view of ["Unanswered", "All"]) {
+    await openView(page, view);
+    await expect(page.getByTestId("conversation-row").filter({ hasText: "Load-in for Saturday" })).toHaveCount(1);
+    await expect(page.getByText("This week at the club")).toHaveCount(0);
+  }
 
   await page.getByRole("button", { name: "Mail", exact: true }).click();
   const list = page.getByTestId("mail-list");
@@ -246,7 +249,7 @@ test("with a mailbox connected, search offers a Gmail chip whose hits open in Ma
   await expect(chips.getByRole("radio")).toHaveText(["Everywhere", "iMessage", "Gmail"]);
   await page.getByPlaceholder("Search contacts and messages…").fill("load-in");
   await chips.getByRole("radio", { name: "Gmail" }).click();
-  // Inside the search pane: Today's row in the sidebar previews the same line.
+  // Inside the search pane: The inbox row in the sidebar previews the same line.
   await chips.locator("..").getByText("Hi Milad, Load-in is at 6 pm, doors at 8.", { exact: true }).click();
   await expect(page.getByTestId("email-reader").getByRole("heading", { name: "Load-in for Saturday" })).toBeVisible();
   await expect(page.getByTestId("email-card")).toHaveCount(2);

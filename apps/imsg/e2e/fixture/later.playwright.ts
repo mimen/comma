@@ -1,17 +1,17 @@
 import type { Page } from "@playwright/test";
 import { expect, test, openView, viewCount } from "../fixtures/desk";
 
-const needsCount = (page: Page) => viewCount(page, "To review");
+const needsCount = (page: Page) => viewCount(page, "Unanswered");
 
 const row = (page: Page, name: string) => page.getByTestId("conversation-row").filter({ hasText: name });
 const menu = (page: Page) => page.getByRole("dialog");
 const palette = (page: Page) => page.getByPlaceholder("Search people and messages, or type a command");
 
-test("Later from a row's menu leaves To review, lists under Snoozed, says so in Details, and undoes", async ({ desk }) => {
+test("Later from a row's menu leaves Unanswered, lists under Snoozed, says so in Details, and undoes", async ({ desk }) => {
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   const before = await needsCount(page);
 
   await row(page, "Alex Rivera").click({ button: "right" });
@@ -22,7 +22,7 @@ test("Later from a row's menu leaves To review, lists under Snoozed, says so in 
   await expect(row(page, "Alex Rivera")).toHaveCount(0);
 
   // The Snoozed view lists it and counts it; opening it shows the snooze in Details.
-  await page.getByRole("button", { name: /^View, / }).click();
+  await page.getByRole("button", { name: /^More views/ }).click();
   await page.getByRole("option").filter({ hasText: /Snoozed1$/ }).click();
   await expect(page.getByRole("heading", { name: "Snoozed" })).toBeAttached();
   await expect(page.getByTestId("conversation-row")).toHaveCount(1);
@@ -34,7 +34,7 @@ test("Later from a row's menu leaves To review, lists under Snoozed, says so in 
   await page.keyboard.press("Meta+Shift+z");
   await expect.poll(() => viewCount(page, "Snoozed")).toBe(0);
   await expect(page.getByTestId("details-later")).not.toContainText("Snoozed");
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await expect.poll(() => needsCount(page)).toBe(before);
 });
 

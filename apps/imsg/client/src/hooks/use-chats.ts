@@ -11,10 +11,10 @@ import type { Question } from "@/device-copy/port";
 import { usePendingRenames } from "@/lib/pending-renames";
 import { useDirectoryWithPendingSends } from "@/lib/pending-sends";
 import { useAgentSettings } from "@/lib/settings";
-import { listCounts } from "@/lib/list-counts";
+import { isTab } from "@/lib/inbox-model";
 import { sharedBy, withOlder } from "@/lib/same-rows";
 import { matchesFilters } from "@shared/chat-state";
-import type { ChatSummary, StateCounts, StateFilter, TypeFilter } from "@shared/types";
+import type { ChatSummary, StateFilter, TypeFilter } from "@shared/types";
 import { ChatDirectoryContext, useChatDirectory } from "./use-chat-directory";
 import { useConnection } from "./use-connection";
 import { useBrowserOnline, useOffline } from "./use-offline";
@@ -24,7 +24,8 @@ interface UseChatsResult {
   chats: ChatSummary[];
   /** The unfiltered universe — search-mode input. */
   allChats: ChatSummary[];
-  counts: StateCounts | null;
+  /** `allChats` and the email threads from people, which the two tabs list. */
+  listed: ChatSummary[];
   loading: boolean;
   /** "behind": connected, but something on screen comes from a copy that is behind. Sending works. */
   error: "offline" | "behind" | null;
@@ -34,6 +35,7 @@ interface UseChatsResult {
 /** Fills the tallest list on first paint; a smaller first page grows the list visibly as it loads. */
 const CONVERSATION_PAGE = 25;
 const CONVERSATIONS_QUESTION: Question = { ask: "conversations" };
+const NO_MAIL: readonly ChatSummary[] = [];
 const chatId = (chat: ChatSummary) => chat.conversationId;
 
 /**
@@ -107,9 +109,11 @@ export function ChatDirectoryProvider({ children }: { readonly children: ReactNo
  * Fetches the complete chat list once and filters locally — filter/lens
  * switches are pure computation, no network.
  */
-export function useChats(state: StateFilter, type: TypeFilter, freezeMembership = true, held: string | null = null): UseChatsResult {
+export function useChats(state: StateFilter, type: TypeFilter, freezeMembership = true, held: string | null = null, mail: readonly ChatSummary[] = NO_MAIL): UseChatsResult {
   const directory = useChatDirectory();
-  const all = useMemo(() => directory ?? [], [directory]);
+  const allChats = useMemo(() => directory ?? [], [directory]);
+  const listed = useMemo(() => (mail.length > 0 ? [...allChats, ...mail] : allChats), [allChats, mail]);
+  const all = isTab(state) ? listed : allChats;
   const loading = directory === null;
   const refresh = useCallback(() => undefined, []);
   const old = useOldOnScreen();
@@ -118,7 +122,7 @@ export function useChats(state: StateFilter, type: TypeFilter, freezeMembership 
 
   // Passive review lenses (Unread, Settled) freeze membership so an item does
   // not jump while it is being inspected. The active triage queues enumerated
-  // below must not: replying and Settle are defined to clear To review /
+  // below must not: replying and Settle are defined to clear Unanswered /
   // Waiting immediately.
   const frozenRef = useRef<{ state: StateFilter; guids: Set<string> }>({
     state,
@@ -139,8 +143,5 @@ export function useChats(state: StateFilter, type: TypeFilter, freezeMembership 
       return frozen.has(c.conversationId) && matchesFilters(c, "all", type);
     });
   }, [all, state, type, freezeMembership, held]);
-  // Unknown, not zero, until the first list arrives: a zero would paint and then jump.
-  const counts = useMemo(() => (directory === null ? null : listCounts(all, type)), [directory, all, type]);
-
-  return { chats, allChats: all, counts, loading, error, refresh };
+  return { chats, allChats, listed, loading, error, refresh };
 }

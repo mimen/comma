@@ -227,7 +227,7 @@ export function runCommand(id: CommandId, _source: CommandSource): boolean {
     case "conversation.later":
       rt.deferSelected("later");
       return true;
-    case "conversation.skipToday":
+    case "conversation.tomorrow":
       rt.deferSelected("tomorrow");
       return true;
     case "conversation.followUp":

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { ConvexProvider, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { JSDOM } from "jsdom";
@@ -14,9 +14,8 @@ import type { ConvexConversation, ConvexMessage } from "@/lib/convex-adapters";
 import { resetCopyForTests, setCopyRuntimeForTests } from "@/lib/copy-start";
 import { resetCopyOverlaysForTests } from "@/lib/copy-overlays";
 import { mailSendActionsVia } from "@/lib/mail-send-optimistic";
-import { resetTodaySnapshotForTests, setTodaySnapshotStorageForTests } from "@/lib/today-snapshot";
 import { useEmailThread } from "./use-email-thread";
-import { TodayProvider, useToday } from "./use-today";
+import { InboxMailProvider, useInboxMail } from "./use-inbox-mail";
 
 /** Mail over the device copy with the live answers beside it, both of them moving. */
 
@@ -162,21 +161,15 @@ const MAIL = "mail-1" as ConversationId;
 /** The newest `count` messages, as the copy answers `messages`. */
 const newest = (rows: readonly ConvexMessage[], count: number) => ({ rows: rows.slice(0, count), done: rows.length <= count });
 
-/** Today's ranking is kept here, or the sealed store the app shares would be opened, without a key, for every later test file. */
-beforeEach(() => {
-  setTodaySnapshotStorageForTests({ getItem: async () => null, setItem: async () => undefined, removeItem: async () => undefined });
-});
-
 afterEach(() => {
   resetCopyForTests();
   resetCopyOverlaysForTests();
-  resetTodaySnapshotForTests();
 });
 
 describe("the Mail list over the device copy", () => {
   /** Mail's list as the page shows it, over an inbox of 120 with the newest 50 live beside it. */
   async function withInbox(run: (inbox: {
-    seen: () => ReturnType<typeof useToday>; server: ReturnType<typeof liveServer>; threads: ConvexConversation[];
+    seen: () => ReturnType<typeof useInboxMail>; server: ReturnType<typeof liveServer>; threads: ConvexConversation[];
     copyShows: (rows: ConvexConversation[]) => void; time: ReturnType<typeof clock>; sideBySide: ReturnType<typeof createSideBySide>;
   }) => Promise<void>, threads = Array.from({ length: 120 }, (_, i) => thread(`em-${i}`, 1_000_000 - i))) {
     const time = clock();
@@ -186,11 +179,11 @@ describe("the Mail list over the device copy", () => {
     setCopyRuntimeForTests(createCopyRuntime(copy.link, sideBySide));
     const server = liveServer();
     server.list(LIST, threads);
-    let seen!: ReturnType<typeof useToday>;
-    function Probe() { seen = useToday(); return null; }
+    let seen!: ReturnType<typeof useInboxMail>;
+    function Probe() { seen = useInboxMail(); return null; }
     await withPage(async (render) => {
       await render(createElement(ConvexProviderWithAuth, { client: server.client, useAuth: signedIn },
-        createElement(TodayProvider, null, createElement(Probe))));
+        createElement(InboxMailProvider, null, createElement(Probe))));
       await run({ seen: () => seen, server, threads, time, sideBySide, copyShows: (rows) => { held = rows; copy.moved(); } });
     });
   }
@@ -226,7 +219,7 @@ describe("the Mail list over the device copy", () => {
     });
   });
 
-  test("Today ranks the emails among the newest 50 threads, not the whole inbox the copy holds", async () => {
+  test("the Messages tabs list the emails among the newest 50 threads, not the whole inbox the copy holds", async () => {
     await withInbox(async ({ seen, threads }) => {
       expect(seen().emailThreads).toHaveLength(120);
       expect(seen().mail.map((chat) => chat.conversationId as string)).toEqual(ids(threads.slice(0, 50)));

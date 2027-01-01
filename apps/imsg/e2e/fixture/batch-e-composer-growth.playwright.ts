@@ -4,8 +4,8 @@ test("the composer grows with the draft up to six lines, then scrolls", async ({
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?growth", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await page.getByTestId("conversation-row").first().click();
   const composer = page.getByPlaceholder("iMessage");
   const height = async () => (await composer.boundingBox())!.height;

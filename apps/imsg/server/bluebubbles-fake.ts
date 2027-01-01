@@ -100,11 +100,11 @@ export class FakeBlueBubbles implements BlueBubbles {
   }
 
   /** Appends an inbound message to the seed and emits the matching new-message event. */
-  receiveMessage(chatGuid: string, text: string, opts: { guid?: string; handle?: string } = {}): BBMessage {
+  receiveMessage(chatGuid: string, text: string, opts: { guid?: string; handle?: string; dateCreated?: number } = {}): BBMessage {
     const message: BBMessage = {
       guid: opts.guid ?? `in-${this.seq}-${Math.random().toString(36).slice(2, 8)}`,
       text,
-      dateCreated: this.nextTimestamp(),
+      dateCreated: opts.dateCreated ?? this.nextTimestamp(),
       isFromMe: false,
       handle: opts.handle ? { address: opts.handle } : null,
       chats: [{ guid: chatGuid }],

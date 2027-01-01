@@ -42,7 +42,7 @@ export const MailWorkspace = page(
   () => withList(import("@/components/mail-workspace")).then((m) => m.MailWorkspace),
   ({ wide, children }) => <WorkspaceFrame workspace="mail" wide={wide}>{children}</WorkspaceFrame>,
 );
-/** The Mail reader in the Messages pane, for an email row Today ranks. Same chunk as the Mail workspace, without its list. */
+/** The Mail reader in the Messages pane, for an email row in Unanswered or All. Same chunk as the Mail workspace, without its list. */
 export const EmailReader = page(() => import("@/components/mail-workspace").then((m) => m.EmailReader));
 const loadTalkPerson = () => import("@/components/conversations/talk-person-detail");
 export const TalkPersonDetail = page(() => loadTalkPerson().then((m) => m.TalkPersonDetail));
@@ -78,7 +78,7 @@ export const RowPan = deferred(
 /** Off the first-visit path: loads on first long-press or right-click. */
 export const TapbackTray = deferred(() => import("@/components/tapback-tray").then((m) => m.TapbackTray), empty);
 /** Loads on first filter open instead of on cold boot, then stays mounted so close animations finish. */
-/** Empty state for To review / Unread once cleared; never shown on the Today first paint. */
+/** Empty state for Unanswered / Unread once cleared. */
 export const EmptyLens = deferred(
   () => import("@/components/empty-lens").then((m) => m.EmptyLens),
   empty,

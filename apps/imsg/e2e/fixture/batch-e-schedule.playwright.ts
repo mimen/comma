@@ -4,8 +4,8 @@ test("Send later menu opens above its toolbar control and the date editor above 
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?schedule", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await page.getByTestId("conversation-row").first().click();
   await page.getByPlaceholder("iMessage").fill("Doors at 8");
   const send = (await page.getByRole("button", { name: "Send", exact: true }).boundingBox())!;

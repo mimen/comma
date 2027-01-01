@@ -110,7 +110,7 @@ if (process.env.COMMA_DISPATCHER_CHILD !== "1") {
   };
 
   test("Enter opens the row J stepped to, not the tab clicked before", async () => {
-    await focus(createElement("div", { role: "tab", tabIndex: 0 }, "To review"), '[role="tab"]');
+    await focus(createElement("div", { role: "tab", tabIndex: 0 }, "Unanswered"), '[role="tab"]');
     await press("j");
     await press("j");
     await press("Enter");

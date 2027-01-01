@@ -20,7 +20,7 @@ import { unreadOf, withConversationState } from "./views";
 /**
  * Person summaries: a short written read of one person across iMessage, Slack and email, which the AI process
  * rebuilds about 30 minutes after their last real message, so a burst rebuilds once. The agent pane shows it above
- * that person's open threads on every platform, and the agent and Today read it beside the raw messages.
+ * that person's open threads on every platform, and the agent reads it beside the raw messages.
  */
 
 export const PERSON_SUMMARY = {
@@ -134,7 +134,7 @@ export const personSummaryPublish = internalMutation({
   },
 });
 
-/** The written summary, for the agent's and Today's context. */
+/** The written summary, for the agent's context. */
 export async function summaryOf(ctx: QueryCtx, personId: Id<"people">) {
   return (await rowOf(ctx, personId))?.summary ?? null;
 }

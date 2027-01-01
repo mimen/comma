@@ -2,6 +2,7 @@ import {
   forwardRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,6 +22,8 @@ import {
 
 const OVERSCAN = 8;
 const DEFAULT_ROW_HEIGHT = 72;
+/** Within this of the top the list follows its newest row instead of holding still. */
+const TOP_SLACK = 8;
 
 export interface MacConversationListHandle {
   scrollToOffset(params: { offset: number; animated?: boolean }): void;
@@ -90,6 +93,24 @@ function MacConversationListInner<T>(
   const padH = contentContainerStyle?.paddingHorizontal ?? 0;
   const headerOffset = headerHRef.current + padTop;
   const slice = visibleRange(layout, Math.max(0, scrollTop - headerOffset), viewportH, OVERSCAN);
+
+  // Rows arriving, moving or measuring above the ones on screen must not push those away once the user has scrolled.
+  const anchorsRef = useRef<ReadonlyMap<string, number>>(new Map());
+  useLayoutEffect(() => {
+    let shift = Infinity;
+    for (const [key, was] of anchorsRef.current) {
+      const at = keys.indexOf(key);
+      // A row that itself moved has shifted further than the ones it left behind.
+      if (at >= 0 && Math.abs(layout.offsets[at]! - was) < Math.abs(shift)) shift = layout.offsets[at]! - was;
+    }
+    const el = scrollElRef.current;
+    if (el && Number.isFinite(shift) && Math.abs(shift) >= 0.5 && el.scrollTop > TOP_SLACK) {
+      el.scrollTop += shift;
+      setScrollTop(el.scrollTop);
+    }
+    const onScreen = visibleRange(layout, Math.max(0, scrollTop - headerOffset), viewportH, 0);
+    anchorsRef.current = new Map(keys.slice(onScreen.firstVisible, onScreen.lastVisible + 1).map((key, i) => [key, layout.offsets[onScreen.firstVisible + i]!]));
+  });
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -230,6 +251,7 @@ function MacConversationListInner<T>(
         flex: 1,
         overflowY: "auto",
         overflowX: "hidden",
+        overflowAnchor: "none",
         // The pane draws its own.
         scrollbarWidth: "none",
         position: "relative",

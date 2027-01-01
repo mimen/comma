@@ -25,14 +25,14 @@ test("⌘↓ and ⌘↑ step conversations from the composer without settling", 
 test("Sort: Oldest first reverses the list and shows a chip that flips it back", async ({ desk }) => {
   const page = desk.page;
   await page.goto("/");
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await settledCount(page.getByTestId("conversation-row"));
   const newest = await rowNames(page);
   await page.getByRole("button", { name: /^Filter conversations/ }).click();
   await page.getByRole("button", { name: "Sort, Newest first" }).click();
   await page.getByRole("option", { name: "Oldest first" }).click();
   await page.getByRole("button", { name: "Close filters" }).click({ position: { x: 5, y: 5 } });
-  // Pinned and high-priority rows stay on top of their age group; everything else flips.
+  // Pinned rows stay on top; everything else flips.
   await expect.poll(async () => (await rowNames(page)).at(-1)).not.toBe(newest.at(-1));
   expect((await rowNames(page)).toSorted()).toEqual(newest.toSorted());
   await page.getByRole("button", { name: "Remove filter Oldest first" }).click();

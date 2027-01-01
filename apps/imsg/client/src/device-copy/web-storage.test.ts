@@ -39,7 +39,7 @@ function memoryDatabase(): { factory: unknown; stores: Map<string, Map<string, u
   };
 }
 
-test("erasing the copy takes Today's saved ranking with it, and leaves the login, drafts and waiting sends", async () => {
+test("erasing the copy takes a retired daily ranking with it, and leaves the login, drafts and waiting sends", async () => {
   const { factory } = memoryDatabase();
   const before = Reflect.get(globalThis, "indexedDB") as unknown;
   Reflect.set(globalThis, "indexedDB", factory);
@@ -53,31 +53,5 @@ test("erasing the copy takes Today's saved ranking with it, and leaves the login
     expect(await secrets.getAllKeys()).toEqual(["comma.session", "comma.drafts", "comma.outgoing"]);
   } finally {
     Reflect.set(globalThis, "indexedDB", before);
-  }
-});
-
-test("a ranking that lands just before or after the erase is not kept, and one after the copy filled again is", async () => {
-  const { forgetTodaySnapshot, getCachedTodayRow, keepTodaySnapshot, noteTodaySnapshot, resetTodaySnapshotForTests, setTodaySnapshotStorageForTests, TODAY_SNAPSHOT_KEY } = await import("@/lib/today-snapshot");
-  const items = new Map<string, string>();
-  const slowly = () => new Promise((resolve) => setTimeout(resolve, 2));
-  setTodaySnapshotStorageForTests({
-    getItem: async (name) => items.get(name) ?? null,
-    setItem: async (name, value) => { await slowly(); items.set(name, value); },
-    removeItem: async (name) => { items.delete(name); },
-  });
-  try {
-    noteTodaySnapshot("2026-12-24", null);
-    const gone = forgetTodaySnapshot();
-    noteTodaySnapshot("2026-12-25", null);
-    await gone;
-    await slowly();
-    expect(items.has(TODAY_SNAPSHOT_KEY)).toBe(false);
-    expect(getCachedTodayRow("2026-12-24")).toBeUndefined();
-    keepTodaySnapshot();
-    noteTodaySnapshot("2026-12-25", null);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(items.get(TODAY_SNAPSHOT_KEY)).toContain("2026-12-25");
-  } finally {
-    resetTodaySnapshotForTests();
   }
 });

@@ -7,7 +7,6 @@ import type { ComponentProps } from "react";
 import { liveThoughtLine } from "@/components/agent/vendor/live-thought-line";
 import type { AgentChatSummary } from "./agent-api";
 import type { talkItemsApi } from "./convex-api";
-import { chunkToday, type TodayPlan, type TodaySectionKey } from "./today";
 import { todayWindow } from "@shared/pacific-day";
 import { conversationRoute } from "@shared/imessage";
 import { platformBadge, platformServiceBadges, PROFILES, type PlatformBadge } from "@shared/platform-profile";
@@ -46,25 +45,27 @@ export interface InboxView {
   /** The heading when it differs from the label ("All messages"). */
   readonly title?: string;
   readonly icon: ComponentProps<typeof Ionicons>["name"];
-  /** "turn" colors a count above zero (the app badge's), "plain" grays it; null means no count, for unbounded archives. */
-  readonly count: "turn" | "plain" | null;
+  /** Whether it shows how many it holds. Unbounded archives don't. */
+  readonly counted: boolean;
   /** What the view says when nothing is in it and no filter or search narrows it. */
   readonly empty: string;
 }
 
-/** Every view of the Messages list, in list order. A new view is one row here. */
+/** Every view of the Messages list, in list order: the two tabs, then what More holds. A new view is one row here. */
 export const VIEWS: readonly InboxView[] = [
-  { id: "today", label: "Today", icon: "sunny-outline", count: "turn", empty: "Nothing queued for today" },
-  { id: "unresponded", label: "To review", icon: "chatbubble-ellipses-outline", count: "turn", empty: "Nothing to review" },
-  { id: "waiting", label: "Waiting", icon: "hourglass-outline", count: "plain", empty: "Nobody owes you a reply" },
-  { id: "unread", label: "Unread", icon: "ellipse-outline", count: "plain", empty: "Nothing unread" },
-  { id: "snoozed", label: "Snoozed", icon: "time-outline", count: "plain", empty: "Nothing snoozed" },
-  { id: "drafts", label: "Drafts", icon: "document-text-outline", count: "plain", empty: "No drafts" },
-  { id: "talk", label: "To talk to", icon: "people-outline", count: "plain", empty: "Nobody to talk to" },
-  { id: "agents", label: "Agents", icon: "sparkles-outline", count: "plain", empty: "No agent chats" },
-  { id: "all", label: "All", title: "All messages", icon: "file-tray-full-outline", count: null, empty: "No conversations" },
-  { id: "settled", label: "Settled", icon: "checkmark-done-outline", count: null, empty: "Nothing settled" },
+  { id: "unresponded", label: "Unanswered", icon: "chatbubble-ellipses-outline", counted: true, empty: "Nothing unanswered" },
+  { id: "all", label: "All", title: "All messages", icon: "file-tray-full-outline", counted: false, empty: "No conversations" },
+  { id: "waiting", label: "Waiting", icon: "hourglass-outline", counted: true, empty: "Nobody owes you a reply" },
+  { id: "unread", label: "Unread", icon: "ellipse-outline", counted: true, empty: "Nothing unread" },
+  { id: "snoozed", label: "Snoozed", icon: "time-outline", counted: true, empty: "Nothing snoozed" },
+  { id: "drafts", label: "Drafts", icon: "document-text-outline", counted: true, empty: "No drafts" },
+  { id: "talk", label: "To talk to", icon: "people-outline", counted: true, empty: "Nobody to talk to" },
+  { id: "agents", label: "Agents", icon: "sparkles-outline", counted: true, empty: "No agent chats" },
+  { id: "settled", label: "Settled", icon: "checkmark-done-outline", counted: false, empty: "Nothing settled" },
 ];
+
+/** The two tabs. They list email threads from people beside the messages, newest first and without age headers. */
+export const isTab = (id: StateFilter): boolean => id === "unresponded" || id === "all";
 
 export function viewOf(id: StateFilter): InboxView {
   return VIEWS.find((view) => view.id === id)!;
@@ -88,22 +89,18 @@ export function includeTalkPeople(type: TypeFilter, refine?: RefineContext): boo
 
 /**
  * Every view's count, each under its own People filter (`typeOf`), the one opening the view restores, so a count
- * never depends on which view is on screen. Today counts its plan's `toGo`.
+ * never depends on which view is on screen. `listed` adds the email threads the tabs show.
  */
 export function viewCounts(
   chats: readonly ChatSummary[],
-  base: StateCounts,
-  toGo: number,
+  listed: readonly ChatSummary[],
   typeOf: (id: StateFilter) => TypeFilter,
   talkPeopleCount = 0,
 ): StateCounts {
-  const counts: StateCounts = { ...base, today: toGo };
-  for (const { id } of VIEWS) {
-    if (id === "today") continue;
+  return Object.fromEntries(VIEWS.map(({ id }) => {
     const type = typeOf(id);
-    counts[id] = listCounts(chats, type)[id] + (id === "talk" && includeTalkPeople(type) ? talkPeopleCount : 0);
-  }
-  return counts;
+    return [id, listCounts(isTab(id) ? listed : chats, type)[id] + (id === "talk" && includeTalkPeople(type) ? talkPeopleCount : 0)];
+  })) as StateCounts;
 }
 
 /** Any conversation, one platform's ("imessage"), or one of its services' ("imessage:SMS"). */
@@ -339,17 +336,8 @@ export function tagsInUse(chats: readonly ChatSummary[]): string[] {
 }
 
 export type InboxRow =
-  | {
-      kind: "section"; key: string; label: string; count: number;
-      /** Today's group context line. */
-      detail?: string | null;
-      tone?: "fresh" | null;
-      /** A foldable Today section; a closed one renders without its chats. */
-      fold?: { key: TodaySectionKey; open: boolean } | null;
-      /** Who is inside a folded New since. */
-      preview?: string;
-    }
-  | { kind: "chat"; key: string; chat: ChatSummary; today?: { rank: number | null; reason: string | null } }
+  | { kind: "section"; key: string; label: string; count: number }
+  | { kind: "chat"; key: string; chat: ChatSummary }
   | { kind: "talk-person"; key: string; person: OpenTalkPerson };
 
 export interface InboxNavigationEntry {
@@ -359,21 +347,27 @@ export interface InboxNavigationEntry {
 }
 
 export interface InboxModel {
-  /** Conversations in rendered order: age groups, each in queueOrder. */
+  /** Conversations in rendered order. */
   listChats: ChatSummary[];
-  /** The rendered list: Today / This week / Older section rows around the chats. */
+  /** The rendered list: the chats, under section rows in the views that have them. */
   rows: InboxRow[];
   /** Every navigable conversation in rendered order, the single source of keyboard order. */
   navigationEntries: InboxNavigationEntry[];
 }
 
-/** The lens order within one age group: pinned, then CRM priority 1-2, then newest first (or oldest first). */
-export function queueOrder(chats: readonly ChatSummary[], oldestFirst = false): ChatSummary[] {
-  const rank = (chat: ChatSummary): number =>
-    chat.flags.pinned ? 0 : chat.crm?.priority !== undefined && chat.crm.priority <= 2 ? 1 : 2;
+/** The open conversation and when it last asked for the user, which keeps its slot after they answer it. */
+export interface HeldRow {
+  readonly conversationId: ConversationId;
+  readonly at: number;
+}
+
+/** Pinned first, then newest first (or oldest first). A held conversation the user answered stays where it was. */
+export function queueOrder(chats: readonly ChatSummary[], oldestFirst = false, held: HeldRow | null = null): ChatSummary[] {
   const direction = oldestFirst ? -1 : 1;
+  const at = (chat: ChatSummary): number =>
+    held?.conversationId === chat.conversationId && chat.lastMessage?.isFromMe ? held.at : chat.lastMessage?.dateCreated ?? 0;
   return [...chats].sort((a, b) =>
-    rank(a) - rank(b) || direction * ((b.lastMessage?.dateCreated ?? 0) - (a.lastMessage?.dateCreated ?? 0)));
+    Number(b.flags.pinned) - Number(a.flags.pinned) || direction * (at(b) - at(a)));
 }
 
 const AGE_GROUPS = ["Today", "This week", "Older"] as const;
@@ -383,19 +377,15 @@ function ageGroup(at: number, now: number): (typeof AGE_GROUPS)[number] {
   return now - at <= 7 * DAY ? "This week" : "Older";
 }
 
-/** Splits recency-ordered chats into age sections with counts; empty sections are omitted. */
-export function groupByAge(chats: readonly ChatSummary[], now: number, oldestFirst = false): InboxRow[] {
-  const buckets = new Map<string, ChatSummary[]>(AGE_GROUPS.map((g) => [g, []]));
-  for (const chat of chats) buckets.get(ageGroup(chat.lastMessage?.dateCreated ?? 0, now))?.push(chat);
-  return (oldestFirst ? AGE_GROUPS.toReversed() : AGE_GROUPS).flatMap((label): InboxRow[] => {
-    const group = buckets.get(label) ?? [];
-    if (group.length === 0) return [];
-    return [
-      { kind: "section", key: `section-${label}`, label, count: group.length },
-      ...queueOrder(group, oldestFirst).map(
-        (chat): InboxRow => ({ kind: "chat", key: chat.conversationId, chat }),
-      ),
-    ];
+const chatRow = (chat: ChatSummary): InboxRow => ({ kind: "chat", key: chat.conversationId, chat });
+
+/** Pinned conversations, then age sections with counts; empty sections are omitted. */
+export function groupByAge(chats: readonly ChatSummary[], now: number, oldestFirst = false, held: HeldRow | null = null): InboxRow[] {
+  const ordered = queueOrder(chats, oldestFirst, held);
+  const groups = ["Pinned", ...(oldestFirst ? AGE_GROUPS.toReversed() : AGE_GROUPS)];
+  return groups.flatMap((label): InboxRow[] => {
+    const group = ordered.filter((chat) => label === (chat.flags.pinned ? "Pinned" : ageGroup(chat.lastMessage?.dateCreated ?? 0, now)));
+    return group.length === 0 ? [] : [{ kind: "section", key: `section-${label}`, label, count: group.length }, ...group.map(chatRow)];
   });
 }
 
@@ -494,7 +484,7 @@ function groupBySearchMatch(
     const group = chats.filter((chat) => searchMatch(chat, searchQuery, deepMatches) === match);
     return group.length === 0 ? [] : [
       { kind: "section", key: `section-${label}`, label, count: group.length },
-      ...queueOrder(group).map((chat): InboxRow => ({ kind: "chat", key: chat.conversationId, chat })),
+      ...queueOrder(group).map(chatRow),
     ];
   });
   return [...named, ...peopleRows, ...messaged];
@@ -508,7 +498,7 @@ function groupByAttention(chats: readonly ChatSummary[], now: number, oldestFirs
       .sort((a, b) => direction * ((b.agent?.activityAt ?? 0) - (a.agent?.activityAt ?? 0)));
     return group.length === 0 ? [] : [
       { kind: "section", key: `section-${attention}`, label: AGENT_ATTENTION[attention].header, count: group.length },
-      ...group.map((chat): InboxRow => ({ kind: "chat", key: chat.conversationId, chat })),
+      ...group.map(chatRow),
     ];
   });
   // Also include can widen the lens with conversations that have no agent chat.
@@ -574,45 +564,6 @@ function groupByTalk(
   return [...groups, ...groupByAge(chats.filter((chat) => chat.talk === undefined), now, oldestFirst)];
 }
 
-/**
- * Today under its lens's People and narrowing controls, so a Service filter shows only that service's rows. Also include
- * and Sort stay off: Today has its own Settled section and keeps the build's order. The counts stay the whole plan's,
- * so the tab and the app badge never hide work behind a forgotten filter.
- */
-export function narrowToday(plan: TodayPlan, type: TypeFilter, refine: RefineContext): TodayPlan {
-  const keep = (chat: ChatSummary) => matchesFilters(chat, "all", type) && narrows(chat, refine.refinements, refine.now);
-  let dropped = false;
-  const sections = plan.sections.flatMap((section) => {
-    const rows = section.rows.filter((row) => keep(row.chat));
-    if (rows.length === section.rows.length) return [section];
-    dropped = true;
-    return rows.length ? [{ ...section, rows }] : [];
-  });
-  return dropped ? { ...plan, sections: chunkToday(sections) } : plan;
-}
-
-/** Every conversation the plan shows, folded sections included. */
-export function planChats(plan: TodayPlan): ChatSummary[] {
-  return plan.sections.flatMap((section) => section.rows.map((row) => row.chat));
-}
-
-/** Today keeps the build's order: no queueOrder or age grouping touches a ranked row. */
-function todayRows(plan: TodayPlan, openFolds: ReadonlySet<TodaySectionKey>): InboxRow[] {
-  return plan.sections.flatMap((section): InboxRow[] => {
-    const open = !section.foldable || openFolds.has(section.key);
-    return [
-      {
-        kind: "section", key: `section-today-${section.key}`, label: section.label, count: section.rows.length,
-        detail: section.detail, tone: section.tone, fold: section.foldable ? { key: section.key, open } : null,
-        ...(section.preview === undefined ? {} : { preview: section.preview }),
-      },
-      ...(open ? section.rows.map(({ chat, rank, reason }): InboxRow => ({
-        kind: "chat", key: chat.conversationId, chat, today: { rank, reason },
-      })) : []),
-    ];
-  });
-}
-
 /** The last row built per key. Bounded by the conversations and sections there are. */
 const lastRows = new Map<string, InboxRow>();
 
@@ -635,7 +586,7 @@ function keepRow(row: InboxRow): InboxRow {
   return row;
 }
 
-/** The complete presentation model: filtering, age grouping, and keyboard order in one pure pass. */
+/** The complete presentation model: filtering, ordering, grouping, and keyboard order in one pure pass. */
 export function deriveInboxModel(
   chats: readonly ChatSummary[],
   filters: InboxFilters,
@@ -643,24 +594,24 @@ export function deriveInboxModel(
   deepMatches?: ReadonlySet<ConversationId>,
   browseIds?: ReadonlySet<ConversationId>,
   refine?: RefineContext,
-  today?: { plan: TodayPlan; openFolds: ReadonlySet<TodaySectionKey> },
   talkPeople?: readonly OpenTalkPerson[],
+  held: HeldRow | null = null,
 ): InboxModel {
   const now = refine?.now ?? Date.now();
   const searching = searchQuery.trim().length > 0;
-  const filtered = !searching && filters.state === "today" ? [] : filterInbox(chats, filters, searchQuery, deepMatches, browseIds, refine);
+  const filtered = filterInbox(chats, filters, searchQuery, deepMatches, browseIds, refine);
   const oldestFirst = refine?.refinements.oldestFirst;
   const visibleTalkPeople = !searching && filters.state === "talk" && includeTalkPeople(filters.type, refine)
     ? (talkPeople ?? [])
     : [];
   const rows = searching ? groupBySearchMatch(filtered, searchQuery, deepMatches, talkPeople)
-    : filters.state === "today" ? (today ? todayRows(today.plan, today.openFolds) : [])
+    : isTab(filters.state) ? queueOrder(filtered, oldestFirst, held).map(chatRow)
     // Drafts read as one queue of prepared replies, ordered by when the draft was written, not by message age.
     : filters.state === "drafts" ? [...filtered].sort((a, b) => (oldestFirst ? -1 : 1) * ((b.draft?.updatedAt ?? 0) - (a.draft?.updatedAt ?? 0)))
-      .map((chat): InboxRow => ({ kind: "chat", key: chat.conversationId, chat }))
+      .map(chatRow)
     : filters.state === "agents" ? groupByAttention(filtered, now, oldestFirst)
     : filters.state === "talk" ? groupByTalk(filtered, now, oldestFirst, visibleTalkPeople)
-    : groupByAge(filtered, now, oldestFirst);
+    : groupByAge(filtered, now, oldestFirst, held);
   const kept = rows.map(keepRow);
   const navigationEntries = kept.flatMap((row, index) => (row.kind === "chat" ? [{ chat: row.chat, index }] : []));
   return { listChats: navigationEntries.map((e) => e.chat), rows: kept, navigationEntries };

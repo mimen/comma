@@ -2,7 +2,7 @@ import type { OptimisticLocalStore, OptimisticUpdate } from "convex/browser";
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import type { ConversationId } from "@shared/types";
 import { agentApi } from "./agent-api";
-import { commaApi, laterApi, todayApi, triageApi } from "./convex-api";
+import { commaApi, laterApi, triageApi } from "./convex-api";
 import { watchCommandVia } from "./convex-commands";
 import { withCopyOverlay } from "./copy-overlays";
 import { copyIsBehind } from "./copy-start";
@@ -12,7 +12,7 @@ import { rowAfter } from "./row-after";
 
 /**
  * Comma's own conversation state (settles, pins, reads, marked-unread) lives in Convex. Each write here carries an
- * optimistic update, so the listed rows, Today's clear log and the agent list change in the frame of the gesture.
+ * optimistic update, so the listed rows and the agent list change in the frame of the gesture.
  * Convex keeps the update until its own query results include the write, or drops it when the write fails.
  */
 
@@ -23,7 +23,7 @@ export interface ConversationStateClient extends HeldReadClient {
   mutation<Ref extends Mutation>(ref: Ref, args: FunctionArgs<Ref>, options?: { optimisticUpdate?: OptimisticUpdate<FunctionArgs<Ref>> }): Promise<FunctionReturnType<Ref>>;
 }
 
-/** Messages lists conversations, Mail and Today's mail rows list email threads; getConversation backs open readers. */
+/** Messages lists conversations, Mail and the Messages tabs list email threads; getConversation backs open readers. */
 function patchRow(store: OptimisticLocalStore, conversationId: ConversationId, update: (row: Row) => Row, restoreEmail = false): void {
   const detail = store.getQuery(commaApi.getConversation, { conversationId });
   const nextDetail = detail ? update(detail) : null;
@@ -32,7 +32,7 @@ function patchRow(store: OptimisticLocalStore, conversationId: ConversationId, u
     updateListRows(store, list, (row) => (row._id === conversationId ? update(row) : row));
   }
   if (!restoreEmail || nextDetail?.platform !== "gmail") return;
-  // Mail and Today each subscribe to the list, so the store holds one first page per subscriber, told apart by its id.
+  // Each reader of the list subscribes for itself, so the store holds one first page per subscriber, told apart by its id.
   const pages = store.getAllQueries(commaApi.listEmailThreads);
   for (const { args, value } of pages) {
     const { cursor, id } = args.paginationOpts;
@@ -43,16 +43,7 @@ function patchRow(store: OptimisticLocalStore, conversationId: ConversationId, u
   }
 }
 
-/** Today reads its done gaps and Settled today off the clear log. A null `at` takes the conversation's clear back. */
-function patchCleared(store: OptimisticLocalStore, conversationId: ConversationId, at: number | null): void {
-  for (const { args, value } of store.getAllQueries(todayApi.get)) {
-    if (!value) continue;
-    const cleared = value.cleared.filter((row) => row.conversationId !== conversationId);
-    store.setQuery(todayApi.get, args, { ...value, cleared: at === null ? cleared : [...cleared, { conversationId, at }] });
-  }
-}
-
-/** A settle closes the conversation's open agent chats, so its row stops being in To review for them. */
+/** A settle closes the conversation's open agent chats, so its row stops being in Unanswered for them. */
 function dropAgentChats(store: OptimisticLocalStore, conversationId: ConversationId): void {
   const open = store.getQuery(agentApi.listAgentChats, {});
   if (open) store.setQuery(agentApi.listAgentChats, {}, open.filter((chat) => chat.conversationId !== conversationId));
@@ -61,12 +52,10 @@ function dropAgentChats(store: OptimisticLocalStore, conversationId: Conversatio
 export const optimistic = {
   settle: ((store, { conversationId, anchor }) => {
     patchRow(store, conversationId, (row) => rowAfter.settle(row, anchor));
-    patchCleared(store, conversationId, Date.now());
     dropAgentChats(store, conversationId);
   }) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.settle>>,
   unsettle: ((store, { conversationId }) => {
     patchRow(store, conversationId, rowAfter.unsettle, true);
-    patchCleared(store, conversationId, null);
   }) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.unsettle>>,
   settleAgents: ((store, { conversationId }) => dropAgentChats(store, conversationId)) satisfies OptimisticUpdate<FunctionArgs<typeof agentApi.settleConversationAgents>>,
   pin: ((store, { conversationId, pinned }) => patchRow(store, conversationId, (row) => rowAfter.pin(row, pinned))) satisfies OptimisticUpdate<FunctionArgs<typeof triageApi.setPinned>>,
@@ -130,7 +119,7 @@ export function conversationStateVia(client: ConversationStateClient) {
         () => client.mutation(triageApi.pass, { conversationId }, { optimisticUpdate: optimistic.pass }),
       );
     },
-    /** Keep on a settle hint: no closing message here is hinted again. */
+    /** Keep on a settle hint: nothing here is hinted again. */
     async keepHint(conversationId: ConversationId): Promise<void> {
       await withCopyOverlay(
         conversationId,

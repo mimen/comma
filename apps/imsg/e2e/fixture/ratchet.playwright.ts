@@ -199,15 +199,15 @@ async function rowMenuItem(page: Page, name: string, item: string) {
   return page.getByRole("dialog").getByText(item, { exact: true });
 }
 
-test("ratchet: settling the open conversation moves the To review count within 50 ms of ⌘E", async ({ desk }) => {
+test("ratchet: settling the open conversation moves the Unanswered count within 50 ms of ⌘E", async ({ desk }) => {
   const page = desk.page;
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).click();
   await page.getByPlaceholder("iMessage").blur();
-  const label = await page.locator('[aria-label^="To review, "]').getAttribute("aria-label");
-  const before = Number(label?.slice("To review, ".length));
-  await timeToFrame(page, "keydown", `() => document.querySelector('[aria-label="To review, ${before - 1}"]') !== null`);
+  const label = await page.locator('[aria-label^="Unanswered, "]').getAttribute("aria-label");
+  const before = Number(label?.slice("Unanswered, ".length));
+  await timeToFrame(page, "keydown", `() => document.querySelector('[aria-label="Unanswered, ${before - 1}"]') !== null`);
   await page.keyboard.press("Meta+e");
   expect(await elapsedToFrame(page)).toBeLessThanOrEqual(50);
 });

@@ -51,10 +51,10 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   mock.module("@/hooks/use-offline", () => ({ useOffline: () => false }));
   mock.module("@/hooks/use-agent", () => ({ useAgentEnabled: () => false }));
   mock.module("@/hooks/use-chat-directory", () => ({ useConversation: () => null }));
-  mock.module("@/hooks/use-today", () => ({ useToday: () => ({ regularSenders: new Set(), emailThreads: [] }) }));
+  mock.module("@/hooks/use-inbox-mail", () => ({ useInboxMail: () => ({ regularSenders: new Set(), emailThreads: [] }) }));
   mock.module("@/hooks/use-triage-actions", () => ({ onTriageSettling: () => () => {}, toggleSettleChat: async () => undefined }));
   mock.module("@/lib/chat-actions", () => ({ markChatUnread: nothing, readChat: async () => undefined, undoLastAction: nothing }));
-  mock.module("@/lib/later", () => ({ openDeferMenu: nothing, skipToday: nothing }));
+  mock.module("@/lib/later", () => ({ openDeferMenu: nothing, snoozeToTomorrow: nothing }));
   mock.module("@/lib/lightbox", () => ({ useLightbox: () => () => {} }));
   mock.module("@/lib/external-link", () => ({ openExternalUrl: async () => undefined }));
   mock.module("@/lib/header-font", () => ({ headerFace: {}, toolbarTitle: {} }));

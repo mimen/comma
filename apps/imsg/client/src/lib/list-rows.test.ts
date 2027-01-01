@@ -4,7 +4,7 @@ import { getFunctionName, makeFunctionReference, type FunctionReference, type Fu
 import type { Value } from "convex/values";
 
 import { optimistic } from "./conversation-state";
-import { commaApi, todayApi, triageApi } from "./convex-api";
+import { commaApi, triageApi } from "./convex-api";
 import type { ContactListRow } from "./identity";
 import { identityOptimistic } from "./identity-optimistic";
 import { rowAfter } from "./row-after";
@@ -23,13 +23,12 @@ interface Held {
   chats: Row[][];
   mail: Row[][];
   detail: Row | null;
-  cleared: { conversationId: string; at: number }[];
   people: ContactListRow[];
 }
 
 /** Convex's own client over a made-up server, with every page of both lists open, as the screens hold them. */
 async function open(start: Partial<Held>) {
-  const held: Held = { chats: [], mail: [], detail: null, cleared: [], people: [], ...start };
+  const held: Held = { chats: [], mail: [], detail: null, people: [], ...start };
   let drafts = 0;
   let write: (args: Record<string, unknown>) => void = () => undefined;
   const server = syncServer((name, args) => {
@@ -41,7 +40,6 @@ async function open(start: Partial<Held>) {
       case "comma/queries:listConversations": return pageOf(held.chats);
       case "comma/queries:listEmailThreads": return pageOf(held.mail);
       case "comma/queries:getConversation": return held.detail;
-      case "comma/today:get": return { cleared: held.cleared };
       case "identity/queries:listPeople": return held.people;
       default: return drafts;
     }
@@ -59,11 +57,10 @@ async function open(start: Partial<Held>) {
   const followPages = (name: string, ref: FunctionReference<"query">, pages: Row[][], id: number) => pages.forEach((_page, at) =>
     follow(`${name} ${at}`, ref, { paginationOpts: { numItems: 50, cursor: at === 0 ? null : String(at), id } }));
   followPages("chats", commaApi.listConversations, held.chats, 1);
-  // Mail and Today each read the email threads for themselves.
+  // Two readers of the email threads, each with its own subscription.
   followPages("mail", commaApi.listEmailThreads, held.mail, 2);
-  followPages("today's mail", commaApi.listEmailThreads, held.mail.slice(0, 1), 3);
+  followPages("other mail", commaApi.listEmailThreads, held.mail.slice(0, 1), 3);
   if (held.detail) follow("detail", commaApi.getConversation, { conversationId: held.detail._id });
-  follow("today", todayApi.get);
   follow("people", makeFunctionReference<"query">("identity/queries:listPeople"));
   follow("drafts", commaApi.listDrafts);
   for (let still = 0; still < 3; still++) {
@@ -85,7 +82,6 @@ async function open(start: Partial<Held>) {
       return [...new Set(changed)].sort();
     },
     page: (name: string) => (read.get(name)!() as unknown as { page: Row[] }).page,
-    cleared: () => (read.get("today")!() as unknown as Pick<Held, "cleared">).cleared,
   };
 }
 
@@ -131,14 +127,13 @@ test("a refused read puts the row back as the server has it", async () => {
   expect(app.page("chats 1")).toEqual(app.held.chats[1]!);
 });
 
-test("an un-settle puts an archived email back on the first page of each list, and out of today's clear log", async () => {
+test("an un-settle puts an archived email back on the first page of each list", async () => {
   const old = email("old", 200, { flags: undefined });
-  const app = await open({ chats: [[row("a")]], mail: [[email("m", 300)], [email("n", 50)]], detail: old, cleared: [{ conversationId: "old", at: 5 }, { conversationId: "a", at: 6 }] });
+  const app = await open({ chats: [[row("a")]], mail: [[email("m", 300)], [email("n", 50)]], detail: old });
   const unsettle = () => app.write(triageApi.unsettle, { conversationId: "old" }, optimistic.unsettle as OptimisticUpdate<{ conversationId: string }>);
-  expect(await app.changes(() => { void unsettle(); })).toEqual(["detail", "mail 0", "today", "today's mail 0"]);
-  for (const list of ["mail 0", "today's mail 0"]) expect(app.page(list).map((one) => one._id as string)).toEqual(["m", "old"]);
+  expect(await app.changes(() => { void unsettle(); })).toEqual(["detail", "mail 0", "other mail 0"]);
+  for (const list of ["mail 0", "other mail 0"]) expect(app.page(list).map((one) => one._id as string)).toEqual(["m", "old"]);
   expect(app.page("mail 0")[1]!.flags).toEqual({ unresponded: true });
-  expect(app.cleared()).toEqual([{ conversationId: "a", at: 6 }]);
 });
 
 test("a change to a person leaves every page without their conversation alone", async () => {

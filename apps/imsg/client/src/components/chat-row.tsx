@@ -32,7 +32,7 @@ import { compactAge } from "@/lib/turn-age";
 import { rowChip, type RowChip } from "@/lib/row-chip";
 import { RowAge } from "./conversations/row-age";
 import { ROW_SIGNAL_SIZE, UNREAD_DOT_SIZE, rowSignal } from "@/lib/row-signal";
-import { skipToday } from "@/lib/later";
+import { snoozeToTomorrow } from "@/lib/later";
 import { rememberRelease, SWIPE_THRESHOLD, takeRelease } from "@/lib/row-swipe";
 import { hapticCommit } from "@/lib/haptics";
 import { useWebContextMenu } from "@/lib/use-web-context-menu";
@@ -126,7 +126,7 @@ function SwipeAction({
  */
 function SwipeableChatRow({
   chat,
-  today,
+  tomorrow,
   leaving,
   settleAction,
   settleOffered,
@@ -135,7 +135,8 @@ function SwipeableChatRow({
   children,
 }: {
   readonly chat: ChatSummary;
-  readonly today?: { rank: number | null; reason: string | null };
+  /** The swipe right snoozes until tomorrow instead of marking read or unread. */
+  readonly tomorrow: boolean;
   readonly leaving: boolean;
   readonly settleAction: ReturnType<typeof settleActionFor>;
   readonly settleOffered: boolean;
@@ -174,15 +175,14 @@ function SwipeableChatRow({
       slideHome();
     }
   }, [chat, leaving, slideHome, offset]);
-  const skips = today !== undefined && (chat.flags.unresponded || chat.flags.waiting);
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
   return (
     <View style={[styles.gap, styles.swipeHost]}>
       <SwipeAction
         offset={offset}
         side="left"
-        icon={skips ? "arrow-forward-outline" : chat.flags.unread ? "mail-open-outline" : "radio-button-on-outline"}
-        label={skips ? "Tomorrow" : chat.flags.unread ? "Mark read" : "Mark unread"}
+        icon={tomorrow ? "arrow-forward-outline" : chat.flags.unread ? "mail-open-outline" : "radio-button-on-outline"}
+        label={tomorrow ? "Tomorrow" : chat.flags.unread ? "Mark read" : "Mark unread"}
         armedFill={theme.swipeUnread}
       />
       {settleOffered ? (
@@ -194,7 +194,7 @@ function SwipeableChatRow({
           armedFill={theme.swipeSettle}
         />
       ) : null}
-      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={committed(onSettle)} onToggleRead={committed(skips ? () => skipToday(chat) : toggleRead)}>
+      <RowPan offset={offset} dragging={dragging} settleOffered={settleOffered} onSettle={committed(onSettle)} onToggleRead={committed(tomorrow ? () => snoozeToTomorrow(chat) : toggleRead)}>
         <Reanimated.View style={[styles.slide, { backgroundColor: theme.background }, slide]}>{children}</Reanimated.View>
       </RowPan>
     </View>
@@ -211,7 +211,8 @@ function ChatRowInner({
   onOpen,
   agentLens = false,
   talkLens = false,
-  today,
+  markUnanswered = false,
+  swipeTomorrow = false,
   leaving = false,
   testID = "conversation-row",
 }: {
@@ -230,8 +231,10 @@ function ChatRowInner({
   agentLens?: boolean;
   /** The To talk to lens: the row shows the first talk item's why and the earliest due date. */
   talkLens?: boolean;
-  /** The Today lens: a rank column (empty for New since) and the build's one-line reason. */
-  today?: { rank: number | null; reason: string | null };
+  /** The All view: a quiet mark on conversations still unanswered. */
+  markUnanswered?: boolean;
+  /** The Unanswered view: a phone's swipe right snoozes until tomorrow. */
+  swipeTomorrow?: boolean;
   /** Folding out of the list. */
   leaving?: boolean;
   /** Mail's rows answer to their own id: the phone keeps Mail's tab mounted beside the Messages list. */
@@ -266,8 +269,8 @@ function ChatRowInner({
     : talk ? [talkLine(talk), talk.due ? `${talkLate ? "overdue since" : "due"} ${talkDue(talk.due)}` : null]
     : [snippet, last ? formatListTimestamp(last.dateCreated) : null];
   if (agentDraft) spoken.unshift("agent draft");
-  if (today?.rank != null) spoken.unshift(`number ${today.rank} today`);
-  if (today?.reason) spoken.push(today.reason);
+  const unanswered = markUnanswered && chat.flags.unresponded;
+  if (unanswered) spoken.unshift("unanswered");
   const source = platformBadge(conversationRoute(chat));
   const chip = rowChip(chat, { agentLens });
   const signal = rowSignal(chat, { boldUnread });
@@ -319,18 +322,12 @@ function ChatRowInner({
       style={({ pressed }) => [
         styles.row,
         compact ? styles.rowWide : styles.rowPhone,
-        today && compact ? styles.rowToday : null,
         { backgroundColor: pressed && !selected ? theme.rowSelected : fill },
         // Drawn inside the pill so the neighbor never clips it, and no content shifts.
         keyboardFocused && ({ outlineColor: theme.focusRing, outlineStyle: "solid", outlineWidth: 2, outlineOffset: -2 } as object),
       ]}
     >
-      {today ? (
-        <Text testID="today-rank" style={[styles.rank, { color: theme.textTertiary, paddingTop: compact ? 2 : 0 }]}>{today.rank ?? ""}</Text>
-      ) : null}
-      <View style={today && compact ? styles.todayAvatar : null}>
-        <ChatAvatar chat={chat} size={compact ? 32 : 44} />
-      </View>
+      <ChatAvatar chat={chat} size={compact ? 32 : 44} />
       <View style={styles.content}>
         <View style={styles.topLine}>
           <View style={styles.nameGroup}>
@@ -343,6 +340,9 @@ function ChatRowInner({
             {chat.crm?.is_favorite && (
               <Ionicons name="star" size={12} color={theme.textTertiary} accessibilityLabel="Favorite" style={styles.headerIcon} />
             )}
+            {unanswered ? (
+              <Ionicons testID="row-unanswered" name="return-down-back-outline" size={compact ? 12 : 14} color={theme.textTertiary} style={styles.headerIcon} />
+            ) : null}
             {agentDraft ? (
               <Ionicons
                 testID="row-agent-draft"
@@ -445,9 +445,6 @@ function ChatRowInner({
             </View>
           )}
         </View>
-        {today?.reason ? (
-          <Text testID="today-reason" numberOfLines={1} style={[styles.reason, { color: theme.textTertiary, fontSize: compact ? 11 : 13, lineHeight: compact ? 15 : 18 }]}>{today.reason}</Text>
-        ) : null}
       </View>
     </Pressable>
   );
@@ -457,7 +454,7 @@ function ChatRowInner({
   return (
     <SwipeableChatRow
       chat={chat}
-      today={today}
+      tomorrow={swipeTomorrow}
       leaving={leaving}
       settleAction={settleAction}
       settleOffered={settleOffered}
@@ -494,10 +491,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingTop: 9,
   },
-  // The rank column takes the left padding, as in the Today mock.
-  rowToday: { gap: 8, paddingLeft: 4 },
   late: { fontWeight: "600" },
-  todayAvatar: { marginRight: 4 },
   rowPhone: {
     alignItems: "center",
     borderRadius: TriageGeometry.rowRadiusMobile,
@@ -554,15 +548,6 @@ const styles = StyleSheet.create({
     gap: 7,
     marginTop: 1,
   },
-  // Today's rank and reason are context, not signal: tertiary ink, dimmed further.
-  rank: {
-    fontSize: 11,
-    fontVariant: ["tabular-nums"],
-    opacity: 0.6,
-    textAlign: "right",
-    width: 16,
-  },
-  reason: { marginTop: 2, opacity: 0.8 },
   messageSignal: {
     alignSelf: "flex-start",
   },

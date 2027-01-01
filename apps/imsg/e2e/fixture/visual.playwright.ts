@@ -33,8 +33,8 @@ async function resetAndOpen(
   await desk.page.setViewportSize({ width, height: 820 });
   await desk.page.emulateMedia({ colorScheme: scheme, reducedMotion });
   await desk.page.goto(`/?visual=${scheme}-${width}`, { waitUntil: "domcontentloaded" });
-  await openView(desk.page, "To review");
-  await expect(desk.page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(desk.page, "Unanswered");
+  await expect(desk.page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await expect(desk.page.getByTestId("conversation-row").first()).toBeVisible();
 }
 
@@ -163,7 +163,7 @@ test("row actions follow conversation state across queue lenses and keep More mi
     if (await unsettle.isVisible()) await page.keyboard.press("Meta+e");
     await expect(row.getByRole("button", { name: "Settle Alex Rivera", exact: true })).toBeVisible({ timeout: 300 });
   }).toPass();
-  await expect(page.getByText("Un-settled — back in To review", { exact: true })).toBeVisible();
+  await expect(page.getByText("Un-settled — back in Unanswered", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "All messages" })).toBeVisible();
   await row.hover();
   await row.getByRole("button", { name: /More actions for/ }).click();
@@ -294,7 +294,7 @@ test("Scheduled and Settings remain open across every workspace", async ({ desk 
   await expect(page.getByLabel("Close scheduled")).toBeVisible();
 
   await page.getByRole("button", { name: "Messages", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await expect(page.getByLabel("Close scheduled")).toBeVisible();
 
   await openView(page, "Waiting");
@@ -331,7 +331,7 @@ test("wide cold routes project into the persistent desktop shell", async ({ desk
   await expect(page.getByText("Settings", { exact: true }).last()).toBeVisible();
 
   await page.goto("/scheduled?workspace=messages", { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("heading", { name: /Today|To review|Waiting|All messages/ }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Unanswered|Waiting|All messages/ }).first()).toBeVisible();
   await expect(page.getByText("Scheduled", { exact: true }).last()).toBeVisible();
 
   await page.goto("/person?address=%2B16195550102&name=Jordan%20Lee", { waitUntil: "domcontentloaded" });

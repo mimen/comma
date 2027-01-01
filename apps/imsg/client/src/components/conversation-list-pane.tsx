@@ -1,17 +1,15 @@
-import type { ChatSummary, ConversationId, StateCounts } from "@shared/types";
+import type { ChatSummary, ConversationId } from "@shared/types";
 import { useConvexAuth, useQuery } from "convex/react";
 import { router } from "expo-router";
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, StyleSheet, Text, type TextInput, View } from "react-native";
-import Ionicons from "@expo/vector-icons/Ionicons";
 import { MacConversationList } from "./mac-lists/mac-conversation-list";
 import { NativeFlashList } from "./mac-lists/native-message-list";
 
 
 import { disambiguators, type HandleTiebreak } from "@shared/address";
-import { TODAY_SETTLE_GROUP } from "@shared/today";
 import { ChatRow } from "./chat-row";
-import { FilterChipRow, ViewNav } from "./conversation-filters";
+import { FilterChipRow, ViewTabs } from "./conversation-filters";
 import { ConversationFiltersPanel, EmptyLens, TalkPersonRow } from "./lazy-surfaces";
 import { Collapse } from "./motion/collapse";
 import { OfflineBar } from "./offline-bar";
@@ -33,13 +31,13 @@ import { PHONE_TAB_BAR_CLEARANCE } from "./phone-tab-bar";
 import { TriageGeometry } from "@/constants/triage-theme";
 
 import { publishRenderedOrder } from "@/hooks/use-queue-position";
-import { onTriageResolved, onTriageUndo, settleAllChats } from "@/hooks/use-triage-actions";
+import { onTriageResolved, onTriageUndo } from "@/hooks/use-triage-actions";
 import { useTheme } from "@/hooks/use-theme";
-import { useToday } from "@/hooks/use-today";
 import { useAppBadge } from "@/lib/app-badge";
 import { useType } from "@/hooks/use-type";
 import { useMinuteClock } from "@/lib/clock";
 import { emptySearchText } from "@/lib/conversation-search";
+import { listCounts } from "@/lib/list-counts";
 import { accountsApi, commaApi } from "@/lib/convex-api";
 import { usePendingScheduled } from "@/lib/pending-scheduled";
 import {
@@ -51,14 +49,14 @@ import {
   desktopInboxTitle,
   filterInbox,
   includeTalkPeople,
-  narrowToday,
+  isTab,
   platformsInUse,
   tagsInUse,
-  planChats,
   viewCounts,
   viewName,
   viewOf,
   VIEWS,
+  type HeldRow,
   type InboxFilters,
   type InboxRow,
   type OpenTalkPerson,
@@ -75,8 +73,6 @@ import {
   type SavedView,
 } from "@/lib/palette/saved-views";
 import { SIDEBAR_TITLE_HEIGHT } from "@/lib/sidebar-metrics";
-import { advanceOrder, planToday, settleAllTargets, todayHeader, type TodaySectionKey } from "@/lib/today";
-import { InfoTip, TodayHeaderCard } from "./today-header";
 import { isListMode, registerFocusTarget, requestFocus, subscribeListMode } from "@/lib/keyboard/controller";
 import { keyboardDriven, subscribeKeyboardDriven } from "@/components/ui/interaction";
 import { shortcutFor } from "@/lib/keyboard/registry";
@@ -94,7 +90,8 @@ interface ConversationListPaneProps {
   chats: ChatSummary[];
   /** Unfiltered universe — what search mode searches. */
   allChats: ChatSummary[];
-  counts: StateCounts | null;
+  /** `allChats` and the email threads from people, which the two tabs list. */
+  listed: ChatSummary[];
   filters: InboxFilters;
   loading: boolean;
   offline: boolean;
@@ -108,7 +105,7 @@ interface ConversationListPaneProps {
   talkPeople?: readonly OpenTalkPerson[];
   selectedTalkPersonId?: string | null;
   /** The open conversation the workspace keeps in its slot after it is handled (desktop). */
-  held?: ConversationId | null;
+  held?: HeldRow | null;
   onFiltersChange: (filters: InboxFilters) => void;
   onOpenChat: (chat: ChatSummary) => void;
   onOpenTalkPerson?: (person: OpenTalkPerson) => void;
@@ -122,7 +119,7 @@ interface ConversationListPaneProps {
 export function ConversationListPane({
   chats,
   allChats,
-  counts,
+  listed,
   filters,
   loading,
   offline,
@@ -202,7 +199,6 @@ export function ConversationListPane({
   // Wide chrome sits in the flow above the list; the phone bar floats over it.
   const topBarH = wide ? 0 : SIDEBAR_TITLE_HEIGHT;
   const filterBtnRef = useRef<View>(null);
-  const selectedPositionRef = useRef<{ conversationId: ConversationId; index: number } | null>(null);
 
   // Desktop opens filters as a popover mounted at the button; mobile as a sheet.
   // useCallback, not a bare arrow: the compiler can't prove a render-scope
@@ -232,69 +228,40 @@ export function ConversationListPane({
   // Minute resolution: ages and the Today / This week boundary move with it.
   const now = useMinuteClock();
   const refine = useMemo(() => ({ refinements, scheduled, now }), [refinements, scheduled, now]);
-  // Today's plan runs on every lens: it is also the Today tab's count.
-  const today = useToday();
-  // The section the held row sat in when the hold began, so a reply cannot drop it out of New since or Below the line.
-  const [heldAt, setHeldAt] = useState<{ conversationId: ConversationId; section: TodaySectionKey | undefined } | null>(null);
-  const heldSection = heldAt?.conversationId === held ? heldAt.section : undefined;
-  const todayChats = useMemo(() => (today.mail.length ? [...allChats, ...today.mail] : allChats), [allChats, today.mail]);
-  const plan = useMemo(() => planToday(today.view, todayChats, { held, heldSection, now }), [today.view, todayChats, held, heldSection, now]);
-  // What Today lists and Settle all reaches, under the filters. The tab, the badge and the header count the whole plan.
-  const shownPlan = useMemo(() => narrowToday(plan, filters.type, refine), [plan, filters.type, refine]);
-  if ((heldAt?.conversationId ?? null) !== held) {
-    setHeldAt(held === null ? null : { conversationId: held, section: plan.sections.find((section) => section.rows.some((row) => row.chat.conversationId === held))?.key });
-  }
-  const [openFolds, setOpenFolds] = useState<ReadonlySet<TodaySectionKey>>(() => new Set());
-  const toggleFold = useCallback((key: TodaySectionKey) => setOpenFolds((current) => {
-    const next = new Set(current);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  }), []);
-  const settleSection = useCallback((key: TodaySectionKey) => {
-    const section = shownPlan.sections.find((candidate) => candidate.key === key);
-    if (section) void settleAllChats(settleAllTargets(today.view, section.rows.map((row) => row.chat)));
-  }, [shownPlan, today.view]);
-  const onToday = filters.state === "today";
   const talkPeopleCount = talkPeople?.length ?? 0;
   // Each view counts what it would show: its own remembered People filter, the one opening it restores.
-  const lensCounts = useMemo(() => counts && viewCounts(allChats, counts, plan.toGo,
+  const lensCounts = useMemo(() => loading ? null : viewCounts(allChats, listed,
     (lens) => lens === filters.state ? filters.type : store.byLens[lens]?.type ?? DEFAULT_INBOX_FILTERS.type,
     talkPeopleCount),
-  [counts, plan.toGo, allChats, filters.state, filters.type, store.byLens, talkPeopleCount]);
-  useAppBadge(today.view === undefined ? undefined : plan.toGo);
+  [loading, allChats, listed, filters.state, filters.type, store.byLens, talkPeopleCount]);
+  // Every badge counts unread conversations as the default inbox shows them, whatever view or filter is on screen.
+  useAppBadge(loading ? undefined : listCounts(listed, DEFAULT_INBOX_FILTERS.type).unread);
+  // A tab lists email threads too. Search leaves them to its "in Mail" link.
+  const universe = isTab(filters.state) && !search.query.trim() ? listed : allChats;
   // Explicitly memoised: full passes over every conversation, plus a per-chat
   // participant scan while searching.
   const deskModel = useMemo(
-    () => deriveInboxModel(allChats, filters, search.query, search.deepMatches, browseIds, refine, onToday ? { plan: shownPlan, openFolds } : undefined, talkPeople),
-    [allChats, filters, search.query, search.deepMatches, browseIds, refine, onToday, shownPlan, openFolds, talkPeople],
+    () => deriveInboxModel(universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held),
+    [universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held],
   );
-  // Today's rows count folded sections too; the other lenses count what their filter lets through.
-  const todayRows = useMemo(() => planChats(plan), [plan]);
   const talkPeopleTotal = filters.state === "talk" && includeTalkPeople(filters.type) ? talkPeopleCount : 0;
   const talkPeopleShowing = filters.state === "talk" && includeTalkPeople(filters.type, refine) ? talkPeopleCount : 0;
   // The lens as Also include widens it, before the narrowing controls, so what shows never outnumbers it.
-  const lensTotal = useMemo(() => onToday ? todayRows.length
-    : filterInbox(allChats, filters, "", undefined, browseIds, { ...refine, refinements: { ...DEFAULT_REFINEMENTS, include: refine.refinements.include } }).length + talkPeopleTotal,
-  [onToday, todayRows, allChats, filters, browseIds, refine, talkPeopleTotal]);
-  const lensShowing = onToday ? planChats(shownPlan).length : deskModel.listChats.length + talkPeopleShowing;
+  const lensTotal = useMemo(
+    () => filterInbox(universe, filters, "", undefined, browseIds, { ...refine, refinements: { ...DEFAULT_REFINEMENTS, include: refine.refinements.include } }).length + talkPeopleTotal,
+    [universe, filters, browseIds, refine, talkPeopleTotal]);
+  const lensShowing = deskModel.listChats.length + talkPeopleShowing;
   // Only passed to ConversationFiltersPanel; skipping until the popover opens avoids 8 O(N) scans on cold boot.
   const toggleCounts = useMemo(
-    () => !filterMounted ? EMPTY_TOGGLE_COUNTS
-      : onToday ? checkboxCounts(todayRows, { ...filters, state: "all" }, undefined, refine)
-      : checkboxCounts(allChats, filters, browseIds, refine),
-    [filterMounted, onToday, todayRows, allChats, filters, browseIds, refine],
+    () => filterMounted ? checkboxCounts(universe, filters, browseIds, refine) : EMPTY_TOGGLE_COUNTS,
+    [filterMounted, universe, filters, browseIds, refine],
   );
   const tags = useMemo(() => (filterMounted ? tagsInUse(allChats) : EMPTY_LIST), [filterMounted, allChats]);
-  // Today lists mail beside the messages, so its Service menu offers Gmail.
-  const platforms = useMemo(
-    () => (filterMounted ? platformsInUse(onToday ? todayChats : allChats) : EMPTY_LIST),
-    [filterMounted, onToday, todayChats, allChats],
-  );
+  const platforms = useMemo(() => (filterMounted ? platformsInUse(universe) : EMPTY_LIST), [filterMounted, universe]);
   const { isAuthenticated } = useConvexAuth();
   const accounts = useQuery(accountsApi.listAccounts, isAuthenticated ? {} : "skip");
   const personalMail = useMemo(() => new Set((accounts ?? []).flatMap((account) => account.gmailApp === "personal" ? [account._id as string] : [])), [accounts]);
-  // Today ignores Sort and Also include, so their chips would claim a filter that isn't there.
-  const chips = activeChips(filters, refinements).filter((chip) => !onToday || !(chip.key === "order" || chip.key.startsWith("include-")));
+  const chips = activeChips(filters, refinements);
   const lensLabel = viewOf(filters.state).label;
   const clearAll = useCallback(() => {
     setLensFilters(filters.state, { type: DEFAULT_INBOX_FILTERS.type, refinements: DEFAULT_REFINEMENTS });
@@ -335,10 +302,7 @@ export function ConversationListPane({
     return { ...deskModel, navigationEntries: deskModel.navigationEntries.map((entry) => ({ ...entry, index: at.get(rowKey(deskModel.rows[entry.index]!)) ?? entry.index })) };
   }, [deskModel, rows, leaving]);
   // The thread's "2 of 41" and auto-advance read the order this list renders.
-  // Today advances through its folded groups too, so the end of one group leads into the next.
-  const advancing = useMemo(() => onToday && !search.query.trim() ? advanceOrder(shownPlan, openFolds) : deskModel.listChats,
-    [onToday, search.query, shownPlan, openFolds, deskModel.listChats]);
-  useEffect(() => publishRenderedOrder(advancing), [advancing]);
+  useEffect(() => publishRenderedOrder(deskModel.listChats), [deskModel.listChats]);
   useEffect(() => () => publishRenderedOrder(null), []);
   const dropLeaving = useCallback((key: string): void => {
     setSeen((current) => (current.leaving.has(key) ? { ...current, leaving: withoutLeaving(current.leaving, key) } : current));
@@ -353,14 +317,6 @@ export function ConversationListPane({
     viewKey: search.viewKey,
     listRef,
   });
-  useEffect(() => {
-    if (!wide || !selectedId) { selectedPositionRef.current = null; return; }
-    const selectedIndex = deskModel.listChats.findIndex((chat) => chat.conversationId === selectedId);
-    const prior = selectedPositionRef.current;
-    selectedPositionRef.current = { conversationId: selectedId, index: selectedIndex };
-    if (prior?.conversationId !== selectedId || prior.index <= 0 || selectedIndex !== 0) return;
-    requestAnimationFrame(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }));
-  }, [deskModel.listChats, selectedId, wide]);
 
   // FlashList's cell memo compares renderItem by identity, so a fresh arrow here
   // re-renders every mounted row on every render of this pane.
@@ -384,13 +340,13 @@ export function ConversationListPane({
         agentLens={filters.state === "agents"}
         talkLens={filters.state === "talk"}
         boldUnread={filters.state === "unresponded" || filters.state === "unread"}
-        onToggleFold={toggleFold}
-        onSettleAll={row.kind === "section" && row.key === SETTLE_SECTION_ROW_KEY ? settleSection : undefined}
+        markUnanswered={filters.state === "all"}
+        swipeTomorrow={filters.state === "unresponded"}
       />
     ),
-    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, toggleFold, settleSection],
+    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state],
   );
-  // To review and Unread show what happened and the next step once they empty; other views say
+  // Unanswered and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
   const narrowed = search.query !== "" || chips.length > 0;
   const emptyText = search.active ? emptySearchText(search.deepSearch, offline) : narrowed ? "No conversations" : viewOf(filters.state).empty;
@@ -439,7 +395,9 @@ export function ConversationListPane({
       ) : null}
     </View>
   );
-  const viewNav = <ViewNav state={filters.state} counts={lensCounts} onSelect={selectLens} phone={!wide} />;
+  const viewTabs = <ViewTabs state={filters.state} counts={lensCounts} onSelect={selectLens} phone={!wide} />;
+  // The tabs show the view; this names it for screen readers and the page outline.
+  const viewHeading = <Text accessibilityRole="header" style={styles.visuallyHidden}>{desktopInboxTitle(filters)}</Text>;
   const newButton = <ChromeIconButton hugeIcon={PencilEdit02Icon} accessibilityLabel="New message" onPress={onNewMessage} />;
   const chrome = wide ? (
     <SidebarHeader
@@ -453,14 +411,13 @@ export function ConversationListPane({
       }
       below={
         <>
-          {/* The navigation shows the view; this names it for screen readers and the page outline. */}
-          <Text accessibilityRole="header" style={styles.visuallyHidden}>{desktopInboxTitle(filters)}</Text>
-          {viewNav}
+          {viewHeading}
+          {viewTabs}
         </>
       }
     />
   ) : (
-    <SidebarChrome actions={<>{filterButton}{newButton}</>} />
+    <SidebarChrome tabs={<>{viewHeading}{viewTabs}</>} actions={<>{filterButton}{newButton}</>} />
   );
 
   const listHeader = (
@@ -473,7 +430,6 @@ export function ConversationListPane({
       <OfflineBar offline={offline} behind={behind} empty={allChats.length === 0} />
       {!wide && (
         <View testID="phone-list-header">
-          <View style={styles.phoneLenses}>{viewNav}</View>
           <View style={styles.phoneSearch}>{searchField}</View>
         </View>
       )}
@@ -488,13 +444,10 @@ export function ConversationListPane({
           </Text>
         </Pressable>
       ) : null}
-      {onToday && !search.active ? (
-        <TodayHeaderCard header={loading ? { kind: "loading" } : todayHeader(today.view, plan)} dayStart={today.view?.dayStart ?? today.dayStart} onRequest={(mode) => void today.request(mode)} />
-      ) : null}
-      {!search.active && (!onToday || chips.length > 0) ? (
+      {!search.active ? (
         <FilterChipRow
           chips={chips}
-          views={onToday ? [] : store.views}
+          views={store.views}
           phone={!wide}
           countLine={`${lensShowing} of ${lensTotal} match`}
           onRemove={removeChip}
@@ -511,8 +464,8 @@ export function ConversationListPane({
   ) : emptyLens ? (
     <EmptyLens
       lens={emptyLens}
-      chats={allChats}
-      counts={{ unresponded: counts?.unresponded ?? 0 }}
+      chats={listed}
+      counts={{ unresponded: lensCounts?.unresponded ?? 0 }}
       now={Date.now()}
       onOpenChat={(chat) => {
         onOpenChat(chat);
@@ -562,7 +515,6 @@ export function ConversationListPane({
           testID="conversation-list-scroll"
           // FlashListRef and MacConversationListHandle share scrollToOffset / scrollToIndex.
           ref={listRef as never}
-          // Until the first listConversations page lands, Today's plan would claim the queue is cleared.
           data={loading ? [] : rows}
           keyExtractor={rowKey}
           getItemType={(row: InboxRow) => row.kind}
@@ -601,7 +553,6 @@ export function ConversationListPane({
           showing={lensShowing}
           total={lensTotal}
           lensLabel={lensLabel}
-          today={onToday}
         />
       )}
     </SidebarFrame>
@@ -613,7 +564,7 @@ export function ConversationListPane({
  * One list cell. Memoized with primitive props so a click or a lens switch re-renders only the
  * cells whose row, selection or leave state changed, not all ~700 mounted ones.
  */
-const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, onToggleFold, onSettleAll }: {
+const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, markUnanswered, swipeTomorrow }: {
   readonly row: InboxRow;
   readonly gone: boolean;
   readonly onCollapsed: (key: string) => void;
@@ -627,116 +578,31 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
   readonly agentLens: boolean;
   readonly talkLens: boolean;
   readonly boldUnread: boolean;
-  readonly onToggleFold: (key: TodaySectionKey) => void;
-  readonly onSettleAll?: (key: TodaySectionKey) => void;
+  readonly markUnanswered: boolean;
+  readonly swipeTomorrow: boolean;
 }) {
   return (
     // A leaving row ignores input, so a click mid-fold never reopens what was just settled.
     <View pointerEvents={gone ? "none" : "auto"}>
       <Collapse collapsed={gone} onCollapsed={() => onCollapsed(row.key)} rowKey={row.key}>
         {row.kind === "section" ? (
-          row.fold || row.detail !== undefined ? <TodaySectionHeader row={row} onToggleFold={onToggleFold} onSettleAll={onSettleAll} /> : (
-            <View style={styles.group}>
-              <Text accessibilityRole="header" style={[styles.groupLabel, { color: labelColor }]}>{row.label}</Text>
-              <Text style={[styles.groupCount, { color: labelColor }]}>{row.count}</Text>
-            </View>
-          )
+          <View style={styles.group}>
+            <Text accessibilityRole="header" style={[styles.groupLabel, { color: labelColor }]}>{row.label}</Text>
+            <Text style={[styles.groupCount, { color: labelColor }]}>{row.count}</Text>
+          </View>
         ) : row.kind === "talk-person" ? (
           <TalkPersonRow person={row.person} selected={selected} onOpen={onOpenTalkPerson} />
         ) : (
-          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} today={row.today} leaving={gone} />
+          <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
         )}
       </Collapse>
     </View>
   );
 });
 
-const SETTLE_SECTION: TodaySectionKey = `group:${TODAY_SETTLE_GROUP}`;
-const SETTLE_SECTION_ROW_KEY = `section-today-${SETTLE_SECTION}`;
-
-/** A Today section: a group title with its context line, or a fold (Below the line, Settled today). The settle group gets Settle all. */
-function TodaySectionHeader({ row, onToggleFold, onSettleAll }: {
-  readonly row: Extract<InboxRow, { kind: "section" }>;
-  readonly onToggleFold: (key: TodaySectionKey) => void;
-  readonly onSettleAll?: (key: TodaySectionKey) => void;
-}) {
-  const theme = useTheme();
-  const fold = row.fold;
-  const [explained, setExplained] = useState(false);
-  const info = row.detail ? <InfoTip text={row.detail} onPress={() => setExplained((open) => !open)} /> : null;
-  const detail = row.detail && explained ? <Text style={[styles.todayDetail, { color: theme.textTertiary }]}>{row.detail}</Text> : null;
-  if (fold) {
-    return (
-      <Pressable
-        testID="today-fold"
-        accessibilityRole="button"
-        accessibilityLabel={[row.label, row.preview, row.count].filter(Boolean).join(", ")}
-        aria-expanded={fold.open}
-        onPress={() => onToggleFold(fold.key)}
-        style={({ hovered }) => [styles.fold, hovered && { backgroundColor: theme.rowHover }]}
-      >
-        <View style={styles.foldText}>
-          <View style={styles.todayTitleRow}>
-            {row.tone === "fresh" ? <View style={[styles.freshDot, { backgroundColor: theme.accent }]} /> : null}
-            <Text accessibilityRole="header" numberOfLines={1} style={[styles.foldLabel, { color: theme.textSecondary }]}>{row.label}</Text>
-            {row.preview ? <Text testID="today-fold-preview" numberOfLines={1} style={[styles.foldPreview, { color: theme.textTertiary }]}>{row.preview}</Text> : null}
-            {info}
-          </View>
-          {detail}
-        </View>
-        <View style={styles.chev}>
-          <Text style={[styles.groupCount, { color: theme.textTertiary }]}>{row.count}</Text>
-          <Ionicons aria-hidden name={fold.open ? "chevron-down" : "chevron-forward"} size={11} color={theme.textTertiary} />
-        </View>
-      </Pressable>
-    );
-  }
-  return (
-    <View testID="today-group" style={styles.todayGroup}>
-      <View style={styles.todayTop}>
-        <View style={styles.todayTitleRow}>
-          {row.tone === "fresh" ? <View style={[styles.freshDot, { backgroundColor: theme.accent }]} /> : null}
-          <Text accessibilityRole="header" style={[styles.todayTitle, { color: theme.text }]}>{row.label}</Text>
-          {info}
-        </View>
-        <View style={styles.todayActions}>
-          {onSettleAll && row.key === SETTLE_SECTION_ROW_KEY ? (
-            <Pressable
-              testID="today-settle-all"
-              accessibilityRole="button"
-              accessibilityLabel={`Settle all ${row.count} in ${row.label}`}
-              onPress={() => onSettleAll(SETTLE_SECTION)}
-              style={({ hovered, pressed }) => [styles.settleAll, { borderColor: theme.chipBorder, backgroundColor: hovered || pressed ? theme.rowHover : theme.chipBg }]}
-            >
-              <Text style={[styles.settleAllText, { color: theme.text }]}>Settle all</Text>
-            </Pressable>
-          ) : null}
-          <Text style={[styles.groupCount, { color: theme.textTertiary }]}>{row.count}</Text>
-        </View>
-      </View>
-      {detail}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   mailMatches: { borderRadius: 8, paddingBottom: 6 },
-  todayGroup: { paddingBottom: 5, paddingHorizontal: 10, paddingTop: 14 },
-  todayTop: { alignItems: "baseline", flexDirection: "row", gap: 8, justifyContent: "space-between" },
-  todayTitleRow: { alignItems: "center", flexDirection: "row", flexShrink: 1, gap: 6 },
-  todayTitle: { fontSize: 12, fontWeight: "600" },
-  todayActions: { alignItems: "center", flexDirection: "row", gap: 8 },
-  settleAll: { borderRadius: 6, borderWidth: 1, paddingHorizontal: 7, paddingVertical: 2 },
-  settleAllText: { fontSize: 11.5, fontWeight: "600" },
-  todayDetail: { fontSize: 11.5, lineHeight: 15, marginTop: 2 },
-  freshDot: { borderRadius: 3.5, height: 7, width: 7 },
-  fold: { alignItems: "center", borderRadius: 10, flexDirection: "row", justifyContent: "space-between", marginTop: 4, paddingHorizontal: 10, paddingVertical: 9 },
-  foldText: { flex: 1, minWidth: 0 },
-  foldLabel: { flexShrink: 0, fontSize: 12, fontWeight: "600" },
-  foldPreview: { flexShrink: 1, fontSize: 12 },
-  chev: { alignItems: "center", flexDirection: "row", gap: 4 },
   visuallyHidden: { height: 1, overflow: "hidden", position: "absolute", width: 1, opacity: 0 },
-  phoneLenses: { marginHorizontal: -TriageGeometry.listGutter, paddingTop: 8 },
   phoneSearch: { flexDirection: "row", paddingBottom: 6, paddingHorizontal: 8, paddingTop: 14 },
   lensNote: { fontWeight: "600", paddingHorizontal: 18, paddingTop: 10 },
   group: { flexDirection: "row", justifyContent: "space-between", paddingBottom: 6, paddingHorizontal: 18, paddingTop: 14 },

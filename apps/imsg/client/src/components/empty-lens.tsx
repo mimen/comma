@@ -13,8 +13,6 @@ export type EmptyLensKind = "unresponded" | "unread";
 
 export interface EmptyLensCounts {
   readonly unresponded: number;
-  readonly repliedToday?: number;
-  readonly settledToday?: number;
 }
 
 export interface EmptyLensProps {
@@ -41,13 +39,7 @@ const ROWS = 3;
 const LENSES = {
   unresponded: {
     title: "You've replied to everyone",
-    line2: (counts: EmptyLensCounts) => {
-      const today = [
-        counts.repliedToday === undefined ? null : `${counts.repliedToday} replied`,
-        counts.settledToday === undefined ? null : `${counts.settledToday} settled`,
-      ].filter((part) => part !== null);
-      return `New messages show up here as they arrive.${today.length ? ` ${today.join(" and ")} today.` : ""}`;
-    },
+    line2: () => "New messages show up here as they arrive.",
     sectionTitle: "Waiting on them the longest",
     pick: waitingLongest,
     total: (chats: readonly ChatSummary[]) => chats.filter((chat) => chat.flags.waiting).length,
@@ -59,7 +51,7 @@ const LENSES = {
   unread: {
     title: "Nothing unread",
     line2: ({ unresponded }: EmptyLensCounts) =>
-      `You've opened every message.${unresponded === 0 ? "" : unresponded === 1 ? " 1 conversation still to review." : ` ${unresponded} conversations still to review.`}`,
+      `You've opened every message.${unresponded === 0 ? "" : unresponded === 1 ? " 1 conversation is still unanswered." : ` ${unresponded} conversations are still unanswered.`}`,
     sectionTitle: "Your turn the longest",
     pick: yourTurnLongest,
     total: (_chats: readonly ChatSummary[], counts: EmptyLensCounts) => counts.unresponded,
@@ -104,7 +96,7 @@ function snippetOf(chat: ChatSummary): string {
   return `${last.isFromMe ? "You: " : ""}${last.text || (last.hasAttachments ? "Attachment" : "")}`;
 }
 
-/** The calm state a To review or Unread view shows once it is empty: what happened, then the next useful step. */
+/** The calm state an Unanswered or Unread view shows once it is empty: what happened, then the next useful step. */
 export function EmptyLens(props: EmptyLensProps) {
   const { lens, chats, counts, now, onOpenChat } = props;
   const { wide } = useLayoutMode();

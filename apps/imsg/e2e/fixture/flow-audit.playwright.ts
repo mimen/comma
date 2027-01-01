@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openView, test, unfoldToday } from "../fixtures/desk";
+import { expect, openView, test } from "../fixtures/desk";
 import { fixtureConversationId } from "../../shared/fixture-ids";
 
 /** Every Convex call the client makes, by function name, with its args. */
@@ -37,7 +37,7 @@ test("B1: Mail answers the palette, help, Esc, j/k and ⌘E", async ({ desk }) =
   await page.keyboard.press("Meta+/");
   const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(help).toBeVisible();
-  await expect(help.getByText("Go to To review", { exact: true }), "help lists the view chords").toBeVisible();
+  await expect(help.getByText("Go to Unanswered", { exact: true }), "help lists the view chords").toBeVisible();
   await page.keyboard.press("Escape");
   await expect(help).toHaveCount(0);
 
@@ -115,7 +115,6 @@ test("B7: a thread opens on its unread divider, and each open reads it once", as
   const NINA = "iMessage;-;+16195550201";
   const rows = page.getByTestId("conversation-row");
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await unfoldToday(page);
   await rows.filter({ hasText: "Nina Park" }).click();
   await expect(page.getByTestId("thread-view").getByText("Any update when you get a chance?", { exact: true })).toBeVisible();
   await rows.filter({ hasText: "Alex Rivera" }).click();

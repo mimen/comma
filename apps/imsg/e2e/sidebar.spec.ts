@@ -17,7 +17,7 @@ interface ScrollGeometry {
 }
 
 function lensButton(page: Page, label: "Needs" | "Waiting" | "All"): Locator {
-  const accessibleLabel = label === "Needs" ? "To review" : label === "All" ? "All messages" : "Waiting";
+  const accessibleLabel = label === "Needs" ? "Unanswered" : label === "All" ? "All" : "Waiting";
   return page.getByRole("button", {
     name: new RegExp(`^${accessibleLabel}, \\d+ conversations$`),
   });
@@ -152,7 +152,7 @@ playwrightTest?.("search and Triage Desk lenses supersede each other", async ({ 
   await search.click();
   await search.pressSequentially("first search");
   await expect(search).toHaveValue("first search");
-  await expect(page.getByRole("heading", { name: "All messages" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "All" })).toBeVisible();
   await expectButtonAppearance(all, selectedAppearance);
 
   const clearSearch = page.getByRole("button", { name: "Clear search" });

@@ -3,7 +3,6 @@ import type { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 
 import { clearPlaintextSnapshots, forgetChatSnapshot, keepChatSnapshot } from "@/lib/chat-snapshot";
-import { forgetTodaySnapshot, keepTodaySnapshot } from "@/lib/today-snapshot";
 import { messageCopyKey } from "@/lib/desktop-shell";
 import { isCaughtUp } from "@/lib/live-socket";
 import { signIn } from "@/lib/sign-in";
@@ -159,7 +158,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
       case "status": {
         if (message.status.filled && !status.filled) {
           keepChatSnapshot();
-          keepTodaySnapshot();
         }
         const { loaded, filled, caughtUp } = message.status;
         // The same object while it says the same, so a screen that shows it isn't drawn for every place.
@@ -191,7 +189,6 @@ export async function startCopy(client: ConvexReactClient, WorkerClass = typeof 
       case "erased":
         letGo();
         void forgetChatSnapshot();
-        void forgetTodaySnapshot();
         return;
       case "unavailable":
         console.warn(`[comma] no device copy: ${message.message}`);

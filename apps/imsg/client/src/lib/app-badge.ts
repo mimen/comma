@@ -4,7 +4,7 @@ import { Platform } from "react-native";
 import { publishBadgeCount } from "./badge-count";
 import { setDesktopBadgeCount } from "./desktop-shell";
 
-/** Mirrors Today's count onto the dock (desktop shell) or an installed web app's icon. undefined (still loading) leaves the last badge. */
+/** Mirrors the unread count onto the dock (desktop shell) or an installed web app's icon. undefined (still loading) leaves the last badge. */
 export function useAppBadge(count: number | undefined): void {
   useEffect(() => {
     publishBadgeCount(count);

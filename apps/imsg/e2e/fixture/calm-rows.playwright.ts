@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openView, test, unfoldToday } from "../fixtures/desk";
+import { expect, openView, test } from "../fixtures/desk";
 import { FIXTURE_NOW } from "./world";
 
 const row = (page: Page, name: string) => page.getByTestId("conversation-row").filter({ hasText: name }).first();
@@ -22,8 +22,7 @@ test("the source sits beside the name, not on the avatar, and the agent reads as
   const page = desk.page;
   await desk.request.post("/__fixture/slack", { data: { seedChannel: true } });
   await desk.request.post("/__fixture/mail", { data: { mailboxes: true } });
-  await open(page, "Today");
-  await unfoldToday(page);
+  await open(page, "Unanswered");
 
   for (const [name, source] of [["Alex Rivera", "iMessage"], ["#bookings", "Slack"], ["Sam Lee", "Gmail"]] as const) {
     const target = row(page, name);
@@ -44,7 +43,7 @@ test("the source sits beside the name, not on the avatar, and the agent reads as
 
 test("a lens that already means attention shows unread as a semibold name, never a dot", async ({ desk }) => {
   const page = desk.page;
-  await open(page, "To review");
+  await open(page, "Unanswered");
   await expect(page.getByTestId("unread-dot")).toHaveCount(0);
   const unread = row(page, "Avery Brooks").getByText("Avery Brooks", { exact: true });
   await expect(unread).toHaveCSS("font-weight", "600");
@@ -69,12 +68,10 @@ test("the row ring follows the keyboard, and a click clears it", async ({ desk }
 test("the composer zone is one line: turn and Settle, details in the tooltip, no reply suggestions", async ({ desk }) => {
   const page = desk.page;
   const channel = (await (await desk.request.post("/__fixture/slack", { data: { seedChannel: true } })).json()).conversationId as string;
-  await open(page, "Today");
+  await open(page, "Unanswered");
   await row(page, "Alex Rivera").click();
   const strip = page.getByTestId("state-strip");
   await expect(strip).toContainText(/Your turn · \d+[mhdw]/);
-  await expect(strip).not.toContainText("today");
-  await expect(page.getByTestId("strip-lead")).toHaveAttribute("title", /#1 today · /);
   await expect(strip.getByTestId("thread-settle")).toBeVisible();
   await expect(page.getByTestId("suggestion-alternates")).toHaveCount(0);
   await expect(page.getByTestId("composer-ghost")).toHaveCount(0);

@@ -22,7 +22,7 @@ test("messages keep showing without a click, and typing and sending go on, after
   const end = () => page.evaluate(() => (window as unknown as Mortal).endChannels());
 
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  // Today moves a conversation to another group once it is answered.
+  // Unanswered drops a conversation once it is answered and left.
   await openView(page, "All");
   const alex = page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" });
   await alex.click();

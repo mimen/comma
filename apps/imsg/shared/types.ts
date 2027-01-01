@@ -3,7 +3,7 @@ import type { AgentAttention } from "./agent-attention";
 import type { MentionAnnotation } from "./mentions";
 import type { PendingSendState } from "./pending-send";
 
-export type StateFilter = "today" | "all" | "unread" | "unresponded" | "waiting" | "drafts" | "talk" | "agents" | "snoozed" | "settled";
+export type StateFilter = "all" | "unread" | "unresponded" | "waiting" | "drafts" | "talk" | "agents" | "snoozed" | "settled";
 
 /** The line an agent chat shows in lists: its open question or send to approve, draft, reply, latest thought, or error. */
 export interface AgentPreview {

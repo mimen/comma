@@ -17,8 +17,8 @@ test("a burst of failed sends raises one toast and keeps every Not delivered bub
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?send-failure", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await page.getByTestId("conversation-row").first().click();
   await desk.request.post("/__fixture/fault", { data: { method: "sendText", error: "offline" } });
 

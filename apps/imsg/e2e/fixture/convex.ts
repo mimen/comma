@@ -26,7 +26,6 @@ import type { OverlayDb } from "../../server/db";
 import type { BridgeMessage, ChatSummary, Contact, TranscriptState } from "../../shared/types";
 import type { BBMessage } from "../../server/bb-types";
 import { createAgentFixture } from "./agent";
-import { createTodayFixture, type TodayMode } from "./today";
 import { createSlackFixture, SLACK_CHANNEL, SLACK_DM } from "./slack";
 import { createTriageFixture } from "./triage";
 import type { FixtureBlueBubbles } from "./fake-bluebubbles";
@@ -55,6 +54,8 @@ export function conversationRow(chat: ChatSummary): Conversation {
     // Where the unread run starts, as the bridge stores it on the conversation.
     ...(chat.unreadCount && chat.firstUnreadAt ? { unread: { count: chat.unreadCount, firstAt: chat.firstUnreadAt } } : {}),
     ...(chat.later ? { later: chat.later } : {}),
+    ...(chat.passedAt ? { passedAt: chat.passedAt } : {}),
+    ...(chat.settleHintsOff ? { settleHintsOff: chat.settleHintsOff } : {}),
     ...(chat.crm ? { crm: chat.crm } : {}),
   };
 }
@@ -316,11 +317,8 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     settled: (chatGuid) => agent.outbox.settle(chatGuid),
     unsettled: (chatGuid) => agent.outbox.unsettle(chatGuid),
   });
-  // An email thread carries Later and Follow up the way comma/queries puts them on every conversation.
-  const withLater = <T extends { _id: string }>(row: T) => {
-    const later = triage.laterFor(fixtureChatGuid(row._id));
-    return later ? { ...row, later } : row;
-  };
+  // An email thread carries its deferrals, pass and hint state the way comma/queries puts them on every conversation.
+  const withState = <T extends { _id: string }>(row: T) => ({ ...row, ...triage.stateFor(fixtureChatGuid(row._id)) });
   // The bridge's own grouping merges service siblings; the primary row speaks for the conversation.
   const chatSummaries = async () => {
     const listed = await bb.queryChats(Number.MAX_SAFE_INTEGER);
@@ -539,24 +537,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     const upload = uploads.get(c.req.param("guid"));
     return upload ? new Response(upload.bytes) : bb.downloadAttachment(c.req.param("guid"));
   });
-  const today = createTodayFixture({
-    chats: chatSummaries,
-    clears: triage.clears,
-    canonical: async (chatGuid) => (await siblingsOf(chatGuid))[0]!,
-    others: () => [
-      ...slackWorld.listed().filter((row) => row.flags.unresponded),
-      ...mailWorld.threads().filter((row) => row.known && !row.gmail.bulk && row.flags.unresponded),
-    ],
-  });
-  // Drives switch the header between the seeded queue, before the morning build, and a failed build.
-  app.post("/__fixture/today", async (c) => {
-    const { mode } = await c.req.json<{ mode: TodayMode }>();
-    if (mode !== "seeded" && mode !== "unbuilt" && mode !== "failed") return c.json({ error: "mode must be seeded, unbuilt or failed" }, 400);
-    today.setMode(mode);
-    return c.json({ ok: true });
-  });
   const handlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
-    ...today.handlers,
     ...triage.handlers,
     "comma/triage:settle": async (args) => mailWorld.owns(String(args.conversationId)) ? mailWorld.settle(String(args.conversationId)) : triage.handlers["comma/triage:settle"]!(args),
     "comma/triage:unsettle": async (args) => mailWorld.owns(String(args.conversationId)) ? mailWorld.unsettle(String(args.conversationId)) : triage.handlers["comma/triage:unsettle"]!(args),
@@ -692,7 +673,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     },
     "comma/queries:getConversation": async (args) => {
       const found = slackWorld.owns(String(args.conversationId)) ? slackWorld.conversation(String(args.conversationId))
-        : mailWorld.owns(String(args.conversationId)) ? withLater(mailWorld.conversation(String(args.conversationId))!)
+        : mailWorld.owns(String(args.conversationId)) ? withState(mailWorld.conversation(String(args.conversationId))!)
         : (await conversations()).find((row) => row._id === args.conversationId) ?? null;
       return found ? compactConversationView({ ...found, contactsAvailable: "contactsAvailable" in found ? found.contactsAvailable : true } as CompactConversationInput) : null;
     },
@@ -703,7 +684,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
       .filter((row) => row.later?.snoozedUntil !== undefined)
       .map((row) => compactConversationView(row as CompactConversationInput)),
     "comma/queries:listEmailThreads": async (args) => paginate(
-      mailWorld.threads().map((row) => compactConversationView(withLater(row) as CompactConversationInput)),
+      mailWorld.threads().map((row) => compactConversationView(withState(row) as CompactConversationInput)),
       args.paginationOpts as Pagination,
     ),
     "comma/queries:searchMessages": async (args) => {
@@ -967,7 +948,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
           if (myEpoch !== resetEpoch) return `outbox-${clientKey}`;
           temps.delete(clientKey);
           const resultGuid = result && "message" in result ? result.message.guid : undefined;
-          if (result && "message" in result) triage.replied(chatGuid, conversation?.lastMessage ?? null, result.message.dateCreated);
           if (resultGuid && payload.kind === "send") triage.carry(chatGuid, pendingGuid(clientKey), resultGuid);
           const draft = drafts.get(chatGuid);
           if (draft && (payload.kind === "send" || (payload.kind === "sendAttachment" && draft.attachments?.some((a) => a.storageId === payload.storageId)))) {
@@ -1132,6 +1112,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     mailWorld.reset();
     commaScheduled.clear();
     mini.held.clear(); mini.online = true; mini.heartbeat = true; mini.beatAt = new Date().getTime(); mini.notSentAfterMs = NOT_SENT_AFTER_MS; sendPayloads.clear();
-    turns.clear(); names.reset(); agent.reset(); today.reset(); triage.reset(); latency.clear(); drafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
+    turns.clear(); names.reset(); agent.reset(); triage.reset(); latency.clear(); drafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
     for (const timer of typingTimers.values()) clearTimeout(timer); typingTimers.clear(); };
 }

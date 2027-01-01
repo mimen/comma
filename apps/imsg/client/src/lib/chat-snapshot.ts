@@ -1,4 +1,4 @@
-import { SAVED_LIST } from "@/device-copy/saved-list";
+import { RETIRED_RANKING, SAVED_LIST } from "@/device-copy/saved-list";
 import type { ChatSummary } from "@shared/types";
 import { sameList } from "./same-rows";
 
@@ -68,7 +68,7 @@ export type SealedItemStore = {
 };
 
 let sealedStore: Promise<SealedItemStore> | null = null;
-/** Where the list and Today's ranking are kept, sealed. Its code loads with the first read. */
+/** Where the list is kept, sealed. Its code loads with the first read. */
 export function openSealedSnapshot(): Promise<SealedItemStore> {
   return sealedStore ??= Promise.all([
     import("@react-native-async-storage/async-storage"),
@@ -132,6 +132,8 @@ export function saveChatSnapshot(chats: readonly ChatSummary[]): void {
   if (!scrubbed) {
     scrubbed = true;
     clearPlaintextSnapshots();
+    void (typeof document === "undefined" ? import("@react-native-async-storage/async-storage").then((module) => module.default) : openSealedSnapshot())
+      .then((items) => items.removeItem(RETIRED_RANKING)).catch(() => undefined);
   }
   if (typeof document === "undefined" || erased) return;
   const kept = chats.slice(0, SNAPSHOT_MAX);

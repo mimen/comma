@@ -36,7 +36,7 @@ function Tab({
   return (
     <Pressable
       accessibilityRole="tab"
-      accessibilityLabel={badge > 0 ? `${label}, ${badge} need a reply` : label}
+      accessibilityLabel={badge > 0 ? `${label}, ${badge} unread` : label}
       accessibilityState={{ selected: on }}
       onPress={onPress}
       style={[styles.tab, on && { backgroundColor: theme.rowSelected }]}
@@ -56,11 +56,11 @@ function Tab({
 }
 
 /**
- * The phone's floating bubble bar: each workspace (home carries the To review
- * count), then Scheduled and Settings. It floats above the home indicator over a
+ * The phone's floating bubble bar: each workspace (home carries the
+ * unread count), then Scheduled and Settings. It floats above the home indicator over a
  * fade, and the lists scroll under it.
  */
-export function PhoneTabBar({ state, navigation, descriptors, needsReply }: TabBarProps & { readonly needsReply: number }): React.JSX.Element | null {
+export function PhoneTabBar({ state, navigation, descriptors, unread }: TabBarProps & { readonly unread: number }): React.JSX.Element | null {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const focused = state.routes[state.index];
@@ -83,7 +83,7 @@ export function PhoneTabBar({ state, navigation, descriptors, needsReply }: TabB
             icon={workspace.icon}
             label={workspace.label}
             on={route === workspace.tab}
-            badge={workspace.id === HOME_WORKSPACE.id ? needsReply : 0}
+            badge={workspace.id === HOME_WORKSPACE.id ? unread : 0}
             onPress={() => navigation.navigate(workspace.tab)}
           />
         ))}

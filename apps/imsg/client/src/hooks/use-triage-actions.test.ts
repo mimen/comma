@@ -20,7 +20,6 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
   type Ref = Parameters<typeof getFunctionName>[0];
   type Args = { conversationId: string; anchor?: string };
   type Row = { _id: string; primaryChatGuid: string; lastMessage?: ChatSummary["lastMessage"]; lastMessageAt: number; unreadCount: number; flags: ChatSummary["flags"] };
-  type Today = { day: string; dayStart: number; run: null; queue: null; cleared: { conversationId: string; at: number }[] };
 
   const writes: [string, Args][] = [];
   const toasts: { message: string; onPress?: () => void }[] = [];
@@ -28,9 +27,8 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
   /** Whether Convex takes a write; a rejection carries the settle's anchor error. */
   let server: (name: string, args: Args) => boolean = () => true;
 
-  /** Convex's side: the rows as the server lists them, Today's clear log, and the open agent chats. */
+  /** Convex's side: the rows as the server lists them, and the open agent chats. */
   let rows = new Map<string, Row>();
-  let cleared: Today["cleared"] = [];
   let agentChats: { conversationId: string }[] = [];
   const layers = new Set<{ update: (store: unknown, args: Args) => void; args: Args }>();
 
@@ -42,8 +40,6 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     const row = rows.get(args.conversationId);
     const flags = flagsAfter[name];
     if (row && flags) rows.set(row._id, { ...row, flags: { ...row.flags, ...flags(row) } });
-    if (name === "comma/triage:settle") cleared = [...cleared.filter((c) => c.conversationId !== args.conversationId), { conversationId: args.conversationId, at: 1 }];
-    if (name === "comma/triage:unsettle") cleared = cleared.filter((c) => c.conversationId !== args.conversationId);
     if (name === "comma/agent:settleConversationAgents" || name === "comma/triage:settle") agentChats = agentChats.filter((c) => c.conversationId !== args.conversationId);
   }
 
@@ -51,10 +47,9 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
   function view() {
     const results = new Map<string, unknown>([
       ["comma/queries:listConversations", { page: [...rows.values()], isDone: true, continueCursor: "" }],
-      ["comma/today:get", { day: "d", dayStart: 0, run: null, queue: null, cleared }],
       ["comma/agent:listAgentChats", agentChats],
     ]);
-    const args = (name: string) => (name === "comma/queries:listConversations" ? { paginationOpts: { numItems: 25, cursor: null } } : name === "comma/today:get" ? { day: "d" } : {});
+    const args = (name: string) => (name === "comma/queries:listConversations" ? { paginationOpts: { numItems: 25, cursor: null } } : {});
     const store = {
       getQuery: (ref: Ref) => results.get(getFunctionName(ref)),
       getAllQueries: (ref: Ref) => [{ args: args(getFunctionName(ref)), value: results.get(getFunctionName(ref)) }],
@@ -63,7 +58,6 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     for (const layer of layers) layer.update(store, layer.args);
     return {
       row: (id: string) => (results.get("comma/queries:listConversations") as { page: Row[] }).page.find((row) => row._id === id)!,
-      cleared: (results.get("comma/today:get") as Today).cleared.map((c) => c.conversationId),
       agentChats: (results.get("comma/agent:listAgentChats") as { conversationId: string }[]).map((c) => c.conversationId),
     };
   }
@@ -131,7 +125,6 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     toasts.length = 0;
     layers.clear();
     rows = new Map();
-    cleared = [];
     agentChats = [];
     server = () => true;
     held = Promise.resolve();
@@ -139,13 +132,12 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     resetTriageWritesForTests();
   });
 
-  test("a settle leaves To review and becomes a done gap in Today before Convex answers, and stays gone after", async () => {
+  test("a settle leaves Unanswered before Convex answers, and stays gone after", async () => {
     const person = owed(1);
     const release = hold();
     const settling = toggleSettleChat(person);
     await until(() => writes.length > 0);
-    expect(inNeedsYou(person), "out of To review while the write is in flight").toBe(false);
-    expect(view().cleared, "Today's clear log has it before Convex answers").toEqual(["conv-1"]);
+    expect(inNeedsYou(person), "out of Unanswered while the write is in flight").toBe(false);
     release();
     await settling;
     expect(writes).toEqual([["comma/triage:settle", { conversationId: "conv-1", anchor: "m1" }]]);
@@ -164,7 +156,6 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     server = () => false;
     await toggleSettleChat(person);
     expect(inNeedsYou(person)).toBe(true);
-    expect(view().cleared).toEqual([]);
     expect(toasts.map((t) => t.message)).toEqual(["Conversation changed. Review the newest message."]);
     expect(undoLastTriageAction()).toBe(false);
   });
@@ -177,10 +168,9 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     expect(writes.slice(1)).toEqual([["comma/triage:unsettle", { conversationId: "conv-1" }]]);
     await until(() => inNeedsYou(person));
     expect(inNeedsYou(person)).toBe(true);
-    expect(view().cleared).toEqual([]);
   });
 
-  test("a conversation in To review only for its agent chat settles those chats and leaves at once; Undo reopens only them", async () => {
+  test("a conversation in Unanswered only for its agent chat settles those chats and leaves at once; Undo reopens only them", async () => {
     const marcus = chat({});
     const release = hold();
     const settling = toggleSettleChat(marcus);
@@ -233,7 +223,7 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     const quiet = chat({ conversationId: "conv-quiet" as ConversationId, route: { platform: "imessage" as const, accountId: null, imessage: { chatGuid: "iMessage;-;+16195550399" } }, agent: undefined, lastMessage: null });
     const first = target(1);
     await settleAllChats([first, target(2), { chat: quiet, anchor: "q" }]);
-    expect(toasts.map((t) => t.message)).toEqual(["Settled 2 threads"]);
+    expect(toasts.map((t) => t.message)).toEqual(["Settled 2 conversations"]);
     expect(writes).toEqual([
       ["comma/triage:settle", { conversationId: "conv-1", anchor: "m1" }],
       ["comma/triage:settle", { conversationId: "conv-2", anchor: "m2" }],
@@ -260,7 +250,7 @@ if (process.env.COMMA_TRIAGE_ACTIONS_CHILD !== "1") {
     server = (_name, args) => args.anchor !== "m2";
     const rejected = target(2);
     await settleAllChats([target(1), rejected, target(3)]);
-    expect(toasts.map((t) => t.message)).toEqual(["Settled 2 threads · 1 couldn't be settled"]);
+    expect(toasts.map((t) => t.message)).toEqual(["Settled 2 conversations · 1 couldn't be settled"]);
     expect(inNeedsYou(rejected.chat), "the rejected row's optimistic settle rolled back").toBe(true);
 
     toasts[0]!.onPress!();

@@ -1,4 +1,4 @@
-/** Which threads each Mail lens shows. Apart from mail.ts so Today reads People without the reader's code. */
+/** Which threads each Mail lens shows. Apart from mail.ts so Messages reads People without the reader's code. */
 
 export type MailLens = "people" | "all";
 

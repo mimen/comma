@@ -109,9 +109,9 @@ test("comma/triage settles against the shown last message, reads with a receipt,
   bb.setFault(null);
   expect((await conversation()).flags?.unread).toBeUndefined();
   expect(await call("comma/outbox:getCommand", { commandId: failed })).toMatchObject({ status: "failed" });
-  await command({ kind: "send", text: "on it" });
-  const today = await call<{ cleared: unknown[] }>("comma/today:get", { day: "2026-10-27" });
-  expect(today.cleared).toEqual([{ conversationId: fixtureConversationId(CHAT_GUIDS.needs), at: expect.any(Number) }]);
+  await triage("pass");
+  await triage("keepHint");
+  expect(await conversation()).toMatchObject({ passedAt: expect.any(Number), settleHintsOff: true });
 });
 
 test("settle and un-settle carry the conversation's agent chats, and sending a chat's draft settles it", async () => {

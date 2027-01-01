@@ -105,23 +105,23 @@ test("snooze, unsnooze, follow up, and clear follow-up update before a 1 s serve
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await expect(row(page, "Alex Rivera")).toBeVisible();
-  const beforeNeeds = await viewCount(page, "To review");
+  const beforeNeeds = await viewCount(page, "Unanswered");
 
-  // 1. Snooze with 1 s delay: To review count drops immediately (row animates out over ~600 ms).
+  // 1. Snooze with 1 s delay: Unanswered count drops immediately (row animates out over ~600 ms).
   let mode: "delay" | "refuse" = "delay";
   let release = answerBy((name) => (name === "comma/later:snooze" ? mode : "pass"));
   await row(page, "Alex Rivera").click({ button: "right" });
   await menu(page).getByText("Later…", { exact: true }).click();
-  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="To review, ${beforeNeeds - 1}"]') !== null`);
+  await armClock(page, "pointerdown", `() => document.querySelector('[aria-label="Unanswered, ${beforeNeeds - 1}"]') !== null`);
   await menu(page).getByText("Tomorrow 9am", { exact: true }).click();
   await readClock(page, "snooze");
   await release();
   await expect(row(page, "Alex Rivera")).toHaveCount(0, { timeout: 5_000 });
 
   // Switch to Snoozed view and confirm Alex is listed.
-  await page.getByRole("button", { name: /^View, / }).click();
+  await page.getByRole("button", { name: /^More views/ }).click();
   await page.getByRole("option").filter({ hasText: /Snoozed/ }).click();
   await expect(row(page, "Alex Rivera")).toBeVisible();
 
@@ -238,7 +238,7 @@ test("talk items Done updates before a 1 s server and rolls back on refusal", as
   await page.waitForTimeout(1_200);
 
   // 3. Delayed Done in thread talk strip: disappears before the 1 s reply.
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await row(page, "Alex Rivera").click();
   const strip = page.getByTestId("talk-strip");
   await expect(strip).toBeVisible();
@@ -253,7 +253,7 @@ test("custom schedule Save and scheduled edit update before a 1 s server and rol
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   await row(page, "Alex Rivera").click();
   const composer = page.getByPlaceholder("iMessage");
   await composer.fill("Doors at 8");
@@ -338,20 +338,20 @@ test("Mail archive and core triage/messaging actions update before a 1 s server"
   const page = desk.page;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  const beforeNeeds = await viewCount(page, "To review");
+  await openView(page, "Unanswered");
+  const beforeNeeds = await viewCount(page, "Unanswered");
 
   // Core triage: Settle (⌘E) and Undo (⌘Z) on an unresponded thread with 1 s delay
   await row(page, "Alex Rivera").click();
   let release = answerBy((name) => (name === "comma/triage:settle" || name === "comma/triage:unsettle" ? "delay" : "pass"));
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await armClock(page, "keydown", `() => document.querySelector('[aria-label="To review, ${beforeNeeds - 1}"]') !== null`);
+  await armClock(page, "keydown", `() => document.querySelector('[aria-label="Unanswered, ${beforeNeeds - 1}"]') !== null`);
   await page.keyboard.press("Meta+e");
   await readClock(page, "settle");
   await page.waitForTimeout(1_200);
 
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await armClock(page, "keydown", `() => document.querySelector('[aria-label="To review, ${beforeNeeds}"]') !== null`);
+  await armClock(page, "keydown", `() => document.querySelector('[aria-label="Unanswered, ${beforeNeeds}"]') !== null`);
   await page.keyboard.press("Meta+Shift+z");
   await readClock(page, "undo-triage");
   await release();

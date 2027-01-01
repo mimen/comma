@@ -19,7 +19,7 @@ export type PaletteCommandId =
   | { kind: "state"; value: StateFilter }
   | { kind: "type"; value: TypeFilter }
   | { kind: "tab"; value: WorkspaceId }
-  | { kind: "action"; value: "new-message" | "shortcuts" | "scheduled" | "settings" | "update-today" | "regenerate-today" | "later" | "follow-up" }
+  | { kind: "action"; value: "new-message" | "shortcuts" | "scheduled" | "settings" | "later" | "follow-up" }
   | { kind: "view"; value: string };
 
 export interface PaletteCommand {
@@ -50,10 +50,9 @@ const view = (id: StateFilter, keywords: readonly string[]): LensCommand => ({ t
  * each miss meant a lens with no way to ask for it.
  */
 const STATE_COMMANDS: Record<StateFilter, LensCommand> = {
-  today: view("today", ["view", "filter", "queue", "plan", "ranked"]),
   all: view("all", ["view", "filter", "inbox", "conversations"]),
   unread: view("unread", ["view", "filter"]),
-  unresponded: view("unresponded", ["view", "filter", "your turn", "needs you", "unresponded"]),
+  unresponded: view("unresponded", ["view", "filter", "your turn", "needs you", "to review", "unresponded"]),
   waiting: view("waiting", ["view", "filter", "awaiting reply"]),
   drafts: view("drafts", ["view", "filter", "unsent", "prepared", "agent"]),
   talk: view("talk", ["view", "filter", "to talk to", "owe", "talk items", "people"]),
@@ -95,8 +94,6 @@ export const PALETTE_COMMANDS: readonly PaletteCommand[] = [
   { id: { kind: "action", value: "scheduled" }, title: "Scheduled messages", keywords: ["schedule", "later", "send later", "queue", "pending"] },
   { id: { kind: "action", value: "shortcuts" }, title: "Keyboard shortcuts", keywords: ["help", "keys"], shortcut: shortcutFor("help.open") },
   { id: { kind: "action", value: "settings" }, title: "Settings", keywords: ["preferences", "options", "config"] },
-  { id: { kind: "action", value: "update-today" }, title: "Update today", keywords: ["today", "queue", "refresh", "update", "rank"] },
-  { id: { kind: "action", value: "regenerate-today" }, title: "Regenerate today from scratch", keywords: ["today", "queue", "rebuild", "fresh", "regenerate"] },
 ] as const;
 
 export type PaletteItem =

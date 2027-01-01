@@ -21,11 +21,10 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
     const badSource = [
       'import { matchesFilters, computeCounts } from "@shared/chat-state";',
       'import { deriveInboxModel } from "@/lib/inbox-model";',
-      'import { planToday } from "@/lib/today";',
       'import { hasEveryWord } from "@/lib/conversation-search";',
       'import { sortThread } from "@/lib/message-window";',
       'import { formatDayDivider, sameDay } from "@/lib/format";',
-      "export const bad = [matchesFilters, computeCounts, deriveInboxModel, planToday, hasEveryWord, sortThread, formatDayDivider, sameDay];",
+      "export const bad = [matchesFilters, computeCounts, deriveInboxModel, hasEveryWord, sortThread, formatDayDivider, sameDay];",
     ].join("\n");
 
     writeFileSync(probePath, badSource, "utf8");
@@ -39,7 +38,6 @@ describe("mac-lists-boundary oxlint rule (Criterion 14 oneapp)", () => {
       expect(output).toContain("mac-lists-boundary(no-business-logic)");
       expect(output).toContain("@shared/chat-state");
       expect(output).toContain("@/lib/inbox-model");
-      expect(output).toContain("@/lib/today");
       expect(output).toContain("@/lib/conversation-search");
       expect(output).toContain("@/lib/message-window");
       expect(output).toContain("formatDayDivider");

@@ -187,30 +187,16 @@ export const test = base.extend<DeskFixture, WorkerFixture>({
 
 export { expect };
 
-/** Opens a Messages view from the view menu. An option's text is its glyph, label, count, then the open view's chevron. */
+/** Opens a Messages view: a tab for the two that have one, the More menu for the rest. An option's text is its glyph, label and count. */
 export async function openView(page: Page, name: string): Promise<void> {
-  await page.getByRole("button", { name: /^View, / }).click();
-  await page.getByRole("option").filter({ hasText: new RegExp(`${name}(\\d+|999\\+)?\\W?$`) }).click();
+  const tab = page.getByRole("tab", { name: new RegExp(`^${name}(, \\d+)?$`) });
+  if (name === "Unanswered" || name === "All") await tab.click();
+  else {
+    await page.getByRole("button", { name: /^More views/ }).click();
+    await page.getByRole("option").filter({ hasText: new RegExp(`${name}(\\d+|999\\+)?\\W?$`) }).click();
+  }
   // The menu closes over the list; a pointer left there hovers a row.
   await page.mouse.move(0, 0);
-}
-
-/** Opens Today's folded groups and New since, for a test that reaches for a row anywhere in the day's queue. */
-export async function unfoldToday(page: Page): Promise<void> {
-  await expect(page.getByTestId("today-progress")).toBeVisible();
-  await settledCount(page.getByTestId("today-fold"));
-  const closed = page.locator('[data-testid="today-fold"][aria-expanded="false"]').filter({ hasNotText: /Below the line|Settled today/ });
-  while (await closed.count()) {
-    const fold = closed.first();
-    const heading = (await fold.getByRole("heading").textContent())?.trim();
-    await fold.click();
-    if (heading) {
-      const opened = page.getByTestId("today-fold").filter({
-        has: page.getByRole("heading", { name: heading, exact: true }),
-      });
-      await expect(opened).toHaveAttribute("aria-expanded", "true");
-    }
-  }
 }
 
 /** The open view's count, read off its heading. */

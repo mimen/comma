@@ -46,7 +46,7 @@ export const BINDINGS: readonly KeyBinding[] = [
   { commandId: "conversation.previous", combo: "arrowup", scope: "global", allowInEditable: false, allowRepeat: true, preventDefault: true },
   // Later is Superhuman's H. A plain letter, so only outside text fields, like j/k.
   { commandId: "conversation.later", combo: "h", scope: "global", allowInEditable: false, allowRepeat: false, preventDefault: true },
-  { commandId: "conversation.skipToday", combo: "shift+h", scope: "global", allowInEditable: false, allowRepeat: false, preventDefault: true },
+  { commandId: "conversation.tomorrow", combo: "shift+h", scope: "global", allowInEditable: false, allowRepeat: false, preventDefault: true },
   // ⌘↓ / ⌘↑ step from anywhere, the composer included, without settling or marking read.
   { commandId: "conversation.next", combo: "mod+arrowdown", scope: "global", allowInEditable: true, allowRepeat: true, preventDefault: true },
   { commandId: "conversation.previous", combo: "mod+arrowup", scope: "global", allowInEditable: true, allowRepeat: true, preventDefault: true },

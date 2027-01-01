@@ -58,18 +58,17 @@ async function openAlex(page: Page): Promise<void> {
 
 const UNSEND_TEXT = "bench unsend probe";
 async function openRowMenu(page: Page, name: string, item: string): Promise<void> {
-  await page.getByRole("button", { name: /^View, / }).click();
-  await page.getByRole("option").filter({ hasText: /All$/ }).click();
+  await page.getByRole("tab", { name: "All", exact: true }).click();
   const row = page.getByTestId("conversation-row").filter({ hasText: name });
   await row.hover();
   await row.getByRole("button", { name: /More actions for/ }).click();
   await page.getByRole("dialog").getByText(item, { exact: true }).waitFor();
 }
 
-/** The To review tab's count, read off its accessible name. */
+/** The Unanswered tab's count, read off its accessible name. */
 function needsReplyCount(): number | null {
-  const label = [...document.querySelectorAll('[aria-label^="To review, "]')].map((tab) => tab.getAttribute("aria-label")).at(0);
-  return label ? Number(label.slice("To review, ".length)) : null;
+  const label = [...document.querySelectorAll('[aria-label^="Unanswered, "]')].map((tab) => tab.getAttribute("aria-label")).at(0);
+  return label ? Number(label.slice("Unanswered, ".length)) : null;
 }
 
 
@@ -134,7 +133,7 @@ const CASES: Case[] = [
       .some((element) => element.getAttribute("aria-label") === "You: bench unsend probe"),
   },
   {
-    // Alex's open thread sits in To review; the count must drop by one.
+    // Alex's open thread sits in Unanswered; the count must drop by one.
     name: "settle",
     setup: async (page) => {
       await openAlex(page);
@@ -144,8 +143,8 @@ const CASES: Case[] = [
     },
     act: (page) => page.keyboard.press("Meta+e"),
     done: () => {
-      const label = [...document.querySelectorAll('[aria-label^="To review, "]')].map((tab) => tab.getAttribute("aria-label")).at(0);
-      return label !== undefined && Number(label?.slice("To review, ".length)) === (window as unknown as { __needsBefore: number }).__needsBefore - 1;
+      const label = [...document.querySelectorAll('[aria-label^="Unanswered, "]')].map((tab) => tab.getAttribute("aria-label")).at(0);
+      return label !== undefined && Number(label?.slice("Unanswered, ".length)) === (window as unknown as { __needsBefore: number }).__needsBefore - 1;
     },
   },
   {
@@ -205,8 +204,7 @@ const CASES: Case[] = [
     // Avery's older send carries a stale error code, so its menu offers Send again.
     name: "send-again",
     setup: async (page) => {
-      await page.getByRole("button", { name: /^View, / }).click();
-  await page.getByRole("option").filter({ hasText: /All$/ }).click();
+      await page.getByRole("tab", { name: "All", exact: true }).click();
       await page.getByTestId("conversation-row").filter({ hasText: "Avery Brooks" }).click();
       const own = thread(page).getByRole("button", { name: AVERY_SEND });
       await own.waitFor({ timeout: 30_000 });
@@ -221,8 +219,7 @@ const CASES: Case[] = [
     // The new name in Launch Crew's Details pane.
     name: "rename-group",
     setup: async (page) => {
-      await page.getByRole("button", { name: /^View, / }).click();
-  await page.getByRole("option").filter({ hasText: /All$/ }).click();
+      await page.getByRole("tab", { name: "All", exact: true }).click();
       await page.getByTestId("conversation-row").filter({ hasText: "Launch Crew" }).click();
       await page.keyboard.press("Meta+i");
       await page.getByRole("button", { name: "Rename group" }).click();

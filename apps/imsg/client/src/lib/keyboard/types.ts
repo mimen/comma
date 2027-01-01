@@ -18,7 +18,7 @@ export type CommandId =
   | "conversation.settle"
   | "conversation.markUnread"
   | "conversation.later"
-  | "conversation.skipToday"
+  | "conversation.tomorrow"
   | "conversation.followUp"
   | "conversation.details"
   | "list.focusSearch"

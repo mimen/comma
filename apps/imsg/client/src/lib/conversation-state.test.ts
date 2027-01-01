@@ -176,7 +176,7 @@ describe("optimistic", () => {
       lastMessage: { guid: "m1", text: "Earlier", dateCreated: 100 },
     });
     let detail: Row | null = archivedEmail;
-    // Mail and Today each hold a copy of the list; only patching the first found left the visible one unchanged.
+    // Each reader holds a copy of the list; only patching the first found left the visible one unchanged.
     const lists = new Map([1, 2].map((id) => [id, { page: [otherEmail], isDone: true, continueCursor: "" }]));
     type Ref = Parameters<typeof getFunctionName>[0];
     const store = {

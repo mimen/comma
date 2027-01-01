@@ -38,13 +38,13 @@ async function noteRuns(page: Page): Promise<() => Promise<string[]>> {
   });
 }
 
-// The View menu stands for every menu: they all open through the same code.
+// The More views menu stands for every menu: they all open through the same code.
 const MENU = "dropdown-listbox";
 /** What every late file shares. */
 const SHARED = "__common";
 const NO_MENU = "Couldn't open the menu. Try again.";
-const view = (page: Page) => page.getByRole("button", { name: /^View, / });
-const menu = (page: Page) => page.getByRole("listbox", { name: "View" });
+const view = (page: Page) => page.getByRole("button", { name: /^More views/ });
+const menu = (page: Page) => page.getByRole("listbox", { name: "More views" });
 
 /** The place in the open menu of the row the keys are on, and of the one that is chosen. */
 const rows = (page: Page) => menu(page).evaluate((list) => {

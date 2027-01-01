@@ -11,7 +11,7 @@
  *   away     click another conversation: its newest message on screen
  *   back     click the large conversation again: its newest message on screen
  *   scroll   wheel up the large conversation to its oldest message: first wheel to message 1 on screen
- *   today    pick the Today view: a ranked Today row on screen
+ *   unanswered  pick the Unanswered tab: a conversation waiting on a reply on screen
  *   mail     click Mail: a mail thread row on screen
  *
  * Times run from the input event's timestamp to the first animation frame whose layout shows the
@@ -37,7 +37,7 @@ const names = args.get("names") === "1";
 const base = `http://127.0.0.1:${args.get("port") ?? process.env.IMSG_FIXTURE_PORT ?? 8399}`;
 const LARGE = CHAT_GUIDS.needs;
 const SETTLE_MS = 600;
-const SCENARIOS = ["cold", "open", "away", "back", "scroll", "today", "mail"] as const;
+const SCENARIOS = ["cold", "open", "away", "back", "scroll", "unanswered", "mail"] as const;
 type Scenario = (typeof SCENARIOS)[number];
 interface Reading { ms: number; commits: number; components: number; subs: number; calls: number; kb: number; shifts: number }
 
@@ -137,8 +137,7 @@ try {
     await finish("cold", `() => { const row = document.querySelector('[data-testid="conversation-row"]');
       return !!row && Object.keys(row).some((key) => key.startsWith("__reactProps")); }`, true);
 
-    await page.getByRole("button", { name: /^View, / }).click();
-    await page.getByRole("option").filter({ hasText: /All(\d+|999\+)?\W?$/ }).click();
+    await page.getByRole("tab", { name: "All", exact: true }).click();
     await page.mouse.move(0, 0);
     await row("Alex Rivera").waitFor();
     await page.waitForTimeout(SETTLE_MS);
@@ -175,10 +174,9 @@ try {
     }
     await finish("scroll", oldest);
 
-    await page.getByRole("button", { name: /^View, / }).click();
     await begin();
-    await page.getByRole("option").filter({ hasText: /Today(\d+|999\+)?\W?$/ }).click();
-    await finish("today", visible('[data-testid="today-reason"]'));
+    await page.getByRole("tab", { name: /^Unanswered/ }).click();
+    await finish("unanswered", visible('[role="tab"][aria-selected="true"][aria-label^="Unanswered"]'));
 
     await begin();
     await page.getByRole("button", { name: "Mail", exact: true }).click();

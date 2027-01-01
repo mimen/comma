@@ -57,8 +57,8 @@ test("settling shows a bottom toast whose Undo restores the conversation", async
   const page = desk.page;
   await page.setViewportSize({ width: 1300, height: 820 });
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
-  await expect(page.getByRole("heading", { name: "To review" })).toBeVisible();
+  await openView(page, "Unanswered");
+  await expect(page.getByRole("heading", { name: "Unanswered" })).toBeVisible();
   await expect(page.getByTestId("conversation-row").first()).toBeVisible();
   const before = await settledCount(page.getByTestId("conversation-row"));
   await page.getByTestId("conversation-row").first().click();

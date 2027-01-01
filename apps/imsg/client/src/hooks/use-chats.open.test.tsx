@@ -148,7 +148,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   await import("@/lib/conversation-state");
   const { ChatDirectoryProvider, useChats } = await import("./use-chats");
   const { useThread } = await import("./use-thread");
-  const { TodayProvider, useToday } = await import("./use-today");
+  const { InboxMailProvider, useInboxMail } = await import("./use-inbox-mail");
   const sideBySide = createSideBySide({ store: null, flushAfterMs: 0 });
   setCopyRuntimeForTests(createCopyRuntime(link, sideBySide));
 
@@ -157,7 +157,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   let lists = 0;
   let lastList: ChatSummary[] = [];
   let shown: ChatSummary[] = [];
-  let today!: ReturnType<typeof useToday>;
+  let inbox!: ReturnType<typeof useInboxMail>;
   const names = new Set<string>();
   const drawnRows = new Set<string>();
   const Row = memo(function Row({ chat }: { chat: ChatSummary }) {
@@ -167,14 +167,13 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   });
   /** Stands where the workspace and its list pane do: all they draw hangs off these, and it hands the open thread its row. */
   function Workspace({ of }: { of: ConversationId }) {
-    const { chats, allChats, counts } = useChats("all", "all", false, null);
-    today = useToday();
+    const { chats, allChats } = useChats("all", "all", false, null);
+    inbox = useInboxMail();
     drawn.push("workspace");
     shown = allChats;
     for (const chat of allChats) names.add(chat.displayName);
     if (allChats !== lastList) lists++;
     lastList = allChats;
-    void counts;
     return [...chats.slice(0, 40).map((chat) => createElement(Row, { key: chat.conversationId, chat })),
       createElement(Thread, { key: `open ${of}`, conversationId: of, headerChat: allChats.find((chat) => chat.conversationId === of) ?? null })];
   }
@@ -195,7 +194,7 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
   /** Until nothing has come for five looks in a row. */
   const quiet = async () => { for (let still = 0; still < 5; still++) { await pause(); if (await server.deliver()) still = -1; } };
   const show = (of: ConversationId) => root.render(createElement(ConvexProvider, { client }, createElement(Profiler, { id: "list", onRender: () => { commits++; } },
-    createElement(ChatDirectoryProvider, null, createElement(TodayProvider, null, createElement(Workspace, { of }))))));
+    createElement(ChatDirectoryProvider, null, createElement(InboxMailProvider, null, createElement(Workspace, { of }))))));
   const start = async () => {
     show(id(20));
     await quiet();
@@ -237,16 +236,16 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect(sideBySide.isFallenBack()).toBe(false);
   });
 
-  test("what changes in the mail reaches Today with the server's answer", async () => {
+  test("what changes in the mail reaches the tabs with the server's answer", async () => {
     const change = async (next: typeof emails) => {
       emails = next;
       server.push();
       await quiet();
-      const live = today;
+      const live = inbox;
       copyAnswers();
       await quiet();
-      expect(today, "the copy says what the server did").toBe(live);
-      return { mail: today.mail.map((chat) => `${chat.displayName}${chat.flags.unread ? ", unread" : ""}`), regular: [...today.regularSenders] };
+      expect(inbox, "the copy says what the server did").toBe(live);
+      return { mail: inbox.mail.map((chat) => `${chat.displayName}${chat.flags.unread ? ", unread" : ""}`), regular: [...inbox.regularSenders] };
     };
     const [one, two, three, ann, bob] = emails as [typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0], typeof emails[0]];
     const regular = ["news@example.com"];
@@ -254,31 +253,31 @@ if (process.env.COMMA_OPEN_COST_CHILD !== "1") {
     expect(await change([email(5, "cat"), one, two, three, ann, bob]), "a new email").toEqual({ mail: ["cat, unread", "ann, unread", "bob, unread"], regular });
     const { unread: _unread, unreadCount: _count, ...rest } = ann;
     const seen = { ...rest, flags: { unresponded: true } };
-    const before = today;
+    const before = inbox;
     await change([email(5, "cat"), one, two, three, ann, bob].map((row) => ({ ...row })));
-    expect(today, "the same threads again").toBe(before);
+    expect(inbox, "the same threads again").toBe(before);
     expect(await change([one, two, three, seen, bob]), "a read, and an archive").toEqual({ mail: ["ann", "bob, unread"], regular });
-    expect(today.emailThreads.map((row) => row.flags?.unread ?? false), "and in Mail").toEqual([true, true, true, false, true]);
-    expect(today.emailThreads.filter((row) => before.emailThreads.includes(row)), "every other thread as it was").toHaveLength(4);
+    expect(inbox.emailThreads.map((row) => row.flags?.unread ?? false), "and in Mail").toEqual([true, true, true, false, true]);
+    expect(inbox.emailThreads.filter((row) => before.emailThreads.includes(row)), "every other thread as it was").toHaveLength(4);
     expect(await change([one, two, three, { ...seen, displayName: "Ann Lee" }, bob]), "a sender's name").toEqual({ mail: ["Ann Lee", "bob, unread"], regular });
     expect(await change([one, two, bob]), "too few from one sender").toEqual({ mail: ["bob, unread"], regular: [] });
     expect(await change([one, two, bob, email(6, "bob"), email(7, "bob")]), "a sender who became a regular").toEqual({ mail: ["bob, unread", "bob, unread", "bob, unread"], regular: ["bob@example.com"] });
     const both = [email(7, "bob"), one, two, three, bob, email(6, "bob")];
     expect((await change(both)).regular).toEqual(["bob@example.com", ...regular]);
-    const last = today.regularSenders;
+    const last = inbox.regularSenders;
     await change([...both].reverse());
-    expect(today.regularSenders, "the same senders in another order").toBe(last);
+    expect(inbox.regularSenders, "the same senders in another order").toBe(last);
   });
 
-  test("an email read here is read in Today at once", async () => {
+  test("an email read here is read in the tabs at once", async () => {
     emails = [email(0, "news"), email(1, "ann")];
     server.push();
     await quiet();
-    expect(today.mail[0]!.flags.unread).toBe(true);
+    expect(inbox.mail[0]!.flags.unread).toBe(true);
     const { conversationState } = await import("@/lib/conversation-state");
     void (await conversationState()).read("e-1" as ConversationId, 900);
     await pause();
-    expect(today.mail[0]!.flags.unread, "before the server has answered").toBe(false);
+    expect(inbox.mail[0]!.flags.unread, "before the server has answered").toBe(false);
     await quiet();
   });
 

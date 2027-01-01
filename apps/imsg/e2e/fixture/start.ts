@@ -111,11 +111,11 @@ const { app, dispose } = await createApp({
     });
 
     fixtureApp.post("/__fixture/receive", async (c) => {
-      const body = (await c.req.json()) as { chatGuid?: string; text?: string; handle?: string };
+      const body = (await c.req.json()) as { chatGuid?: string; text?: string; handle?: string; dateCreated?: number };
       if (!body.chatGuid || !body.text?.trim()) {
         return c.json({ error: "chatGuid and text are required" }, 400);
       }
-      const message = bb.receiveMessage(body.chatGuid, body.text.trim(), body.handle);
+      const message = bb.receiveMessage(body.chatGuid, body.text.trim(), body.handle, body.dateCreated);
       return c.json({ ok: true, message });
     });
 

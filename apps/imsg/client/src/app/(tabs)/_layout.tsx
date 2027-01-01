@@ -15,12 +15,11 @@ import { WORKSPACES } from "@/lib/workspaces";
 export default function TabsLayout() {
   const { wide } = useLayoutMode();
   const theme = useTheme();
-  // The badge every surface shows: Today's "to go".
-  const needsReply = useBadgeCount() ?? 0;
+  const unread = useBadgeCount() ?? 0;
 
   return (
     <Tabs
-      tabBar={(props) => (wide ? null : <PhoneTabBar {...props} needsReply={needsReply} />)}
+      tabBar={(props) => (wide ? null : <PhoneTabBar {...props} unread={unread} />)}
       screenOptions={({ navigation }) => ({
         headerShown: false,
         // Mount every tab at startup — first switch to Contacts otherwise

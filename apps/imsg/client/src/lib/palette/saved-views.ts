@@ -50,8 +50,10 @@ export async function hydrateInboxFilters(): Promise<void> {
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<InboxFilterState>;
     const stored = <T extends LensFilters>(filters: T): T => ({ ...filters, refinements: { ...filters.refinements, service: parseServiceFilter(filters.refinements?.service) } });
+    // The daily plan was the opening view until January 2027. A view saved over it opens Unanswered.
+    const savedView = (view: SavedView): SavedView => ({ ...stored(view), state: (view.state as string) === "today" ? "unresponded" : view.state });
     const byLens = Object.fromEntries(Object.entries(parsed.byLens ?? {}).map(([lens, filters]) => [lens, filters && stored(filters)]));
-    const loadedViews = Array.isArray(parsed.views) ? parsed.views.map(stored) : [];
+    const loadedViews = Array.isArray(parsed.views) ? parsed.views.map(savedView) : [];
     // A change made before the stored ones loaded was written alone, so the merged set is written back.
     const changed = state.views.length > 0 || Object.keys(state.byLens).length > 0;
     const sessionNames = new Set(state.views.map((v) => v.name));

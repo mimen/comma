@@ -341,7 +341,7 @@ describe("settleActionFor", () => {
 });
 
 describe("settleLeavesLens — whether the row drops out from under the cursor", () => {
-  test("settling clears the flags that define To review and Waiting", () => {
+  test("settling clears the flags that define Unanswered and Waiting", () => {
     expect(settleLeavesLens("settle", "unresponded")).toBe(true);
     expect(settleLeavesLens("settle", "waiting")).toBe(true);
   });
@@ -467,7 +467,7 @@ describe("agent chats", () => {
   const quiet = (attention: NonNullable<ChatSummary["agent"]>["attention"]) =>
     makeChat({ conversationId: `quiet-${attention}` as ConversationId, agent: agent(attention), lastMessage: { ...makeChat().lastMessage!, isFromMe: true } });
 
-  test("an open agent chat puts a conversation with clear flags in To review and Agents, not Settled", () => {
+  test("an open agent chat puts a conversation with clear flags in Unanswered and Agents, not Settled", () => {
     const row = quiet("working");
     expect(matchesFilters(row, "unresponded", "all")).toBe(true);
     expect(matchesFilters(row, "agents", "all")).toBe(true);
@@ -483,13 +483,13 @@ describe("agent chats", () => {
     expect(isSettled(row)).toBe(true);
   });
 
-  test("settle is offered when an agent chat is the only reason to be in To review, and it leaves Agents", () => {
+  test("settle is offered when an agent chat is the only reason to be in Unanswered, and it leaves Agents", () => {
     expect(settleActionFor(quiet("open"))).toBe("settle");
     expect(settleLeavesLens("settle", "agents")).toBe(true);
     expect(settleLeavesLens("unsettle", "agents")).toBe(false);
   });
 
-  test("To review counts agent rows; Agents counts only the ones that want the user", () => {
+  test("Unanswered counts agent rows; Agents counts only the ones that want the user", () => {
     const rows = (["needs_you", "failed", "ready", "working", "open"] as const).map(quiet);
     const counts = computeCounts([...rows, makeChat({ conversationId: "inbound" as ConversationId, flags: makeFlags({ unresponded: true }) })], "all");
     expect(counts.unresponded).toBe(6);

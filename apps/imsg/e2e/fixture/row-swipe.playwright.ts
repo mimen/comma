@@ -43,7 +43,7 @@ test("a phone row swiped right marks the conversation unread, with gesture-handl
 test("a phone row swiped away to settle folds where it was let go, and never jumps back to its place first", async ({ desk }) => {
   const page = desk.page;
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await openView(page, "To review");
+  await openView(page, "Unanswered");
   const row = page.getByTestId("conversation-row").filter({ hasText: "Launch Crew" });
   await expect(row).toBeVisible();
   // Every frame, how far left of its place the row sits.

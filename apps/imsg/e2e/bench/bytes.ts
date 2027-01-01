@@ -261,8 +261,7 @@ try {
 
   // Thread open check (verifies app works and measures listMessages payload)
   const beforeOpenCount = net.records.length;
-  await page.getByRole("button", { name: /^View, / }).click();
-  await page.getByRole("option").filter({ hasText: /All(\d+|999\+)?\W?$/ }).click();
+  await page.getByRole("tab", { name: "All", exact: true }).click();
   await page.getByTestId("conversation-row").filter({ hasText: "Alex Rivera" }).first().click();
   await page.getByTestId("message-bubble").filter({ hasText: "Can you send the final arrival time?" }).first().waitFor({ timeout: 15_000 });
   await page.waitForTimeout(400);

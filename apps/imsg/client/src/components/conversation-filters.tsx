@@ -1,13 +1,11 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { StateCounts, StateFilter } from "@shared/types";
-import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { RollingNumber } from "./motion/rolling-number";
-import { Dropdown, type DropdownOption } from "./ui/dropdown";
-import { headerFace } from "@/lib/header-font";
+import { LiquidTabs } from "./motion/liquid-tabs";
+import { Dropdown } from "./ui/dropdown";
 import { useTheme } from "@/hooks/use-theme";
-import { VIEWS, viewOf, type FilterChip, type InboxView } from "@/lib/inbox-model";
+import { isTab, VIEWS, viewOf, type FilterChip, type InboxView } from "@/lib/inbox-model";
 import type { SavedView } from "@/lib/palette/saved-views";
 
 const WEB = Platform.OS === "web";
@@ -19,117 +17,75 @@ function formatCount(count: number): string {
 
 /** A view's count, or undefined when the view has none or counts are still loading. */
 function countOf(view: InboxView, counts: StateCounts | null): number | undefined {
-  return view.count ? counts?.[view.id] : undefined;
+  return view.counted ? counts?.[view.id] : undefined;
 }
 
-/** A view's count in its own color: a "turn" count above zero is the app badge's, and rolls as it changes. */
-function ViewCount({ view, counts, size = "title" }: { readonly view: InboxView; readonly counts: StateCounts | null; readonly size?: "row" | "title" }) {
-  const theme = useTheme();
-  const count = countOf(view, counts);
-  if (!view.count) return null;
-  const textStyle = size === "row" ? styles.rowCount : styles.titleCount;
-  const turn = view.count === "turn" && (count ?? 0) > 0;
-  const color = turn ? theme.turn : theme.textTertiary;
-  return (
-    // The rolling digits need a box of their own: a margin on their text would land on every digit.
-    // Named for assistive tech and tests: the digits alone roll through every value.
-    <View aria-label={count === undefined ? undefined : `${view.label}, ${count}`} style={size === "row" ? styles.rowCountBox : null}>
-      {count === undefined ? (
-        // Counts are unknown until the first list arrives; two digits hold the place so nothing shifts.
-        <Text aria-hidden style={[textStyle, styles.countPlaceholder]}>00</Text>
-      ) : count === 0 ? null : turn && count <= 999 ? (
-        <RollingNumber value={count} style={[textStyle, { color }, styles.turnCount]} />
-      ) : (
-        <Text style={[textStyle, { color }]}>{formatCount(count)}</Text>
-      )}
-    </View>
-  );
-}
-
-interface ViewNavProps {
+interface ViewTabsProps {
   readonly state: StateFilter;
   readonly counts: StateCounts | null;
   readonly onSelect: (id: StateFilter) => void;
   readonly phone?: boolean;
 }
 
-function menuOptions(views: readonly InboxView[], counts: StateCounts | null): DropdownOption<StateFilter>[] {
-  return views.map((view) => {
-    const count = countOf(view, counts);
-    return { value: view.id, label: view.label, icon: <ViewGlyph view={view} />, trailing: count ? formatCount(count) : undefined };
-  });
-}
-
-function ViewGlyph({ view, size = 14 }: { readonly view: InboxView; readonly size?: number }) {
+/** A view's label and count, in a tab or as More's own name while that view is open. */
+function TabLabel({ view, counts, on, phone }: { readonly view: InboxView | null; readonly counts: StateCounts | null; readonly on: boolean; readonly phone: boolean }) {
   const theme = useTheme();
-  return <Ionicons aria-hidden name={view.icon} size={size} color={theme.icon} style={{ width: size, textAlign: "center" }} />;
-}
-
-/** The Messages views: the open view's row opens a menu of every view's row. The phone's menu hangs off the view's name. */
-export function ViewNav(props: ViewNavProps) {
-  return props.phone ? <ViewMenu {...props} /> : <ViewRowMenu {...props} />;
-}
-
-function ViewRow({ view, counts, selected, trailing }: { readonly view: InboxView; readonly counts: StateCounts | null; readonly selected: boolean; readonly trailing?: ReactNode }) {
-  const theme = useTheme();
+  const count = view ? countOf(view, counts) : undefined;
   return (
-    <View style={styles.row}>
-      <ViewGlyph view={view} size={15} />
-      <Text numberOfLines={1} style={[styles.rowLabel, { color: theme.text }, selected && styles.rowLabelOn]}>{view.label}</Text>
-      <ViewCount view={view} counts={counts} size="row" />
-      {trailing}
+    <View style={styles.tabLabel}>
+      <Text numberOfLines={1} style={[phone ? styles.tabTextPhone : styles.tabText, { color: on ? theme.text : theme.textSecondary }]}>{view?.label ?? "More"}</Text>
+      {/* Three tabular digits wide, so a count that arrives or grows never moves what follows it. */}
+      {view?.counted ? <Text style={[styles.tabCount, { color: theme.textTertiary }]}>{count ? formatCount(count) : ""}</Text> : null}
     </View>
   );
 }
 
-function ViewRowMenu({ state, counts, onSelect }: ViewNavProps) {
+const TABS = VIEWS.filter((view) => isTab(view.id));
+const MORE = VIEWS.filter((view) => !isTab(view.id));
+
+/** The two views that are always one tap away, and a More menu for the rest that takes the open one's name. */
+export function ViewTabs({ state, counts, onSelect, phone = false }: ViewTabsProps) {
   const theme = useTheme();
+  const other = isTab(state) ? null : viewOf(state);
   return (
-    <View style={styles.list}>
-      <Dropdown
-        label="View"
+    <View style={[styles.tabs, phone && styles.tabsPhone]}>
+      <LiquidTabs
+        tabs={TABS.map((view) => {
+          const count = countOf(view, counts);
+          return { key: view.id, label: view.label, accessibilityLabel: count === undefined ? view.label : `${view.label}, ${count}` };
+        })}
         value={state}
-        options={menuOptions(VIEWS, counts)}
+        onChange={onSelect}
+        renderLabel={(tab) => <TabLabel view={viewOf(tab.key)} counts={counts} on={tab.key === state} phone={phone} />}
+        style={phone ? styles.tabGapPhone : styles.tabGap}
+        tabStyle={styles.tab}
+      />
+      <Dropdown
+        label="More views"
+        value={state}
+        options={MORE.map((view) => {
+          const count = countOf(view, counts);
+          return { value: view.id, label: view.label, icon: <ViewGlyph view={view} />, trailing: count ? formatCount(count) : undefined };
+        })}
         onChange={onSelect}
         variant="title"
-        style={[styles.rowTrigger, { backgroundColor: theme.rowSelected }]}
-        renderTrigger={(current) => current && (
-          <ViewRow view={viewOf(current.value)} counts={counts} selected trailing={<Ionicons aria-hidden name="chevron-down" size={12} color={theme.textTertiary} style={styles.rowChevron} />} />
+        menuWidth={220}
+        style={styles.more}
+        renderTrigger={() => (
+          <>
+            <TabLabel view={other} counts={counts} on={other !== null} phone={phone} />
+            <Ionicons aria-hidden name="chevron-down" size={phone ? 13 : 11} color={theme.icon} />
+            {other ? <View aria-hidden style={[styles.moreBar, { backgroundColor: theme.lensBar }]} /> : null}
+          </>
         )}
-        renderOption={(option, selected) => <ViewRow view={viewOf(option.value)} counts={counts} selected={selected} trailing={<View style={styles.rowChevron} />} />}
       />
     </View>
   );
 }
 
-function ViewMenu({ state, counts, onSelect }: ViewNavProps) {
+function ViewGlyph({ view }: { readonly view: InboxView }) {
   const theme = useTheme();
-  return (
-    <View style={styles.menuPhone}>
-      <Dropdown
-        label="View"
-        value={state}
-        options={menuOptions(VIEWS, counts)}
-        onChange={onSelect}
-        variant="title"
-        menuWidth={240}
-        renderTrigger={(current) => current && <ViewTitle view={viewOf(current.value)} counts={counts} phone trailing={<Ionicons aria-hidden name="chevron-down" size={16} color={theme.icon} />} />}
-      />
-    </View>
-  );
-}
-
-/** A view's name as a heading with its count. The phone's Sidebar list puts it under a back link to the views. */
-export function ViewTitle({ view, counts, phone, trailing }: { readonly view: InboxView; readonly counts: StateCounts | null; readonly phone: boolean; readonly trailing?: ReactNode }) {
-  const theme = useTheme();
-  return (
-    <View style={styles.title}>
-      {/* Wide chrome names the view in its own hidden heading, with the People filter. */}
-      <Text accessibilityRole={phone ? "header" : undefined} numberOfLines={1} style={[phone ? styles.titleTextPhone : styles.titleText, { color: theme.text }]}>{view.title ?? view.label}</Text>
-      <ViewCount view={view} counts={counts} />
-      {trailing}
-    </View>
-  );
+  return <Ionicons aria-hidden name={view.icon} size={14} color={theme.icon} style={{ width: 14, textAlign: "center" }} />;
 }
 
 /** Saved views, then the active filter chips, then Clear all. Phone puts the count line first. */
@@ -208,21 +164,17 @@ export function FilterChipRow({
 }
 
 const styles = StyleSheet.create({
-  turnCount: { fontWeight: "600" },
-  countPlaceholder: { opacity: 0 },
-  list: { paddingBottom: 6, paddingHorizontal: 6, paddingTop: 2 },
-  row: { alignItems: "center", flexGrow: 1, flexDirection: "row", gap: 9, height: 28, paddingHorizontal: 8 },
-  rowLabel: { flex: 1, fontSize: 13.5, fontWeight: "500" },
-  rowLabelOn: { fontWeight: "600" },
-  rowCount: { fontSize: 12, fontVariant: ["tabular-nums"], fontWeight: "500", lineHeight: 16 },
-  rowCountBox: { alignItems: "flex-end", minWidth: 24 },
-  rowChevron: { width: 12 },
-  rowTrigger: { alignSelf: "stretch", flexShrink: 0, minHeight: 0, paddingHorizontal: 0, borderRadius: 7 },
-  menuPhone: { alignItems: "flex-start", paddingHorizontal: 14 },
-  title: { alignItems: "baseline", flexDirection: "row", flexShrink: 1, gap: 6 },
-  titleText: { ...headerFace, flexShrink: 1, fontSize: 17, letterSpacing: -0.3 },
-  titleTextPhone: { ...headerFace, flexShrink: 1, fontSize: 30, letterSpacing: -0.6, lineHeight: 36 },
-  titleCount: { fontSize: 13, fontVariant: ["tabular-nums"], fontWeight: "500", lineHeight: 18 },
+  tabs: { alignItems: "flex-end", flexDirection: "row", gap: 16 },
+  tabsPhone: { flexShrink: 1, gap: 14 },
+  tabGap: { gap: 16 },
+  tabGapPhone: { gap: 14 },
+  tab: { alignItems: "center", height: 30, paddingBottom: 0 },
+  tabLabel: { alignItems: "baseline", flexDirection: "row", gap: 5 },
+  tabText: { fontSize: 13.5, fontWeight: "600" },
+  tabTextPhone: { fontSize: 16, fontWeight: "600" },
+  tabCount: { fontSize: 12, fontVariant: ["tabular-nums"], fontWeight: "500", minWidth: 14 },
+  more: { borderRadius: 7, flexShrink: 1, gap: 4, height: 30, marginLeft: -6, minHeight: 0 },
+  moreBar: { borderRadius: 2, bottom: -1, height: 2, left: 6, position: "absolute", right: 6 },
   chips: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 2, paddingLeft: 14, paddingRight: 12, paddingTop: 10 },
   chipsPhone: { gap: 8, paddingHorizontal: 20, paddingTop: 8 },
   chip: { alignItems: "center", borderRadius: 999, borderWidth: 1, flexDirection: "row", gap: 5, height: 24, paddingLeft: 9, paddingRight: 4 },

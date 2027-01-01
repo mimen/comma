@@ -15,18 +15,19 @@ import { EmailReader, TalkPersonDetail, ThreadBeside, ThreadView, UnknownSenderB
 import { useAgentEnabled } from "@/hooks/use-agent";
 import { useConversation } from "@/hooks/use-chat-directory";
 import { useChats } from "@/hooks/use-chats";
+import { useInboxMail } from "@/hooks/use-inbox-mail";
 import { type JumpTarget } from "@/hooks/use-messages";
 import { Springs } from "@/constants/springs";
 import { useTheme } from "@/hooks/use-theme";
 import { onTriageSettling, toggleSettleChat } from "@/hooks/use-triage-actions";
-import { advanceTarget, publishQueuePosition, queueOrder, queuePosition, useRenderedOrder } from "@/hooks/use-queue-position";
+import { advanceTarget, publishQueuePosition, queuePosition, useRenderedOrder } from "@/hooks/use-queue-position";
 import { traceTriage } from "@/lib/triage-trace";
 import { openAgentPane } from "@/lib/agent-pane";
 import { useActionSheet } from "@/lib/action-sheet";
 import { markChatUnread, undoLastAction } from "@/lib/chat-actions";
 import { talkItemsApi } from "@/lib/convex-api";
-import { openDeferMenu, skipToday } from "@/lib/later";
-import { DEFAULT_INBOX_FILTERS, desktopInboxTitle, type InboxFilters, type OpenTalkPerson } from "@/lib/inbox-model";
+import { openDeferMenu, snoozeToTomorrow } from "@/lib/later";
+import { DEFAULT_INBOX_FILTERS, desktopInboxTitle, type HeldRow, type InboxFilters, type OpenTalkPerson } from "@/lib/inbox-model";
 import {
   getListAdapter,
   isListMode,
@@ -44,7 +45,9 @@ import { openThreadSearch } from "@/lib/thread-search";
 import { showToast } from "@/lib/toast";
 
 /** The lenses where a reply or a settle moves straight on to the next conversation. */
-const ADVANCING: ReadonlySet<StateFilter> = new Set(["today", "unresponded", "unread"]);
+const ADVANCING: ReadonlySet<StateFilter> = new Set(["unresponded", "unread"]);
+
+const NO_CHATS: readonly ChatSummary[] = [];
 
 function selectionOf(chat: ChatSummary): Selection {
   return { conversationId: chat.conversationId, name: chat.displayName, isGroup: chat.isGroup };
@@ -65,8 +68,7 @@ export function MessagesWorkspace({
   const shellSelection = useDesktopShellState((state) => state.messages.selection);
   const agentEnabled = useAgentEnabled();
   const showSheet = useActionSheet();
-  // Today is the working view: the inbox opens on the day's ranked queue.
-  const [state, setState] = useState<StateFilter>("today");
+  const [state, setState] = useState<StateFilter>("unresponded");
   const [type, setType] = useState<TypeFilter>(DEFAULT_INBOX_FILTERS.type);
   const [selectedId, setSelectedId] = useState<ConversationId | null>(() => (wide ? shellSelection?.conversationId ?? null : null));
   const [selectedTalkPersonId, setSelectedTalkPersonId] = useState<string | null>(null);
@@ -99,10 +101,11 @@ export function MessagesWorkspace({
   );
   // The conversation auto-advance opened. Only it slides in; a click cuts as before.
   const [advanced, setAdvanced] = useState<{ conversationId: ConversationId; from: string } | null>(null);
-  // The open conversation stays in Today, To review or Unread after a reply or a read, until it is
+  // The open conversation keeps its slot in Unanswered or Unread after a reply or a read, until it is
   // left or settled; otherwise the row vanished under the cursor mid-reply.
-  const [held, setHeld] = useState<ConversationId | null>(null);
-  const { chats, allChats, counts, loading, error, refresh } = useChats(state, type, !wide, wide ? held : null);
+  const [held, setHeld] = useState<HeldRow | null>(null);
+  const { mail } = useInboxMail();
+  const { chats, allChats, listed, loading, error, refresh } = useChats(state, type, !wide, wide ? held?.conversationId ?? null : null, mail);
 
   // Opening a conversation whose agent wants the user opens its pane, as does any pick in the Agents
   // lens. Focus stays where the open put it, so j/k keeps walking the list. Any pane already open stays put.
@@ -239,18 +242,16 @@ export function MessagesWorkspace({
     }
   }, [wide, dispatch, store]);
 
-  // Auto-advance (round4 ux.md daily loop): in Today, To review and Unread, a reply or a settle
-  // moves straight on to the next conversation in lens order with the composer focused.
-  // Today's membership is the plan the list renders, fallback included, so it comes from the list.
-  const rendered = useRenderedOrder();
-  const order = useMemo(() => (state === "today" ? rendered ?? [] : queueOrder(chats)), [chats, rendered, state]);
+  // Auto-advance (round4 ux.md daily loop): in Unanswered and Unread, a settle moves straight on to
+  // the next conversation in the order the list renders, with the composer focused.
+  const order = useRenderedOrder() ?? NO_CHATS;
   useEffect(() => {
     if (!wide || !active) return;
     publishQueuePosition(queuePosition(order, selected?.conversationId));
     return () => publishQueuePosition(null);
   }, [active, order, selected?.conversationId, wide]);
   // The neighbor is remembered while the open conversation is still in the lens: by the time
-  // a send's echo or a settle lands, the conversation has already left To review.
+  // a send's echo or a settle lands, the conversation has already left Unanswered.
   const [rememberedNext, setRememberedNext] = useState<{ forId: ConversationId; lens: StateFilter; next: ChatSummary | null } | null>(null);
   if (selected && order.some((chat) => chat.conversationId === selected.conversationId)) {
     const candidate = advanceTarget(order, selected.conversationId);
@@ -270,19 +271,17 @@ export function MessagesWorkspace({
   // Recompute the held row synchronously when selection or lens changes (not when list data updates).
   const [heldKey, setHeldKey] = useState<{ selectedId: ConversationId | null; state: StateFilter; type: TypeFilter }>({
     selectedId: null,
-    state: "today",
+    state: "unresponded",
     type: DEFAULT_INBOX_FILTERS.type,
   });
   if (heldKey.selectedId !== selectedId || heldKey.state !== state || heldKey.type !== type) {
     setHeldKey({ selectedId, state, type });
-    // Today lists email threads too, which only its rendered rows hold.
-    const chat = selectedId ? allChats.find((c) => c.conversationId === selectedId)
-      ?? rendered?.find((c) => c.conversationId === selectedId) : undefined;
-    const shown = !chat || !ADVANCING.has(state) ? false
-      : state === "today" ? rendered?.some((c) => c.conversationId === chat.conversationId) === true
-      : matchesFilters(chat, state, type);
-    setHeld(chat && shown ? chat.conversationId : null);
+    const chat = ADVANCING.has(state) ? listed.find((c) => c.conversationId === selectedId) : undefined;
+    setHeld(chat && matchesFilters(chat, state, type) ? { conversationId: chat.conversationId, at: chat.lastMessage?.dateCreated ?? 0 } : null);
   }
+  // A new message in it moves it up like any other, and that is the slot a reply then keeps.
+  const heldLast = held ? listed.find((c) => c.conversationId === held.conversationId)?.lastMessage : undefined;
+  if (held && heldLast && !heldLast.isFromMe && heldLast.dateCreated > held.at) setHeld({ ...held, at: heldLast.dateCreated });
 
   // A phone thread is a pushed route, not a selection: settling the one on screen replaces it with the next.
   // PhoneThread reads the route, so a desk route change does not re-render this workspace.
@@ -290,7 +289,7 @@ export function MessagesWorkspace({
   const setPhoneThread = useCallback((id: ConversationId | null) => { phoneThreadRef.current = id; }, []);
 
   const handleTriageSettling = useEffectEvent((conversationId: ConversationId): void => {
-    setHeld((current) => (current === conversationId ? null : current));
+    setHeld((current) => (current?.conversationId === conversationId ? null : current));
     if (!ADVANCING.has(state)) return traceTriage({ kind: "advance", from: conversationId, to: null, reason: `lens ${state}` });
     if (!wide) {
       if (phoneThreadRef.current !== conversationId) return traceTriage({ kind: "advance", from: conversationId, to: null, reason: "thread not open" });
@@ -355,7 +354,7 @@ export function MessagesWorkspace({
     const leaves = kind !== "followUp" && state !== "all" && state !== "drafts" && state !== "talk";
     const onPicked = leaves ? () => getListAdapter()?.selectNeighborOf(selected.conversationId) : undefined;
     if (kind === "tomorrow") {
-      skipToday(selected);
+      snoozeToTomorrow(selected);
       onPicked?.();
       return;
     }
@@ -441,7 +440,7 @@ export function MessagesWorkspace({
     <ConversationListPane
       chats={chats}
       allChats={allChats}
-      counts={counts}
+      listed={listed}
       filters={{ state, type }}
       loading={loading}
       offline={error === "offline"}

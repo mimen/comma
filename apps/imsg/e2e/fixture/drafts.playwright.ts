@@ -4,7 +4,7 @@ import { expect, openView, test } from "../fixtures/desk";
 import { FIXTURE_NOW } from "./world";
 
 const DRAFTS_SCREENSHOT = fileURLToPath(new URL("../../artifacts/drafts-tab.png", import.meta.url));
-const TODAY_SCREENSHOT = fileURLToPath(new URL("../../artifacts/today-agent-draft-icon.png", import.meta.url));
+const UNANSWERED_SCREENSHOT = fileURLToPath(new URL("../../artifacts/unanswered-agent-draft-icon.png", import.meta.url));
 
 test("an agent draft lists under Drafts, keeps the message preview with a draft icon, opens into the composer with its attachment and note, and sends through the normal path", async ({ desk }) => {
   const { page, request } = desk;
@@ -61,7 +61,7 @@ test("an agent draft lists under Drafts, keeps the message preview with a draft 
   await expect(page.getByTestId("row-agent-draft")).toHaveCount(0);
 });
 
-test("in Today view, an agent draft with a bot code note keeps the last-message preview and shows the draft icon", async ({ desk }) => {
+test("in Unanswered, an agent draft with a bot code note keeps the last-message preview and shows the draft icon", async ({ desk }) => {
   const { page, request } = desk;
   await page.addInitScript((fixtureNow) => {
     const realNow = Date.now.bind(Date);
@@ -81,7 +81,6 @@ test("in Today view, an agent draft with a bot code note keeps the last-message 
   expect(response.ok(), await response.text()).toBe(true);
 
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId("today-fold").filter({ hasText: "Below the line" })).toBeAttached();
 
   const rows = page.getByTestId("conversation-row");
   const alex = rows.filter({ hasText: "Alex Rivera" });
@@ -94,5 +93,5 @@ test("in Today view, an agent draft with a bot code note keeps the last-message 
   await expect(rows.filter({ hasText: "Priya Shah" }).getByTestId("row-agent-draft")).toHaveCount(0);
 
   await page.waitForTimeout(1000);
-  await page.screenshot({ path: TODAY_SCREENSHOT, animations: "disabled" });
+  await page.screenshot({ path: UNANSWERED_SCREENSHOT, animations: "disabled" });
 });

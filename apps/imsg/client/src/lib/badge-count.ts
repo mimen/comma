@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Today's "to go", the one count every badge shows: the home-screen icon, the dock and the phone's Messages tab.
- * The Messages list computes it and publishes it here; undefined until Today's plan first loads.
+ * Unread conversations in the default inbox, email from people included: the one count every badge shows: the home-screen icon, the dock and the phone's Messages tab.
+ * The Messages list computes it and publishes it here; undefined until the list first loads.
  */
 let count: number | undefined;
 const listeners = new Set<() => void>();

@@ -12,8 +12,6 @@ export interface StripCopy {
   readonly lead: string;
   readonly detail: string | null;
   readonly action: "settle" | "unsettle" | null;
-  /** The open conversation's place in Today's queue, while it is ranked there. */
-  readonly today: { readonly rank: number; readonly reason: string } | null;
 }
 
 type StripMessage = Pick<Message, "isFromMe" | "isGroupEvent" | "dateCreated">;
@@ -27,7 +25,6 @@ export interface StripInput {
   readonly now: number;
   /** Phone width: "Replied Friday" instead of "You last replied Friday". */
   readonly compact: boolean;
-  readonly today?: StripCopy["today"];
 }
 
 /** "today", "yesterday", a weekday inside the last week, else "Mar 3". */
@@ -58,17 +55,17 @@ function lastIndex(messages: readonly StripMessage[], fromMe: boolean): number {
   return -1;
 }
 
-export function stripCopy({ chat, messages, historyComplete, now, compact, today = null }: StripInput): StripCopy | null {
+export function stripCopy({ chat, messages, historyComplete, now, compact }: StripInput): StripCopy | null {
   const action = settleActionFor(chat);
   if (action === "none") return null;
   if (action === "unsettle") {
-    return { tone: "settled", lead: "Settled", detail: `Back in To review if ${firstName(chat)} ${AGAIN[chat.route.platform]} again`, action, today: null };
+    return { tone: "settled", lead: "Settled", detail: `Back in Unanswered if ${firstName(chat)} ${AGAIN[chat.route.platform]} again`, action };
   }
   // With no triage flag set, only an open agent chat makes Settle the action; nobody's turn is due.
-  if (!chat.flags.unresponded && !chat.flags.waiting) return { tone: "settled", lead: "Agent chat open", detail: null, action, today };
+  if (!chat.flags.unresponded && !chat.flags.waiting) return { tone: "settled", lead: "Agent chat open", detail: null, action };
   const last = chat.lastMessage;
   if (chat.flags.waiting && last) {
-    return { tone: "waiting", lead: `Waiting on ${firstName(chat)} · ${compactAge(now - last.dateCreated)}`, detail: null, action, today };
+    return { tone: "waiting", lead: `Waiting on ${firstName(chat)} · ${compactAge(now - last.dateCreated)}`, detail: null, action };
   }
 
   // Your turn began with the first inbound message after your newest reply.
@@ -80,5 +77,5 @@ export function stripCopy({ chat, messages, historyComplete, now, compact, today
     : historyComplete && messages.length > 0
       ? "You haven't replied yet"
       : null;
-  return { tone: "turn", lead: `Your turn · ${compactAge(now - since)}`, detail: replied, action, today };
+  return { tone: "turn", lead: `Your turn · ${compactAge(now - since)}`, detail: replied, action };
 }

@@ -33,7 +33,6 @@ import { selectChat } from "@/lib/selection";
 import { startWait } from "@/lib/timings";
 import { useOffline } from "@/hooks/use-offline";
 import { useTheme } from "@/hooks/use-theme";
-import { useToday } from "@/hooks/use-today";
 
 import { formatAddress } from "@shared/address";
 import { conversationRoute } from "@shared/imessage";
@@ -224,7 +223,6 @@ function PaletteRoot({
     }, 250);
   };
 
-  const today = useToday();
   const executeCommand = (command: PaletteCommand): void => {
     const id = command.id;
     switch (id.kind) {
@@ -254,10 +252,6 @@ function PaletteRoot({
         if (id.value === "settings") {
           if (openSettingsPane()) return;
           return void router.push("/settings");
-        }
-        if (id.value === "update-today" || id.value === "regenerate-today") {
-          void today.request(id.value === "update-today" ? "update" : "fresh");
-          return onApplyState("today");
         }
         return onShowHelp();
     }
