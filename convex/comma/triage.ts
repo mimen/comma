@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 
 import { isPendingGuid, pendingClientKey } from "../../apps/imsg/shared/pending-send";
+import { HINT_AGE_MS, hintOfText } from "../../apps/imsg/shared/settle-hint";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { assertAllowed } from "../_lib/authed";
@@ -230,7 +231,17 @@ export async function logReplies(ctx: MutationCtx, ingested: readonly Ingested[]
     if (await eventsFor(ctx, inbound.conversationId, inbound.guid).first()) continue;
     if ((await stateOf(ctx, inbound.conversationId))?.dismissedUnrespondedGuid === inbound.guid) continue;
     await ctx.db.insert("comma_triage_events", { conversationId: inbound.conversationId, messageGuid: inbound.guid, reason: "reply", clearedAt: reply.dateCreated });
+    if (reply.dateCreated - inbound.dateCreated >= HINT_AGE_MS) await learnFromLateReply(ctx, inbound);
   }
+}
+
+/** A closing message that got an answer a day or more later was not done, so its conversation is never hinted for one again. */
+async function learnFromLateReply(ctx: MutationCtx, inbound: Ingested): Promise<void> {
+  const conversation = await conversationOf(ctx, inbound.conversationId);
+  if (conversation.isGroup) return;
+  const message = await findMessage(ctx, scopeOf(conversation), inbound.guid);
+  if (!message || message.attachmentGuids.length > 0) return;
+  if (hintOfText(message.text, conversation.participants[0]?.address) === "closing") await writeState(ctx, conversation._id, { settleHintsOff: true });
 }
 
 const conversationId = v.id("comma_conversations");
@@ -280,6 +291,30 @@ export const markUnread = mutation({
   handler: async (ctx, args) => {
     await assertAllowed(ctx);
     await setConversationFlag(ctx, args.conversationId, { markedUnread: true });
+    return null;
+  },
+});
+
+/** Catch up's Pass: the conversation stays open and unanswered, and goes behind those never passed. */
+export const pass = mutation({
+  args: { conversationId },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await assertAllowed(ctx);
+    await conversationOf(ctx, args.conversationId);
+    await writeState(ctx, args.conversationId, { passedAt: Date.now() });
+    return null;
+  },
+});
+
+/** Keep on a settle hint: closing messages in this conversation are not hinted again. */
+export const keepHint = mutation({
+  args: { conversationId },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await assertAllowed(ctx);
+    await conversationOf(ctx, args.conversationId);
+    await writeState(ctx, args.conversationId, { settleHintsOff: true });
     return null;
   },
 });

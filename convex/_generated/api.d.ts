@@ -716,9 +716,11 @@ export declare const api: {
             name?: string;
             photoUrl?: string;
           }>;
+          passedAt?: number;
           platform?: "slack" | "gmail";
           primaryChatGuid?: string;
           searchNames?: Array<string>;
+          settleHintsOff?: true;
           slack?: {
             channel: string;
             following?: boolean;
@@ -2337,9 +2339,11 @@ export declare const api: {
             name?: string;
             photoUrl?: string;
           }>;
+          passedAt?: number;
           platform?: "slack" | "gmail";
           primaryChatGuid?: string;
           searchNames?: Array<string>;
+          settleHintsOff?: true;
           slack?: {
             channel: string;
             following?: boolean;
@@ -2483,9 +2487,11 @@ export declare const api: {
               name?: string;
               photoUrl?: string;
             }>;
+            passedAt?: number;
             platform?: "slack" | "gmail";
             primaryChatGuid?: string;
             searchNames?: Array<string>;
+            settleHintsOff?: true;
             slack?: {
               channel: string;
               following?: boolean;
@@ -2588,9 +2594,11 @@ export declare const api: {
               name?: string;
               photoUrl?: string;
             }>;
+            passedAt?: number;
             platform?: "slack" | "gmail";
             primaryChatGuid?: string;
             searchNames?: Array<string>;
+            settleHintsOff?: true;
             slack?: {
               channel: string;
               following?: boolean;
@@ -2864,9 +2872,11 @@ export declare const api: {
             name?: string;
             photoUrl?: string;
           }>;
+          passedAt?: number;
           platform?: "slack" | "gmail";
           primaryChatGuid?: string;
           searchNames?: Array<string>;
+          settleHintsOff?: true;
           slack?: {
             channel: string;
             following?: boolean;
@@ -3291,6 +3301,12 @@ export declare const api: {
       >;
     };
     triage: {
+      keepHint: FunctionReference<
+        "mutation",
+        "public",
+        { conversationId: Id<"comma_conversations"> },
+        null
+      >;
       markRead: FunctionReference<
         "mutation",
         "public",
@@ -3298,6 +3314,12 @@ export declare const api: {
         Id<"comma_outbox">
       >;
       markUnread: FunctionReference<
+        "mutation",
+        "public",
+        { conversationId: Id<"comma_conversations"> },
+        null
+      >;
+      pass: FunctionReference<
         "mutation",
         "public",
         { conversationId: Id<"comma_conversations"> },

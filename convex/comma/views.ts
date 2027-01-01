@@ -134,6 +134,8 @@ export async function withConversationState(
     flags,
     unreadCount,
     ...(later ? { later } : {}),
+    passedAt: state?.passedAt,
+    settleHintsOff: state?.settleHintsOff,
     known: names.known,
     contactsAvailable: await read.contactsAvailable(),
     searchNames: names.searchNames,

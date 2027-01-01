@@ -113,7 +113,7 @@ export interface PlatformProfile extends PlatformRules {
 }
 
 /** An SMS short code ("22395", maybe with a service suffix) or an RCS business agent: a sender nobody replies to. */
-const isAutomatedAddress = (raw: string): boolean => {
+export const isAutomatedAddress = (raw: string): boolean => {
   const address = stripServiceSuffix(raw);
   return /^\d{5,6}$/.test(address) || /@rbm\.goog$/i.test(address);
 };

@@ -82,6 +82,8 @@ export function conversationToChat(row: ConvexConversation): ChatSummary {
       pinned: row.flags?.pinned === true,
     },
     ...(row.later ? { later: row.later } : {}),
+    ...(row.passedAt !== undefined ? { passedAt: row.passedAt } : {}),
+    ...(row.settleHintsOff ? { settleHintsOff: row.settleHintsOff } : {}),
     searchNames,
     ...(row.crm ? { crm: row.crm } : {}),
     ...(row.thread ? { thread: row.thread } : {}),
