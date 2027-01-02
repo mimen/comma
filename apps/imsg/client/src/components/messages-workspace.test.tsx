@@ -44,7 +44,7 @@ if (process.env.COMMA_MESSAGES_WORKSPACE_CHILD !== "1") {
   mock.module("@/hooks/use-inbox-mail", () => ({ useInboxMail: () => ({ mail: [] }) }));
   mock.module("@/hooks/use-theme", () => ({ useTheme: () => ({}) }));
   mock.module("@/hooks/use-receive-sound", () => ({ useReceiveSound: nothing }));
-  mock.module("@/hooks/use-triage-actions", () => ({ onTriageSettling: off, toggleSettleChat: async () => undefined }));
+  mock.module("@/hooks/use-triage-actions", () => ({ onTriageSettling: off, settleAllChats: async () => undefined, toggleSettleChat: async () => undefined }));
   mock.module("@/hooks/use-queue-position", () => ({ advanceTarget: nothing, publishQueuePosition: nothing, queuePosition: nothing, useRenderedOrder: () => chats }));
   mock.module("@/lib/action-sheet", () => ({ useActionSheet: () => nothing }));
   mock.module("@/lib/agent-pane", () => ({ openAgentPane: nothing }));
