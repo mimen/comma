@@ -22,6 +22,8 @@ export const commaApi = {
   listScheduled: queries.listScheduled,
   getDraft: queries.getDraft,
   listDrafts: queries.listDrafts,
+  listPendingDrafts: queries.listPendingDrafts,
+  getPendingDraft: queries.getPendingDraft,
   syncStatus: queries.syncStatus,
   getCommand: commaOutbox.getCommand,
   enqueue: commaOutbox.enqueue,

@@ -18,6 +18,7 @@ import { ingestAccount, isSelf } from "./accounts";
 import { internalMutation } from "./changeLog";
 import { imessage, isGroupKind, PLATFORM_IDENTITY } from "./conversationIdentity";
 import { findAlias, findAttachment, findByChatGuid, findByKey, findMessage } from "./conversationLookup";
+import { promotePendingDraft } from "./drafts";
 import { resurfaceOnMessages } from "./later";
 import { FLAT_ATTACHMENT_UNSET, FLAT_MESSAGE_UNSET, inScope, MODEL_TEXT_UNSET, postedAttachment, postedMessage, type AccountScope } from "./messageShape";
 import { landEcho, landUnkeyedCopy, refreshLastMessage } from "./pendingSends";
@@ -107,6 +108,9 @@ export const upsertConversations = internalMutation({
       // any write re-runs every live conversation-list page that read it.
       if (existing && !sameFields(existing, fields)) {
         await ctx.db.patch(existing._id, { ...fields, updatedAt: now });
+      }
+      if (account.platform === "imessage" && input.conversationKey.startsWith("dm:")) {
+        await promotePendingDraft(ctx, input.conversationKey, conversationId);
       }
 
       for (const chatGuid of chatGuids) {

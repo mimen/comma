@@ -329,3 +329,75 @@ test("attachment-only user draft is still protected from agent overwrite unless 
   await t.mutation(internal.comma.drafts.prepareDraft, { conversationId, text: "agent replacement", force: true });
   expect(await as.query(api.comma.queries.getDraft, { conversationId })).toMatchObject({ text: "agent replacement", source: "agent" });
 });
+
+test("pending new-thread drafts can be edited, listed, cleared, and promoted cleanly", async () => {
+  const { t, as } = await setup();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  const draftId = await t.run((ctx) => ctx.db.insert("comma_drafts", {
+    text: "Hey DJ Nozu",
+    updatedAt: 1000,
+    source: "agent",
+    note: "UW-42",
+    pendingTarget: {
+      platform: "imessage",
+      address: "+18055550199",
+      handleKey: "dm:+18055550199",
+      recipientName: "DJ Nozu",
+    },
+  }));
+
+  expect(await as.query(api.comma.queries.listPendingDrafts, {})).toEqual([{
+    draftId,
+    address: "+18055550199",
+    displayName: "DJ Nozu",
+    formattedAddress: "(805) 555-0199",
+    text: "Hey DJ Nozu",
+    updatedAt: 1000,
+    source: "agent",
+    note: "UW-42",
+  }]);
+  expect(await as.query(api.comma.queries.listDrafts, {})).toEqual([]);
+  expect(await t.query(internal.comma.drafts.listAgentDrafts, {})).toEqual([]);
+
+  // User edits pending draft in Comma -> source becomes "user".
+  clock.mockReturnValue(2000);
+  await as.mutation(api.comma.drafts.setPendingDraft, { draftId, text: "Hey DJ Nozu, free May 10?" });
+  expect(await as.query(api.comma.queries.getPendingDraft, { draftId })).toEqual({
+    draftId,
+    address: "+18055550199",
+    displayName: "DJ Nozu",
+    formattedAddress: "(805) 555-0199",
+    text: "Hey DJ Nozu, free May 10?",
+    updatedAt: 2000,
+    source: "user",
+    note: "UW-42",
+  });
+
+  // Enqueuing a matching createChat clears the pending draft; an unrelated createChat leaves it.
+  await as.mutation(api.comma.outbox.enqueue, {
+    clientKey: "other-chat",
+    payload: { kind: "createChat", addresses: ["+18055550188"], text: "Hey DJ Nozu, free May 10?", service: "auto" },
+  });
+  expect(await as.query(api.comma.queries.getPendingDraft, { draftId })).toMatchObject({ draftId, text: "Hey DJ Nozu, free May 10?" });
+
+  await as.mutation(api.comma.outbox.enqueue, {
+    clientKey: "send-nozu",
+    payload: { kind: "createChat", addresses: ["+18055550199"], text: "Hey DJ Nozu, free May 10?", service: "auto" },
+  });
+  expect(await as.query(api.comma.queries.getPendingDraft, { draftId })).toBeNull();
+
+  // Explicit clear deletes the row without creating a conversation.
+  const draftId2 = await t.run((ctx) => ctx.db.insert("comma_drafts", {
+    text: "Discard me",
+    updatedAt: 3000,
+    source: "agent",
+    pendingTarget: {
+      platform: "imessage",
+      address: "+18055550177",
+      handleKey: "dm:+18055550177",
+    },
+  }));
+  await as.mutation(api.comma.drafts.clearPendingDraft, { draftId: draftId2 });
+  expect(await as.query(api.comma.queries.getPendingDraft, { draftId: draftId2 })).toBeNull();
+  await expect(t.query(api.comma.queries.listPendingDrafts, {})).rejects.toThrow("Unauthorized");
+});

@@ -11,6 +11,7 @@ import {
 import { settleDraftChat } from "./agent";
 import { sameSecret } from "./bridgeAuth";
 import { internalMutation, mutation } from "./changeLog";
+import { handleKey } from "./conversationIdentity";
 import { enqueueCommand, repeatedSend } from "./enqueue";
 import { laneOf, laneOfRow, laneSpec, wakeLane } from "./lanes";
 import { claimPendingSend, completePendingSend, expireIfStale, strandPendingSend } from "./pendingSends";
@@ -94,7 +95,19 @@ export const enqueue = mutation({
     if (conversationId && isTriage(payload)) return await applyTriage(ctx, args.clientKey, conversationId, payload);
     const repeated = await repeatedSend(ctx, args);
     const { id, created } = repeated ? { id: repeated, created: true } : await enqueueCommand(ctx, args);
-    if (!created || !conversationId) return id;
+    if (!created) return id;
+    if (!conversationId) {
+      if (payload.kind === "createChat" && payload.addresses.length === 1) {
+        const pending = await ctx.db
+          .query("comma_drafts")
+          .withIndex("by_pendingHandleKey", (q) => q.eq("pendingTarget.handleKey", handleKey(payload.addresses[0]!)))
+          .unique();
+        if (pending && pending.text.trim() === payload.text.trim()) {
+          await ctx.db.delete(pending._id);
+        }
+      }
+      return id;
+    }
     if (payload.kind === "markRead") await readConversation(ctx, conversationId, Date.now());
     if (payload.kind === "send" || payload.kind === "sendAttachment") {
       // The composer's own send takes its draft with it, and sending a drafted attachment sends the whole draft.

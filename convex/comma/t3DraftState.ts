@@ -6,7 +6,8 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { personName } from "../identity/names";
 
-import { findMessage } from "./conversationLookup";
+import { soleAccountScope } from "./accountScope";
+import { findConversation, findMessage } from "./conversationLookup";
 import { isPreviewable, messageImessage, scopeOf } from "./messageShape";
 import { listReader } from "./views";
 
@@ -68,7 +69,7 @@ async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promi
     return message.dateDelivered ? as("delivered", undefined, message.dateDelivered) : as("sent");
   };
   if (row.status === "pending" || row.status === "claimed") return as("sending");
-  const scope = scopeOf(row.route ?? {});
+  const scope = row.route ? scopeOf(row.route) : await soleAccountScope(ctx, row.payload.kind === "sendEmail" ? "gmail" : "imessage");
   if (row.status === "sent") {
     const message = row.resultGuid ? await findMessage(ctx, scope, row.resultGuid) : null;
     return message ? landed(message) : as("sent");
@@ -79,9 +80,14 @@ async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promi
   const { payload } = row;
   if (row.status === "unknown") {
     // Messages' copy often carries no key, so the same words in the same conversation are the send.
-    const twin = payload.kind === "send" && row.conversationId
+    const targetConversationId = payload.kind === "send"
+      ? row.conversationId
+      : payload.kind === "createChat" && payload.addresses.length === 1
+        ? (await findConversation(ctx, { address: payload.addresses[0]! }))?._id
+        : undefined;
+    const twin = (payload.kind === "send" || payload.kind === "createChat") && targetConversationId
       ? (await ctx.db.query("comma_messages")
-        .withIndex("by_conversation_date", (q) => q.eq("conversationId", row.conversationId!).gte("dateCreated", row.createdAt - 60_000)).order("desc").take(RECENT))
+        .withIndex("by_conversation_date", (q) => q.eq("conversationId", targetConversationId).gte("dateCreated", row.createdAt - 60_000)).order("desc").take(RECENT))
         .find((message) => message.isFromMe && isReal(message) && message.text.trim() === payload.text.trim())
       : undefined;
     return twin ? landed(twin) : as("unknown", row.error);
@@ -89,6 +95,16 @@ async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promi
   // A stranded send keeps its bubble. Without one, the user already retried it in Comma, so a retry here could send it twice.
   if (payload.kind === "send" && !(await findMessage(ctx, scope, pendingGuid(row.clientKey)))) return as("unknown", "Already retried in Comma");
   return as("failed", row.error === NOT_SENT_ERROR ? "Nothing picked it up in time" : row.error);
+}
+
+/** The real conversation id created by a completed createChat command, if any. */
+export function createdConversationId(parts: readonly Part[]): Id<"comma_conversations"> | null {
+  for (const { row } of parts) {
+    if (row.status === "sent" && row.result?.kind === "createChat" && row.result.conversationId) {
+      return row.result.conversationId;
+    }
+  }
+  return null;
 }
 
 /** Every command this draft queued, each at its latest attempt. */

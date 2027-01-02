@@ -88,11 +88,26 @@ export class ChatCommands {
     }
   }
 
-  async createChat(body: { addresses: string[]; text: string; service?: "iMessage" | "SMS" }) {
+  async createChat(body: { addresses: string[]; text: string; service?: "iMessage" | "SMS" | "auto" }) {
     const textError = outboundTextError(body.text);
     const addressesError = outboundAddressesError(body.addresses);
-    if (textError || addressesError) return failure(textError ?? addressesError!, 400);
-    const service = body.service ?? "iMessage";
+    if (textError) return failure(textError, 400);
+    if (addressesError) return failure(body.service === "auto" ? "Invalid phone number or email" : addressesError, 400);
+    let service: "iMessage" | "SMS";
+    if (body.service === "auto") {
+      let allIMessage = true;
+      for (const address of body.addresses) {
+        const avail = await this.bb.checkIMessageAvailability(address);
+        if (!avail.ok) return failure("Could not check iMessage availability", 502);
+        if (!avail.value) {
+          if (address.includes("@")) return failure("This email is not registered on iMessage", 400);
+          allIMessage = false;
+        }
+      }
+      service = allIMessage ? "iMessage" : "SMS";
+    } else {
+      service = body.service ?? "iMessage";
+    }
     const result = await this.sideEffect(() => this.bb.createChat(body.addresses, body.text, service));
     if (!result.ok) return failure(result.error, 502, result.unknown);
     const chat = result.value;

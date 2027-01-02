@@ -1,12 +1,14 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { query, type QueryCtx } from "../_generated/server";
 import { assertAllowed } from "../_lib/authed";
+import { personName } from "../identity/names";
 import {
   draftListItem,
   draftView,
+  pendingDraftListItem,
   platform as platformValidator,
   scheduledDoc,
   syncStateDoc,
@@ -17,6 +19,8 @@ import {
 import { soleAccountScope } from "./accountScope";
 import { findByChatGuid } from "./conversationLookup";
 import { conversationView } from "./conversationView";
+import { displayDraftAddress } from "./drafts";
+import { personForNormalized } from "./personLookup";
 import {
   conversationById,
   conversationsPage,
@@ -152,10 +156,59 @@ export const listDrafts = query({
     await assertAllowed(ctx);
     // ponytail: newest 200 drafts; paginate if a larger backlog ever matters.
     const drafts = await ctx.db.query("comma_drafts").withIndex("by_updatedAt").order("desc").take(200);
-    return drafts.map((d) => ({
-      conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: d.source ?? "user",
-      ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
-    }));
+    return drafts
+      .filter((d): d is Doc<"comma_drafts"> & { conversationId: Id<"comma_conversations"> } => d.conversationId !== undefined)
+      .map((d) => ({
+        conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: d.source ?? "user",
+        ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
+      }));
+  },
+});
+
+async function pendingDraftItem(ctx: QueryCtx, draft: Doc<"comma_drafts">) {
+  if (!draft.pendingTarget) return null;
+  const formattedAddress = displayDraftAddress(draft.pendingTarget.address);
+  const person = await personForNormalized(ctx, draft.pendingTarget.address);
+  const displayName = personName(person) ?? draft.pendingTarget.recipientName ?? formattedAddress;
+  return {
+    draftId: draft._id,
+    address: draft.pendingTarget.address,
+    displayName,
+    formattedAddress,
+    text: draft.text,
+    updatedAt: draft.updatedAt,
+    source: draft.source ?? ("user" as const),
+    ...(draft.note !== undefined ? { note: draft.note } : {}),
+  };
+}
+
+/** Pending new-thread drafts whose conversation does not exist yet, newest first. */
+export const listPendingDrafts = query({
+  args: {},
+  returns: v.array(pendingDraftListItem),
+  handler: async (ctx) => {
+    await assertAllowed(ctx);
+    const drafts = await ctx.db.query("comma_drafts").withIndex("by_updatedAt").order("desc").take(200);
+    const pending = drafts.filter((d) => d.conversationId === undefined && d.pendingTarget !== undefined);
+    const items = await Promise.all(pending.map((d) => pendingDraftItem(ctx, d)));
+    return items.filter((item): item is NonNullable<typeof item> => item !== null);
+  },
+});
+
+/** Loads one pending new-thread draft by id, or reports the conversation id if it was promoted. */
+export const getPendingDraft = query({
+  args: { draftId: v.id("comma_drafts") },
+  returns: v.union(
+    pendingDraftListItem,
+    v.object({ promotedConversationId: v.id("comma_conversations") }),
+    v.null(),
+  ),
+  handler: async (ctx, { draftId }) => {
+    await assertAllowed(ctx);
+    const draft = await ctx.db.get(draftId);
+    if (!draft) return null;
+    if (draft.conversationId) return { promotedConversationId: draft.conversationId };
+    return await pendingDraftItem(ctx, draft);
   },
 });
 

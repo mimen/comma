@@ -380,6 +380,7 @@ export function DesktopShellProvider({ children }: { readonly children: ReactNod
   // New message and Forward are compose sheets, which draw their own overlay.
   const composeOverlay = routeOverlay?.kind === "new-chat" ? (
     <NewChatContent
+      draftId={routeOverlay.draftId}
       initialContact={routeOverlay.initialContact
         ? {
             address: routeOverlay.initialContact.address,

@@ -165,6 +165,37 @@ describe("BlueBubblesClient createChat", () => {
     const mismatch = await client.createChat(["+15550002222"], "Hi", "SMS");
     expect(mismatch).toEqual({ ok: false, error: "created chat is not a one-to-one SMS chat", unknown: true });
   });
+
+  test("checkIMessageAvailability queries the read-only handle availability endpoint", async () => {
+    const urls: string[] = [];
+    let responseBody: unknown = { status: 200, data: { available: true } };
+    let status = 200;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(String(input));
+      return Response.json(responseBody, { status });
+    }) as typeof fetch;
+
+    const client = new BlueBubblesClient("http://127.0.0.1:1234", "test-password");
+    expect(await client.checkIMessageAvailability("+18055550199")).toEqual({ ok: true, value: true });
+    expect(urls[0]).toContain("/api/v1/handle/availability/imessage?");
+    expect(urls[0]).toContain("address=%2B18055550199");
+
+    responseBody = { status: 200, data: { available: false } };
+    expect(await client.checkIMessageAvailability("+18055550199")).toEqual({ ok: true, value: false });
+
+    responseBody = { status: 200, data: {} };
+    expect(await client.checkIMessageAvailability("+18055550199")).toEqual({
+      ok: false,
+      error: "iMessage availability response missing boolean available field",
+    });
+
+    status = 500;
+    responseBody = { status: 500, error: "AppleScript failed" };
+    expect(await client.checkIMessageAvailability("+18055550199")).toEqual({
+      ok: false,
+      error: "500: AppleScript failed",
+    });
+  });
 });
 
 describe("BlueBubblesClient slow sends", () => {

@@ -33,7 +33,7 @@ export interface LaneExecutor {
  */
 function plainerReceipts(row: OutboxRow, { result: _result, ...sent }: Bodies["complete"], reason: string): Bodies["complete"][] {
   return [
-    ...(row.payload.kind === "send" ? [sent] : []),
+    ...(row.payload.kind === "send" || row.payload.kind === "createChat" ? [sent] : []),
     { ...sent, status: "unknown", error: `Completion rejected by Convex: ${reason}` },
   ];
 }

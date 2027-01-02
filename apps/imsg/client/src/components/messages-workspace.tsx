@@ -28,7 +28,7 @@ import { nextInCatchUp } from "@/lib/catch-up";
 import { endCatchUp, getCatchUp, passOn, startCatchUp, trackCatchUp, useCatchUp } from "@/lib/catch-up-session";
 import { useActionSheet } from "@/lib/action-sheet";
 import { markChatUnread, undoLastAction } from "@/lib/chat-actions";
-import { talkItemsApi } from "@/lib/convex-api";
+import { commaApi, talkItemsApi } from "@/lib/convex-api";
 import { openDeferMenu, snoozeToTomorrow } from "@/lib/later";
 import { DEFAULT_INBOX_FILTERS, desktopInboxTitle, type HeldRow, type InboxFilters, type OpenTalkPerson } from "@/lib/inbox-model";
 import {
@@ -98,6 +98,11 @@ export function MessagesWorkspace({
   const selected = selectedChat ?? null;
   const talkPeopleQuery = useQuery(talkItemsApi.listOpenPeople, {});
   const talkPeople = useMemo(() => talkPeopleQuery ?? [], [talkPeopleQuery]);
+  const pendingDraftsQuery = useQuery(commaApi.listPendingDrafts, {});
+  const pendingDrafts = useMemo(() => pendingDraftsQuery ?? [], [pendingDraftsQuery]);
+  const openPendingDraft = useCallback((draft: { draftId: string }) => {
+    router.push({ pathname: "/new-chat", params: { draftId: draft.draftId } });
+  }, []);
   const selectedTalkPerson = useMemo(
     () => (selectedTalkPersonId ? talkPeople.find((person) => person.personId === selectedTalkPersonId) ?? null : null),
     [selectedTalkPersonId, talkPeople],
@@ -502,6 +507,7 @@ export function MessagesWorkspace({
       active={active}
       selectedId={wide ? selected?.conversationId : undefined}
       talkPeople={talkPeople}
+      pendingDrafts={pendingDrafts}
       selectedTalkPersonId={wide ? selectedTalkPerson?.personId ?? null : null}
       held={wide ? held : null}
       catchUp={catchUp}
@@ -511,6 +517,7 @@ export function MessagesWorkspace({
       onFiltersChange={handleFiltersChange}
       onOpenChat={openChat}
       onOpenTalkPerson={openTalkPerson}
+      onOpenPendingDraft={openPendingDraft}
       onPreviewChat={previewChat}
       onRefresh={refresh}
       onNewMessage={openNewMessage}

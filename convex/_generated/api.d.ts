@@ -479,6 +479,12 @@ export declare const api: {
         { conversationId: Id<"comma_conversations"> },
         null
       >;
+      clearPendingDraft: FunctionReference<
+        "mutation",
+        "public",
+        { draftId: Id<"comma_drafts"> },
+        null
+      >;
       removeDraftAttachment: FunctionReference<
         "mutation",
         "public",
@@ -492,6 +498,12 @@ export declare const api: {
         "mutation",
         "public",
         { conversationId: Id<"comma_conversations">; text: string },
+        null
+      >;
+      setPendingDraft: FunctionReference<
+        "mutation",
+        "public",
+        { draftId: Id<"comma_drafts">; text: string },
         null
       >;
     };
@@ -581,8 +593,8 @@ export declare const api: {
             bulk: boolean;
             cc: Array<{ address: string; name: string | null }>;
             from: { address: string; name: string | null };
-            replyTo?: Array<{ address: string; name: string | null }>;
             html?: string;
+            replyTo?: Array<{ address: string; name: string | null }>;
             to: Array<{ address: string; name: string | null }>;
           };
           guid: string;
@@ -859,7 +871,7 @@ export declare const api: {
             | {
                 addresses: Array<string>;
                 kind: "createChat";
-                service?: "iMessage" | "SMS";
+                service?: "iMessage" | "SMS" | "auto";
                 text: string;
               }
             | {
@@ -911,6 +923,8 @@ export declare const api: {
                 kind: "sendEmail";
                 text: string;
               }
+            | { attachmentGuid: string; kind: "transcribe" }
+            | { kind: "personSummary"; personId: Id<"people"> }
             | {
                 kind: "suggestions";
                 model: "opus" | "terra";
@@ -952,8 +966,6 @@ export declare const api: {
               }
             | { kind: "clearSuggestionLearning" }
             | { kind: "identify" }
-            | { attachmentGuid: string; kind: "transcribe" }
-            | { kind: "personSummary"; personId: Id<"people"> }
             | { kind: "markUnread"; messageGuid?: string }
             | { kind: "settle"; messageGuid?: string }
             | { kind: "unsettle"; messageGuid?: string }
@@ -1065,7 +1077,6 @@ export declare const api: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -1075,6 +1086,7 @@ export declare const api: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -1099,7 +1111,6 @@ export declare const api: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -1109,6 +1120,7 @@ export declare const api: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -1581,7 +1593,7 @@ export declare const api: {
             | {
                 addresses: Array<string>;
                 kind: "createChat";
-                service?: "iMessage" | "SMS";
+                service?: "iMessage" | "SMS" | "auto";
                 text: string;
               }
             | {
@@ -1633,6 +1645,8 @@ export declare const api: {
                 kind: "sendEmail";
                 text: string;
               }
+            | { attachmentGuid: string; kind: "transcribe" }
+            | { kind: "personSummary"; personId: Id<"people"> }
             | {
                 kind: "suggestions";
                 model: "opus" | "terra";
@@ -1674,8 +1688,6 @@ export declare const api: {
               }
             | { kind: "clearSuggestionLearning" }
             | { kind: "identify" }
-            | { attachmentGuid: string; kind: "transcribe" }
-            | { kind: "personSummary"; personId: Id<"people"> }
             | { kind: "markUnread"; messageGuid?: string }
             | { kind: "settle"; messageGuid?: string }
             | { kind: "unsettle"; messageGuid?: string }
@@ -1776,7 +1788,6 @@ export declare const api: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -1786,6 +1797,7 @@ export declare const api: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -1810,7 +1822,6 @@ export declare const api: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -1820,6 +1831,7 @@ export declare const api: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -2206,6 +2218,7 @@ export declare const api: {
             | { kind: "unarchive"; ok: true }
             | { kind: "personSummary"; ok: true };
           resultGuid?: string;
+          retriedAs?: string;
           route?:
             | {
                 accountId?: Id<"comma_accounts">;
@@ -2368,50 +2381,47 @@ export declare const api: {
             storageId: Id<"_storage">;
             url: string | null;
           }>;
-          conversationId: Id<"comma_conversations">;
+          conversationId?: Id<"comma_conversations">;
+          gmailTarget?: {
+            cc: Array<string>;
+            replyToGuid: string;
+            to: Array<string>;
+          };
           note?: string;
+          pendingTarget?: {
+            address: string;
+            handleKey: string;
+            platform: "imessage";
+            recipientName?: string;
+          };
+          promotedFrom?: string;
           source?: "user" | "agent";
           text: string;
           updatedAt: number;
         } | null
       >;
+      getPendingDraft: FunctionReference<
+        "query",
+        "public",
+        { draftId: Id<"comma_drafts"> },
+        | {
+            address: string;
+            displayName: string;
+            draftId: Id<"comma_drafts">;
+            formattedAddress: string;
+            note?: string;
+            source: "user" | "agent";
+            text: string;
+            updatedAt: number;
+          }
+        | { promotedConversationId: Id<"comma_conversations"> }
+        | null
+      >;
       getSuggestions: FunctionReference<
         "query",
         "public",
         { conversationId: Id<"comma_conversations"> },
-        {
-          _creationTime: number;
-          _id: Id<"comma_suggestions">;
-          anchorGuid: string;
-          conversationId: Id<"comma_conversations">;
-          createdAt: number;
-          model?: "opus" | "terra";
-          payload: {
-            event: {
-              durationMinutes: number;
-              inviteEmails: Array<string>;
-              location: string | null;
-              start: string;
-              title: string;
-            } | null;
-            fallback: boolean;
-            noReply: boolean;
-            recipeVersion: number;
-            selectedModel: "opus" | "terra";
-            servedModel: "opus" | "terra";
-            suggestions: Array<{
-              id: string;
-              kind: "text" | "reaction";
-              reaction: string | null;
-              strategy: string;
-              targetMessageGuid: string | null;
-              targetMessagePreview: string | null;
-              targetPartIndex: number | null;
-              text: string;
-              vibe: string;
-            }>;
-          };
-        } | null
+        null
       >;
       listConversations: FunctionReference<
         "query",
@@ -2691,8 +2701,8 @@ export declare const api: {
               bulk: boolean;
               cc: Array<{ address: string; name: string | null }>;
               from: { address: string; name: string | null };
-              replyTo?: Array<{ address: string; name: string | null }>;
               html?: string;
+              replyTo?: Array<{ address: string; name: string | null }>;
               to: Array<{ address: string; name: string | null }>;
             };
             guid: string;
@@ -2760,6 +2770,21 @@ export declare const api: {
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
         }
+      >;
+      listPendingDrafts: FunctionReference<
+        "query",
+        "public",
+        {},
+        Array<{
+          address: string;
+          displayName: string;
+          draftId: Id<"comma_drafts">;
+          formattedAddress: string;
+          note?: string;
+          source: "user" | "agent";
+          text: string;
+          updatedAt: number;
+        }>
       >;
       listScheduled: FunctionReference<
         "query",
@@ -2913,8 +2938,8 @@ export declare const api: {
             bulk: boolean;
             cc: Array<{ address: string; name: string | null }>;
             from: { address: string; name: string | null };
-            replyTo?: Array<{ address: string; name: string | null }>;
             html?: string;
+            replyTo?: Array<{ address: string; name: string | null }>;
             to: Array<{ address: string; name: string | null }>;
           };
           guid: string;
@@ -3093,41 +3118,9 @@ export declare const api: {
         {
           chatGuid?: string;
           conversationId?: Id<"comma_conversations">;
-          model: "opus" | "terra";
+          model?: string;
         },
-        {
-          _creationTime: number;
-          _id: Id<"comma_suggestions">;
-          anchorGuid: string;
-          conversationId: Id<"comma_conversations">;
-          createdAt: number;
-          model?: "opus" | "terra";
-          payload: {
-            event: {
-              durationMinutes: number;
-              inviteEmails: Array<string>;
-              location: string | null;
-              start: string;
-              title: string;
-            } | null;
-            fallback: boolean;
-            noReply: boolean;
-            recipeVersion: number;
-            selectedModel: "opus" | "terra";
-            servedModel: "opus" | "terra";
-            suggestions: Array<{
-              id: string;
-              kind: "text" | "reaction";
-              reaction: string | null;
-              strategy: string;
-              targetMessageGuid: string | null;
-              targetMessagePreview: string | null;
-              targetPartIndex: number | null;
-              text: string;
-              vibe: string;
-            }>;
-          };
-        } | null
+        null
       >;
     };
     talkItems: {
@@ -4221,104 +4214,6 @@ export declare const internal: {
           threadRef?: string;
         }>
       >;
-      aiSentText: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          accountId?: Id<"comma_accounts">;
-          platform: "imessage" | "slack" | "gmail";
-        },
-        Array<string>
-      >;
-      aiThread: FunctionReference<
-        "mutation",
-        "internal",
-        { conversationId: Id<"comma_conversations"> },
-        {
-          bridge: { emojiReactions: boolean; privateApi: boolean };
-          isGroup: boolean;
-          messages: Array<{
-            attachments: Array<{
-              filename: string | null;
-              guid: string;
-              height: number | null;
-              mimeType: string | null;
-              originalUrl?: string | null;
-              thumbUrl?: string | null;
-              totalBytes: number | null;
-              width: number | null;
-            }>;
-            chatGuid: string;
-            clientKey?: string;
-            dateCreated: number;
-            dateDelivered: number | null;
-            dateRead: number | null;
-            edited: boolean;
-            error: number;
-            failed?: boolean;
-            guid: string;
-            isAssociatedMessage?: boolean;
-            isFromMe: boolean;
-            isGroupEvent: boolean;
-            isSpam?: boolean;
-            mentions?: Array<{
-              address: string;
-              length: number;
-              start: number;
-            }>;
-            modelText?: string;
-            pending?: boolean;
-            reactions: Array<{
-              emoji?: string;
-              isFromMe: boolean;
-              key: string;
-              senderAddress: string | null;
-              senderName: string | null;
-              type?: string;
-            }>;
-            replyToFromMe: boolean | null;
-            replyToGuid: string | null;
-            replyToPreview: string | null;
-            retracted: boolean;
-            sendEffect: string | null;
-            sender: { address: string; name: string | null } | null;
-            service: "iMessage" | "SMS";
-            special:
-              | { kind: "contact"; name: string | null }
-              | { kind: "location" }
-              | { kind: "apple-cash" }
-              | { kind: "poll" }
-              | { kind: "unknown"; label: string }
-              | null;
-            subject?: string;
-            text: string;
-            threadRef?: string;
-          }>;
-          participants: Array<{
-            address: string;
-            emails: Array<string>;
-            name: string | null;
-          }>;
-          route:
-            | {
-                accountId?: Id<"comma_accounts">;
-                chatGuid: string;
-                platform: "imessage";
-              }
-            | {
-                accountId: Id<"comma_accounts">;
-                channel: string;
-                platform: "slack";
-                threadTs?: string;
-              }
-            | {
-                accountId: Id<"comma_accounts">;
-                platform: "gmail";
-                threadId: string;
-              };
-          title: string;
-        }
-      >;
     };
     copy: {
       health: FunctionReference<
@@ -4346,7 +4241,6 @@ export declare const internal: {
             | "reactions"
             | "attachments"
             | "scheduled"
-            | "suggestions"
             | "events"
             | "state"
             | "drafts"
@@ -4366,7 +4260,6 @@ export declare const internal: {
             | "reactions"
             | "attachments"
             | "scheduled"
-            | "suggestions"
             | "events"
             | "state"
             | "drafts"
@@ -4493,12 +4386,12 @@ export declare const internal: {
             bulk: boolean;
             cc: Array<{ address: string; name: string | null }>;
             from: { address: string; name: string | null };
-            replyTo?: Array<{ address: string; name: string | null }>;
             html?: string;
             id: string;
             internalDate: number;
             labelIds: Array<string>;
             model: { modelText?: string; subject?: string; threadRef?: string };
+            replyTo?: Array<{ address: string; name: string | null }>;
             snippet: string;
             subject: string;
             text: string;
@@ -4519,24 +4412,6 @@ export declare const internal: {
       >;
     };
     gmailSync: {
-      beginSync: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: Id<"comma_accounts"> },
-        string | null
-      >;
-      endSync: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: Id<"comma_accounts">; id: string; more: boolean },
-        null
-      >;
-      heldThreadHistory: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"comma_accounts">; threadIds: Array<string> },
-        Record<string, string>
-      >;
       backfill: FunctionReference<
         "action",
         "internal",
@@ -4560,16 +4435,32 @@ export declare const internal: {
         },
         null
       >;
+      beginSync: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"comma_accounts"> },
+        string | null
+      >;
       dueUnreadable: FunctionReference<
         "query",
         "internal",
         { accountId: Id<"comma_accounts">; now: number },
         Array<string>
       >;
+      endSync: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"comma_accounts">; id: string; more: boolean },
+        null
+      >;
       filesBackfill: FunctionReference<
         "action",
         "internal",
-        { accountId: Id<"comma_accounts">; cursor: string | null; rateLimits?: number },
+        {
+          accountId: Id<"comma_accounts">;
+          cursor: string | null;
+          rateLimits?: number;
+        },
         null
       >;
       forgetThread: FunctionReference<
@@ -4577,6 +4468,12 @@ export declare const internal: {
         "internal",
         { accountId: Id<"comma_accounts">; threadId: string },
         null
+      >;
+      heldThreadHistory: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"comma_accounts">; threadIds: Array<string> },
+        Record<string, string>
       >;
       heldThreads: FunctionReference<
         "query",
@@ -4617,12 +4514,12 @@ export declare const internal: {
             bulk: boolean;
             cc: Array<{ address: string; name: string | null }>;
             from: { address: string; name: string | null };
-            replyTo?: Array<{ address: string; name: string | null }>;
             html?: string;
             id: string;
             internalDate: number;
             labelIds: Array<string>;
             model: { modelText?: string; subject?: string; threadRef?: string };
+            replyTo?: Array<{ address: string; name: string | null }>;
             snippet: string;
             subject: string;
             text: string;
@@ -4853,40 +4750,6 @@ export declare const internal: {
           thumbStorageId?: Id<"_storage">;
         },
         boolean
-      >;
-      setSuggestions: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          anchorGuid: string;
-          conversationId: Id<"comma_conversations">;
-          payload: {
-            event: {
-              durationMinutes: number;
-              inviteEmails: Array<string>;
-              location: string | null;
-              start: string;
-              title: string;
-            } | null;
-            fallback: boolean;
-            noReply: boolean;
-            recipeVersion: number;
-            selectedModel: "opus" | "terra";
-            servedModel: "opus" | "terra";
-            suggestions: Array<{
-              id: string;
-              kind: "text" | "reaction";
-              reaction: string | null;
-              strategy: string;
-              targetMessageGuid: string | null;
-              targetMessagePreview: string | null;
-              targetPartIndex: number | null;
-              text: string;
-              vibe: string;
-            }>;
-          };
-        },
-        null
       >;
       setTranscript: FunctionReference<
         "mutation",
@@ -5330,7 +5193,7 @@ export declare const internal: {
             | {
                 addresses: Array<string>;
                 kind: "createChat";
-                service?: "iMessage" | "SMS";
+                service?: "iMessage" | "SMS" | "auto";
                 text: string;
               }
             | {
@@ -5382,6 +5245,8 @@ export declare const internal: {
                 kind: "sendEmail";
                 text: string;
               }
+            | { attachmentGuid: string; kind: "transcribe" }
+            | { kind: "personSummary"; personId: Id<"people"> }
             | {
                 kind: "suggestions";
                 model: "opus" | "terra";
@@ -5423,8 +5288,6 @@ export declare const internal: {
               }
             | { kind: "clearSuggestionLearning" }
             | { kind: "identify" }
-            | { attachmentGuid: string; kind: "transcribe" }
-            | { kind: "personSummary"; personId: Id<"people"> }
             | { kind: "markUnread"; messageGuid?: string }
             | { kind: "settle"; messageGuid?: string }
             | { kind: "unsettle"; messageGuid?: string }
@@ -5525,7 +5388,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -5535,6 +5397,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -5559,7 +5422,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -5569,6 +5431,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -5955,6 +5818,7 @@ export declare const internal: {
             | { kind: "unarchive"; ok: true }
             | { kind: "personSummary"; ok: true };
           resultGuid?: string;
+          retriedAs?: string;
           route?:
             | {
                 accountId?: Id<"comma_accounts">;
@@ -6078,7 +5942,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -6088,6 +5951,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -6112,7 +5976,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -6122,6 +5985,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -6577,7 +6441,7 @@ export declare const internal: {
             | {
                 addresses: Array<string>;
                 kind: "createChat";
-                service?: "iMessage" | "SMS";
+                service?: "iMessage" | "SMS" | "auto";
                 text: string;
               }
             | {
@@ -6629,6 +6493,8 @@ export declare const internal: {
                 kind: "sendEmail";
                 text: string;
               }
+            | { attachmentGuid: string; kind: "transcribe" }
+            | { kind: "personSummary"; personId: Id<"people"> }
             | {
                 kind: "suggestions";
                 model: "opus" | "terra";
@@ -6670,8 +6536,6 @@ export declare const internal: {
               }
             | { kind: "clearSuggestionLearning" }
             | { kind: "identify" }
-            | { attachmentGuid: string; kind: "transcribe" }
-            | { kind: "personSummary"; personId: Id<"people"> }
             | { kind: "markUnread"; messageGuid?: string }
             | { kind: "settle"; messageGuid?: string }
             | { kind: "unsettle"; messageGuid?: string }
@@ -6772,7 +6636,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -6782,6 +6645,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -6806,7 +6670,6 @@ export declare const internal: {
                   bulk: boolean;
                   cc: Array<{ address: string; name: string | null }>;
                   from: { address: string; name: string | null };
-                  replyTo?: Array<{ address: string; name: string | null }>;
                   html?: string;
                   id: string;
                   internalDate: number;
@@ -6816,6 +6679,7 @@ export declare const internal: {
                     subject?: string;
                     threadRef?: string;
                   };
+                  replyTo?: Array<{ address: string; name: string | null }>;
                   snippet: string;
                   subject: string;
                   text: string;
@@ -7202,6 +7066,7 @@ export declare const internal: {
             | { kind: "unarchive"; ok: true }
             | { kind: "personSummary"; ok: true };
           resultGuid?: string;
+          retriedAs?: string;
           route?:
             | {
                 accountId?: Id<"comma_accounts">;
@@ -7707,102 +7572,37 @@ export declare const internal: {
         Array<string>
       >;
     };
-    suggestions: {
-      clearBatch: FunctionReference<
-        "mutation",
-        "internal",
-        { clearedAt: number },
-        null
-      >;
-      precompute: FunctionReference<
-        "mutation",
-        "internal",
-        { conversationId: Id<"comma_conversations">; messageGuid: string },
-        null
-      >;
-      publish: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          update:
-            | {
-                conversationId: Id<"comma_conversations">;
-                kind: "publish";
-                model: "opus" | "terra";
-                startedAt: number;
-                suggestions: {
-                  basedOnMessageGuid: string | null;
-                  event: {
-                    durationMinutes: number;
-                    inviteEmails: Array<string>;
-                    location: string | null;
-                    start: string;
-                    title: string;
-                  } | null;
-                  fallback: boolean;
-                  generatedAt: number;
-                  noReply: boolean;
-                  recipeVersion: number;
-                  selectedModel: "opus" | "terra";
-                  servedModel: "opus" | "terra";
-                  stale: boolean;
-                  suggestions: Array<{
-                    id: string;
-                    kind: "text" | "reaction";
-                    reaction: string | null;
-                    strategy:
-                      | "answer"
-                      | "clarify"
-                      | "advance"
-                      | "defer"
-                      | "decline"
-                      | "close"
-                      | "react";
-                    targetMessageGuid: string | null;
-                    targetMessagePreview: string | null;
-                    targetPartIndex: number | null;
-                    text: string;
-                    vibe:
-                      | "curious"
-                      | "affirmative"
-                      | "cautious"
-                      | "boundary"
-                      | "playful";
-                  }>;
-                };
-              }
-            | { clearedAt: number; clientKey: string; kind: "clear" };
-        },
-        boolean
-      >;
-    };
     t3Drafts: {
-      replies: FunctionReference<
-        "query",
-        "internal",
-        { items: Array<{ conversationId: string; since: number }> },
-        { items: Array<{ at: number; conversationId: string; platform: "imessage" | "slack" }> }
-      >;
       discard: FunctionReference<
         "mutation",
         "internal",
         {
           baseUpdatedAt?: number;
           clientKey?: string;
-          conversationId: Id<"comma_conversations">;
+          conversationId: string;
           draftId: Id<"comma_drafts">;
         },
         | { status: "gone" }
         | {
+            conversationId?: string;
             delivery: {
               at: number;
               attempt: number;
               reason?: string;
               state: "sending" | "sent" | "delivered" | "failed" | "unknown";
             };
+            newConversation?: boolean;
+            path?: string;
             status: "existing";
           }
-        | { status: "changed"; text: string; updatedAt: number }
+        | {
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
+            status: "changed";
+            text: string;
+            updatedAt: number;
+          }
         | { status: "discarded" }
       >;
       history: FunctionReference<
@@ -7838,17 +7638,20 @@ export declare const internal: {
           }>;
           force?: boolean;
           note?: string;
+          recipientName?: string;
           text: string;
           to: string;
         },
         | { error: "no_conversation" | "user_draft" }
         | { error: "agent_draft"; existingNote?: string }
+        | { detail: string; error: "invalid_recipient" }
         | {
             attachments: Array<{ filename: string }>;
             baseline: { at: number | null; messageId: string | null };
-            conversationId: Id<"comma_conversations">;
+            conversationId: string;
             direct: boolean;
             draftId: Id<"comma_drafts">;
+            newConversation?: boolean;
             path: string;
             platform: "imessage" | "slack" | "gmail";
             recipient: { address: string; name: string };
@@ -7860,7 +7663,7 @@ export declare const internal: {
         "query",
         "internal",
         {
-          conversationId: Id<"comma_conversations">;
+          conversationId: string;
           draftId: Id<"comma_drafts">;
           recipientAddress: string;
           updatedAt: number;
@@ -7869,9 +7672,10 @@ export declare const internal: {
         | {
             attachments: Array<{ filename: string }>;
             baseline: { at: number | null; messageId: string | null };
-            conversationId: Id<"comma_conversations">;
+            conversationId: string;
             direct: boolean;
             draftId: Id<"comma_drafts">;
+            newConversation?: boolean;
             path: string;
             platform: "imessage" | "slack" | "gmail";
             recipient: { address: string; name: string };
@@ -7880,6 +7684,18 @@ export declare const internal: {
             text: string;
             updatedAt: number;
           }
+      >;
+      replies: FunctionReference<
+        "query",
+        "internal",
+        { items: Array<{ conversationId: string; since: number }> },
+        {
+          items: Array<{
+            at: number;
+            conversationId: string;
+            platform: "imessage" | "slack";
+          }>;
+        }
       >;
       send: FunctionReference<
         "mutation",
@@ -7890,7 +7706,7 @@ export declare const internal: {
           baseUpdatedAt: number;
           baseline?: { at: number | null; messageId: string | null };
           clientKey: string;
-          conversationId: Id<"comma_conversations">;
+          conversationId: string;
           draftId: Id<"comma_drafts">;
           recipientAddress?: string;
           subject?: string;
@@ -7898,19 +7714,37 @@ export declare const internal: {
         },
         | { status: "gone" }
         | {
+            conversationId?: string;
             delivery: {
               at: number;
               attempt: number;
               reason?: string;
               state: "sending" | "sent" | "delivered" | "failed" | "unknown";
             };
+            newConversation?: boolean;
+            path?: string;
             status: "existing";
           }
-        | { status: "queued" }
-        | { status: "changed"; text: string; updatedAt: number }
+        | {
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
+            status: "queued";
+          }
+        | {
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
+            status: "changed";
+            text: string;
+            updatedAt: number;
+          }
         | {
             at: number;
             by: "me" | "them";
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
             senderName?: string;
             status: "conversation_changed";
           }
@@ -7930,6 +7764,7 @@ export declare const internal: {
         },
         {
           items: Array<{
+            conversationId?: string;
             delivery: {
               at: number;
               attempt: number;
@@ -7941,6 +7776,8 @@ export declare const internal: {
             edited: boolean;
             key: string;
             mine: { at: number } | null;
+            newConversation?: boolean;
+            path?: string;
             theirs: { at: number; senderName: string } | null;
           }>;
         }
@@ -7951,22 +7788,38 @@ export declare const internal: {
         {
           baseUpdatedAt?: number;
           clientKey?: string;
-          conversationId: Id<"comma_conversations">;
+          conversationId: string;
           draftId: Id<"comma_drafts">;
           text: string;
         },
         | { status: "gone" }
         | {
+            conversationId?: string;
             delivery: {
               at: number;
               attempt: number;
               reason?: string;
               state: "sending" | "sent" | "delivered" | "failed" | "unknown";
             };
+            newConversation?: boolean;
+            path?: string;
             status: "existing";
           }
-        | { status: "changed"; text: string; updatedAt: number }
-        | { status: "saved"; updatedAt: number }
+        | {
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
+            status: "changed";
+            text: string;
+            updatedAt: number;
+          }
+        | {
+            conversationId?: string;
+            newConversation?: boolean;
+            path?: string;
+            status: "saved";
+            updatedAt: number;
+          }
       >;
     };
     talkItems: {

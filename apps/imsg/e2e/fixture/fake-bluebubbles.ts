@@ -220,6 +220,12 @@ export class FixtureBlueBubbles implements BlueBubbles {
     return { ok: true, value: message };
   }
 
+  checkIMessageAvailability(address: string): Promise<Result<boolean>> {
+    return Promise.resolve(
+      this.failure<boolean>("checkIMessageAvailability") ?? this.fake.checkIMessageAvailability(address),
+    );
+  }
+
   createChat(
     addresses: string[],
     message: string,
