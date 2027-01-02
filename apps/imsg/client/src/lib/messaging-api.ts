@@ -20,6 +20,11 @@ export function messagingCommandError(error: unknown, fallback: string): string 
     : convexReason(error) ?? fallback;
 }
 
+/** As above, for a command on a scheduled message: what it did shows in Scheduled, not in the conversation. */
+export function scheduleCommandError(error: unknown, fallback: string): string {
+  return error instanceof UnknownCommandError ? "Not sure this went through. Check Scheduled before trying again." : messagingCommandError(error, fallback);
+}
+
 export function createMessagingApi(run: typeof runCommand) {
   return {
     // Mentions send through here, and only iMessage sends mentions; Slack and Gmail return `{ guid, slack|gmail }` without a BridgeMessage.

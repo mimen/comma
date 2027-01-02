@@ -36,7 +36,9 @@ const MAX_PARTS = 50;
 const MAX_ATTEMPTS = 20;
 
 /** A message somebody wrote and that went out: no reaction, group event, unsent message or send still in flight or stranded. */
-const isReal = (row: Message) => isPreviewable(row) && !row.sendState && !messageImessage(row)?.error;
+const isReal = (row: Message) => isPreviewable(row) && !row.sendState && !couldNotDeliver(row);
+/** Messages keeps an old error code on a text that did arrive, so a delivery or read time outranks it. */
+const couldNotDeliver = (row: Message) => Boolean(messageImessage(row)?.error) && !row.dateDelivered && !row.dateRead;
 const isInFlight = (row: Message) => row.sendState === "queued" || row.sendState === "sending";
 
 /** One person on the other end, so a reply from the user answers whatever the draft would have. */
@@ -64,8 +66,9 @@ export type Part = { row: Command; part: number; delivery: Delivery };
 async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promise<Delivery> {
   const as = (state: Delivery["state"], reason?: string, at = row.updatedAt): Delivery => ({ state, at, attempt, ...(reason ? { reason: cutText(reason, 200) } : {}) });
   const landed = (message: Message): Delivery => {
-    if (messageImessage(message)?.error) return as("failed", "Messages could not deliver it");
-    return message.dateDelivered ? as("delivered", undefined, message.dateDelivered) : as("sent");
+    if (couldNotDeliver(message)) return as("failed", "Messages could not deliver it");
+    const arrived = message.dateDelivered ?? message.dateRead;
+    return arrived ? as("delivered", undefined, arrived) : as("sent");
   };
   if (row.status === "pending" || row.status === "claimed") return as("sending");
   const scope = scopeOf(row.route ?? {});

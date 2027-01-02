@@ -132,15 +132,31 @@ test("duplicate Send now shares the existing service's guard and never sends sep
   } finally { release(); update.mockRestore(); }
 });
 
-test("failed mirror publication cannot produce a successful scheduling receipt and throws UnknownSendError", async () => {
+test("a command BlueBubbles did stays done when only refreshing the list failed, and the refresh is asked for again", async () => {
   const h = await harness();
   h.ingest.fail = "scheduled";
-  const err = await scheduledHandlers.schedule.execute(h.ctx, { kind: "schedule", text: "later", sendAt }).catch((e: unknown) => e);
-  expect(err).toBeInstanceOf(Error);
-  expect((err as Error).name).toBe("Error");
-  expect((err as Error).constructor.name).toBe("UnknownSendError");
-  expect((err as Error).message).toContain("ingest offline");
-  expect(h.bb.scheduledCreates).toHaveLength(1);
+  let asked = 0;
+  h.ctx.commands = new ChatCommands(h.bb, new ContactBook(h.bb), () => { asked++; });
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(await scheduledHandlers.schedule.execute(h.ctx, { kind: "schedule", text: "later", sendAt })).toMatchObject({ kind: "schedule", scheduled: { text: "later" } });
+    expect(await scheduledHandlers.sendScheduledNow.execute(h.ctx, { kind: "sendScheduledNow", bbId: 7 })).toEqual({ kind: "sendScheduledNow", ok: true });
+    expect(asked).toBeGreaterThanOrEqual(2);
+    expect(await scheduledHandlers.cancelScheduled.execute(h.ctx, { kind: "cancelScheduled", bbId: 7 })).toEqual({ kind: "cancelScheduled", ok: true });
+    expect(h.bb.scheduledCreates).toHaveLength(1);
+  } finally { quiet.mockRestore(); }
+});
+
+test("a Send later whose answer was lost is unknown, and the list is refreshed to show whether it was saved", async () => {
+  const h = await harness();
+  let asked = 0;
+  h.ctx.commands = new ChatCommands(h.bb, new ContactBook(h.bb), () => { asked++; });
+  const create = spyOn(h.bb, "createScheduledMessage").mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+  try {
+    const error = await scheduledHandlers.schedule.execute(h.ctx, { kind: "schedule", text: "later", sendAt }).catch((e: unknown) => e);
+    expect((error as Error).constructor.name).toBe("UnknownSendError");
+    expect(asked).toBe(1);
+  } finally { create.mockRestore(); }
 });
 
 test("a scheduled message that already went out, or is going out, is never moved or cancelled by Edit, Cancel, or Send now", async () => {
@@ -156,16 +172,4 @@ test("a scheduled message that already went out, or is going out, is never moved
     expect(h.bb.scheduledDeletes).toEqual([]);
     expect(h.ingest.calls).toEqual([]);
   }
-});
-
-test("cancelScheduled and sendScheduledNow wrap post-mutation mirror failures in UnknownSendError", async () => {
-  const h1 = await harness();
-  h1.ingest.fail = "scheduled";
-  const err1 = await scheduledHandlers.cancelScheduled.execute(h1.ctx, { kind: "cancelScheduled", bbId: 7 }).catch((e: unknown) => e);
-  expect((err1 as Error).constructor.name).toBe("UnknownSendError");
-
-  const h2 = await harness();
-  h2.ingest.fail = "scheduled";
-  const err2 = await scheduledHandlers.sendScheduledNow.execute(h2.ctx, { kind: "sendScheduledNow", bbId: 7 }).catch((e: unknown) => e);
-  expect((err2 as Error).constructor.name).toBe("UnknownSendError");
 });

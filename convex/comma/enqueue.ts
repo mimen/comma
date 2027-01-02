@@ -1,6 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
+import { addressesMatch } from "../../apps/imsg/shared/address";
 import { NOT_SENT_AFTER_MS, NOT_SENT_ERROR, pendingGuid } from "../../apps/imsg/shared/pending-send";
 import { messageService } from "../../apps/imsg/shared/platform-profile";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -9,6 +10,7 @@ import { legacyAiPayload, type CommaOutboxPayload, type CommaRoute } from "../sc
 
 import { sendRoute } from "./conversationIdentity";
 import { laneOf, laneOfRow, wakeLane } from "./lanes";
+import { attachmentName } from "./messageShape";
 import { profileRoute, unsupportedReason } from "./routeSupport";
 
 /**
@@ -31,6 +33,8 @@ export const EXPIRING_KINDS = new Set<CommaOutboxPayload["kind"]>(["send", "send
  */
 const UNKNOWN_CHECK_WINDOW_MS = 3.5 * 60_000;
 export const STILL_CHECKING = "Still checking whether this send went through. Wait a moment before trying again.";
+export const ALREADY_SENT = "This already went out. Check the conversation.";
+export const ALREADY_SCHEDULED = "This is already scheduled. Check Scheduled.";
 
 /** Whether a send whose answer was lost is still being looked for. Sending it again meanwhile could deliver it twice. */
 export const beingChecked = (row: Doc<"comma_outbox">): boolean =>
@@ -41,36 +45,102 @@ async function fileParts(ctx: MutationCtx, files: readonly { storageId: Id<"_sto
   return await Promise.all(files.map(async ({ storageId, filename }) => (await ctx.db.system.get(storageId))?.sha256 ?? filename));
 }
 
-/** What makes a new email or a file the same send as another. */
+/** What makes a command with no bubble to retry from the same send as another of its kind. */
 async function sendParts(ctx: MutationCtx, conversationId: Id<"comma_conversations"> | undefined, payload: CommaOutboxPayload): Promise<string | null> {
   if (payload.kind === "sendEmail") {
     const { accountId, text, email } = payload;
     return JSON.stringify([accountId, text, email.to, email.cc, email.subject, await fileParts(ctx, email.attachments ?? [])]);
   }
   if (payload.kind === "sendAttachment") return JSON.stringify([conversationId, payload.caption ?? "", await fileParts(ctx, [payload, ...(payload.extraFiles ?? [])])]);
+  if (payload.kind === "createChat") return JSON.stringify([[...payload.addresses].sort(), payload.text.trim()]);
+  if (payload.kind === "sendContact") return JSON.stringify([conversationId, payload.name, payload.address, payload.caption ?? ""]);
+  if (payload.kind === "createFaceTimeLink") return JSON.stringify([conversationId]);
+  // The time is left out: the same words picked for another time are still the same message sent twice.
+  if (payload.kind === "schedule") return JSON.stringify([conversationId, payload.text.trim()]);
   return null;
+}
+
+/** How far before its enqueue a send's copy may be dated, for clock skew between Convex and the Mac. */
+const SKEW_MS = 15_000;
+
+/** Whether the conversation holds a message of the user's since `since` with these words, or carrying this file. */
+async function copyIn(ctx: MutationCtx, conversationId: Id<"comma_conversations">, since: number, { text, filename }: { text: string; filename?: string }): Promise<boolean> {
+  const messages = ctx.db.query("comma_messages").withIndex("by_conversation_date", (q) => q.eq("conversationId", conversationId).gte("dateCreated", since));
+  for await (const message of messages) {
+    if (!message.isFromMe || message.sendState || message.retracted || message.isGroupEvent) continue;
+    if (filename === undefined) {
+      if (message.text.trim() === text.trim()) return true;
+      continue;
+    }
+    const files = await ctx.db.query("comma_attachments").withIndex("by_messageGuid", (q) => q.eq("messageGuid", message.guid)).collect();
+    if (files.some((file) => attachmentName(file) === filename)) return true;
+  }
+  return false;
+}
+
+/** Why an iMessage command whose answer was lost must not run again: what it made has since reached Comma. Null when nothing has. */
+async function lostButDone(ctx: MutationCtx, { payload, conversationId, createdAt }: Doc<"comma_outbox">): Promise<string | null> {
+  const since = createdAt - SKEW_MS;
+  if (payload.kind === "createChat") {
+    const recent = ctx.db.query("comma_conversations").withIndex("by_lastMessageAt", (q) => q.gte("lastMessageAt", since));
+    for await (const { _id, platform, participants } of recent) {
+      if ((platform ?? "imessage") !== "imessage" || participants.length !== payload.addresses.length) continue;
+      if (!payload.addresses.every((address) => participants.some((person) => addressesMatch(person.address, address)))) continue;
+      if (await copyIn(ctx, _id, since, payload)) return ALREADY_SENT;
+    }
+    return null;
+  }
+  if (!conversationId) return null;
+  if (payload.kind === "sendAttachment") return await copyIn(ctx, conversationId, since, { text: "", filename: payload.filename }) ? ALREADY_SENT : null;
+  if (payload.kind !== "schedule") return null;
+  const waiting = await ctx.db.query("comma_scheduled").withIndex("by_sendAt", (q) => q.gte("sendAt", since)).collect();
+  if (waiting.some((row) => row.conversationId === conversationId && row.status === "pending" && row._creationTime >= since && row.text.trim() === payload.text.trim())) return ALREADY_SCHEDULED;
+  return await copyIn(ctx, conversationId, since, payload) ? ALREADY_SENT : null;
+}
+
+/**
+ * Send now and Edit on a scheduled iMessage BlueBubbles lost track of while sending it. It may have gone out, so its
+ * copy is looked for first, and the Mini gets time to report one.
+ */
+async function checkInterruptedSchedule(ctx: MutationCtx, payload: CommaOutboxPayload): Promise<void> {
+  if (payload.kind !== "sendScheduledNow" && payload.kind !== "editScheduled") return;
+  const row = await ctx.db.query("comma_scheduled").withIndex("by_bbId", (q) => q.eq("bbId", payload.bbId)).first();
+  if (row?.status !== "interrupted" || !row.conversationId) return;
+  if (await copyIn(ctx, row.conversationId, row.sendAt - SKEW_MS, row)) throw new ConvexError(ALREADY_SENT);
+  if (Date.now() - row.sendAt < UNKNOWN_CHECK_WINDOW_MS) throw new ConvexError(STILL_CHECKING);
 }
 
 const REPEAT_WINDOW_MS = 60 * 60_000;
 
 /**
- * A new email and a file have no bubble to retry from, so the composer sends them again as new commands. When the first
- * one's answer was lost and it has since turned up, this is that send, and the second try is answered with it, once.
- * While it is still being looked for, the second try is refused.
+ * A new email, a new chat, a file, a contact card, a FaceTime link and a Send later have no bubble to retry from, so the
+ * app sends them again as new commands. While the first one's answer is lost and it is still being looked for, the second
+ * try is refused. When Slack or Gmail has since found it, the second try is answered with it, once; an iMessage one that
+ * has turned up in Comma is refused. After that the user may send it again, once per lost answer.
  */
 export async function repeatedSend(ctx: MutationCtx, { clientKey, conversationId, payload }: {
   clientKey: string; conversationId?: Id<"comma_conversations">; payload: CommaOutboxPayload;
 }): Promise<Id<"comma_outbox"> | null> {
-  const lane = payload.kind === "sendEmail" ? "gmail" : payload.kind === "sendAttachment" ? "slack" : null;
-  if (!lane || await ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", clientKey)).unique()) return null;
+  if (await ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", clientKey)).unique()) return null;
+  await checkInterruptedSchedule(ctx, payload);
   const parts = await sendParts(ctx, conversationId, payload);
+  if (parts === null) return null;
+  const platform = payload.kind === "sendEmail" ? "gmail" : (conversationId && (await ctx.db.get(conversationId))?.platform) || "imessage";
+  const { lane } = laneOf(platform, payload);
   const recent = async (status: "unknown" | "sent") => await ctx.db.query("comma_outbox")
     .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", lane).eq("status", status).gt("createdAt", Date.now() - REPEAT_WINDOW_MS)).order("desc")
     .filter((q) => q.eq(q.field("payload.kind"), payload.kind)).take(50);
   for (const row of [...await recent("unknown"), ...await recent("sent")]) {
     const found = row.foundAt !== undefined && (row.retriedAs === undefined || row.retriedAs === clientKey);
-    if ((!found && !beingChecked(row)) || await sendParts(ctx, row.conversationId, row.payload) !== parts) continue;
-    if (!found) throw new ConvexError(STILL_CHECKING);
+    const lost = lane === "imessage" && row.status === "unknown" && row.retriedAs === undefined;
+    if ((!found && !lost && !beingChecked(row)) || await sendParts(ctx, row.conversationId, row.payload) !== parts) continue;
+    if (!found) {
+      const done = lost ? await lostButDone(ctx, row) : null;
+      if (done) throw new ConvexError(done);
+      if (beingChecked(row)) throw new ConvexError(STILL_CHECKING);
+      await ctx.db.patch(row._id, { retriedAs: clientKey });
+      continue;
+    }
     await ctx.db.patch(row._id, { retriedAs: clientKey });
     return row._id;
   }

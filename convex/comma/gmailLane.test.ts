@@ -481,6 +481,23 @@ describe("unknown sends", () => {
     expect(await outbox("n1")).toMatchObject({ status: "unknown" });
   });
 
+  test("a reply can't be discarded for Edit and resend while it is still being looked for, and can once it was not found", async () => {
+    const { t, as, conversationId, outbox } = await connected();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/messages/send")) throw new TypeError("fetch failed");
+      return await google.fetch(input, init);
+    });
+    await as.mutation(api.comma.outbox.enqueue, { clientKey: "r1", conversationId, payload: { kind: "send", text: "See you at 8", email: { to: ["Sam <sam@venue.test>"], cc: [], subject: "Re: Doors" } } });
+    vi.advanceTimersToNextTimer();
+    await t.finishInProgressScheduledFunctions();
+    expect(await outbox("r1")).toMatchObject({ status: "unknown" });
+    const discard = () => as.mutation(api.comma.pendingSends.cancelSend, { clientKey: "r1" });
+    await expect(discard()).rejects.toThrow("Still checking whether this send went through");
+    await settle(t);
+    vi.setSystemTime(Date.now() + 4 * 60_000);
+    expect(await discard()).toBe(true);
+  });
+
   test("a new email can't be sent again while the first one is still being looked for", async () => {
     const { t, as, accountId, outbox } = await connected();
     loseSendAnswer(() => new DOMException("The operation timed out.", "TimeoutError"));

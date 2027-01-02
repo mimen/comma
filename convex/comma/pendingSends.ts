@@ -220,7 +220,8 @@ export async function newestInFlight(ctx: MutationCtx, conversationId: Conversat
 
 /**
  * Removes a send nothing has taken yet, so it never goes out, or discards one that did not go out. False while the
- * executor has it or once it went.
+ * executor has it or once it went. An email whose answer was lost stays until Gmail has been checked for it: Edit and
+ * resend discards it to send it again, and the check needs its row.
  */
 export const cancelSend = mutation({
   args: { clientKey: v.string() },
@@ -230,6 +231,7 @@ export const cancelSend = mutation({
     const row = await sendRow(ctx, clientKey);
     if (!row) return true;
     if (row.status === "claimed" || row.status === "sent") return false;
+    if (row.payload.kind === "send" && row.payload.email && beingChecked(row)) throw new ConvexError(STILL_CHECKING);
     // Read the pending row before deleting the outbox row, because pendingRow resolves its route from the outbox row.
     const pending = await pendingRow(ctx, clientKey);
     await ctx.db.delete(row._id);

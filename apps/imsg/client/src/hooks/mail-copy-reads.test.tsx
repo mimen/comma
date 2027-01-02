@@ -351,7 +351,7 @@ describe("an email thread over the device copy", () => {
       const answers: { resolve: () => void; reject: (error: Error) => void }[] = [];
       const send = mailSendActionsVia({ mutation: () => new Promise((resolve, reject) => { answers.push({ resolve: () => resolve(undefined as never), reject }); }) });
       let refused = false;
-      let retried!: Promise<void>;
+      let retried!: Promise<unknown>;
       await act(async () => {
         void send.cancel("k-1").catch(() => { refused = true; });
         retried = send.retry("k-2", "k-3");

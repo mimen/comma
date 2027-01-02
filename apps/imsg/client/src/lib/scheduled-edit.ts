@@ -8,8 +8,9 @@ export function scheduledStatusLabel(status: ScheduledMessageStatus): string {
       return "Sending…";
     case "complete":
       return "Sent";
-    case "failed":
     case "interrupted":
+      return "Not sure it sent";
+    case "failed":
     case "expired":
       return "Not sent";
   }

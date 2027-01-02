@@ -16,7 +16,7 @@ test("day titles read relative to now", () => {
   expect(scheduledDayTitle(at(12, 9), NOW)).toBe("Oct 12");
 });
 
-test("not-sent items lead, the queue groups by day in time order, sent items trail", () => {
+test("items that may have sent lead, then not-sent ones, the queue groups by day in time order, sent items trail", () => {
   const groups = groupScheduled([
     item(1, at(3, 17)),
     item(2, at(1, 9), "failed"),
@@ -24,8 +24,10 @@ test("not-sent items lead, the queue groups by day in time order, sent items tra
     item(4, at(3, 9)),
     item(5, at(1, 7), "complete"),
     item(6, at(1, 8), "expired"),
+    item(7, at(1, 10), "interrupted"),
   ], NOW);
   expect(groups.map((g) => [g.title, g.items.map((i) => i.bbId)])).toEqual([
+    ["Not sure it sent", [7]],
     ["Not sent", [6, 2]],
     ["Tomorrow", [3]],
     ["Saturday", [4, 1]],

@@ -89,6 +89,8 @@ type Thread = ConvexConversation;
 type Email = ConvexMessage;
 /** Who a reply that did not go out was to, its subject and its files. */
 type UnsentEmail = NonNullable<FunctionReturnType<typeof commaApi.outboxStatusFor>[number]["email"]>;
+/** Opens that reply again, and says whether it did. */
+type EditResend = (email: UnsentEmail | undefined, takeFirst?: () => Promise<boolean>) => Promise<boolean>;
 
 const accountsApi = anyApi.comma.accounts as unknown as typeof convexApi.comma.accounts;
 const LENSES: readonly { key: MailLens; label: string }[] = [{ key: "people", label: "People" }, { key: "all", label: "All inbox" }];
@@ -528,8 +530,12 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
   };
   const writtenRef = useRef(false);
   const [resends, setResends] = useState(0);
-  /** Opens a reply that did not go out with what it said, and to whom. False leaves it where it is: a reply being written is not replaced. */
-  const editResend = (message: Email, email?: UnsentEmail): boolean => {
+  /**
+   * Opens a reply that did not go out with what it said, and to whom. False leaves it where it is: a reply being written
+   * is not replaced. One that may have gone out opens only after `takeFirst`, which Convex refuses while Gmail is being
+   * checked for it, so its words are never open to send while the first may still turn up.
+   */
+  const editResend = async (message: Email, email?: UnsentEmail, takeFirst?: () => Promise<boolean>): Promise<boolean> => {
     // A forward opens over a reply that was kept, so that one comes back on screen rather than being written over.
     const kept = composing && composing.mode !== "forward" ? null : keptReply(conversationId);
     const writing = composing !== null && writtenRef.current;
@@ -538,9 +544,15 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
       showToast("Send or discard the open reply first.");
       return false;
     }
+    const source = messages.find((m) => m.guid === message.replyToGuid) ?? replyTarget;
+    if (!source || !sourceOf(source)) return false;
+    if (takeFirst && !await takeFirst()) {
+      showToast("This already went out.");
+      return false;
+    }
     const [to, cc] = [email?.to ?? [], email?.cc ?? []].map((list) => list.flatMap(parseTyped)) as [MailAddress[], MailAddress[]];
-    if (!compose(to.length + cc.length > 1 ? "replyAll" : "reply", messages.find((m) => m.guid === message.replyToGuid) ?? replyTarget,
-      { text: message.text, unsaved: true, ...(email ? { to, cc, subject: email.subject, files: email.files } : {}) })) return false;
+    compose(to.length + cc.length > 1 ? "replyAll" : "reply", source,
+      { text: message.text, unsaved: true, ...(email ? { to, cc, subject: email.subject, files: email.files } : {}) });
     setResends((count) => count + 1);
     return true;
   };
@@ -625,7 +637,7 @@ export function EmailReader({ conversationId, subject, regularSenders: listed, p
             onToggle={() => setToggled((current) => new Map(current).set(message._id, !isOpen(message._id)))}
             onLayout={message._id === initial.target ? land : undefined}
             onCompose={message.gmail && !pendingClientKey(message.guid) ? (mode) => compose(mode, message) : undefined}
-            onEditResend={pendingClientKey(message.guid) ? (email) => editResend(message, email) : undefined}
+            onEditResend={pendingClientKey(message.guid) ? (email, takeFirst) => editResend(message, email, takeFirst) : undefined}
           />
         ))}
       </ScrollView>
@@ -674,7 +686,7 @@ function EmailCard({ message, open, latest, imagesByDefault, onToggle, onLayout,
   /** Reply, reply all or forward this message; absent while it is still sending. */
   onCompose?: (mode: CardAction) => void;
   /** A reply of the user's that did not go out: opens the composer with what was written, and says whether it did. */
-  onEditResend?: (email?: UnsentEmail) => boolean;
+  onEditResend?: EditResend;
 }): JSX.Element {
   const theme = useTheme();
   const [asked, setAsked] = useState(false);
@@ -854,7 +866,7 @@ function useInlineImages(attachments: readonly Attachment[]): Readonly<Record<st
  * Where an email that has not landed stands, and what to do with one that did not go out: Retry, Edit and resend, or
  * Discard. An unknown outcome is never offered for a Retry; it may have gone.
  */
-function SendState({ clientKey, state, onEdit }: { clientKey: string; state: NonNullable<Email["sendState"]>; onEdit?: (email?: UnsentEmail) => boolean }): JSX.Element {
+function SendState({ clientKey, state, onEdit }: { clientKey: string; state: NonNullable<Email["sendState"]>; onEdit?: EditResend }): JSX.Element {
   const theme = useTheme();
   const stranded = state === "failed" || state === "notSent";
   const rows = useQuery(commaApi.outboxStatusFor, stranded ? { clientKeys: [clientKey] } : "skip");
@@ -866,10 +878,15 @@ function SendState({ clientKey, state, onEdit }: { clientKey: string; state: Non
   const run = (change: (client: typeof import("@/lib/identity")["convexClient"]) => Promise<unknown>, fallback: string) =>
     void import("@/lib/identity").then(({ convexClient }) => change(convexClient)).catch((error: unknown) => showToast(messagingCommandError(error, fallback)));
   const discard = () => run((client) => mailSendActionsVia(client).cancel(clientKey), "Couldn't discard it.");
+  const edit = (open: EditResend) => run(async (client) => {
+    const take = () => mailSendActionsVia(client).cancel(clientKey);
+    if (row?.status === "unknown") await open(row.email, take);
+    else if (await open(row?.email)) await take();
+  }, "Couldn't open it again.");
   const actions = !stranded ? [] : [
     ...(row?.status === "unknown" ? [] : [{ label: "Retry", onPress: () => run((client) => mailSendActionsVia(client).retry(clientKey, `send-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`), "Couldn't send it again.") }]),
     // Editing takes the failed email away, so it waits until what it carried is known.
-    ...(onEdit && rows ? [{ label: "Edit and resend", onPress: () => { if (onEdit(row?.email)) discard(); } }] : []),
+    ...(onEdit && rows ? [{ label: "Edit and resend", onPress: () => edit(onEdit) }] : []),
     { label: "Discard", onPress: discard },
   ];
   return (

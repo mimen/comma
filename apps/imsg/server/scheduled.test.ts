@@ -41,6 +41,9 @@ describe("BlueBubbles schedule mapping", () => {
   test("distinguishes failed and expired errors", () => {
     expect(normalizeScheduledStatus("error", "Message expired before it could be sent")).toBe("expired");
     expect(normalizeScheduledStatus("error", "Messages helper disconnected")).toBe("failed");
+    for (const lost of ["Error: Message send timeout", "Error: Failed to send message! Message not found in database after 60 seconds!"]) {
+      expect(normalizeScheduledStatus("error", lost)).toBe("interrupted");
+    }
     expect(normalizeScheduledStatus("pending", null)).toBe("pending");
     expect(normalizeScheduledStatus(undefined, null)).toBe("pending");
   });

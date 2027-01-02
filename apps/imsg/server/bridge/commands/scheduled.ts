@@ -17,11 +17,16 @@ async function scheduledTarget(ctx: IMessageContext, id: number): Promise<BBSche
   return scheduled;
 }
 
+/**
+ * BlueBubbles has already done it, so a list that could not be refreshed does not put the outcome in doubt: called
+ * unknown, a saved Send later came back to the composer and went out twice. The mirror retries the refresh.
+ */
 async function publishAfterEffect(ctx: IMessageContext, label: string): Promise<void> {
   try {
     await publishScheduled(ctx.commands.bb, ctx.writer.deps.ingest);
   } catch (error) {
-    throw new UnknownSendError(`${label}, but mirror failed: ${error instanceof Error ? error.message : String(error)}`);
+    console.error(`comma bridge scheduled: ${label}, but the list was not refreshed: ${String(error)}`);
+    ctx.commands.scheduledChanged();
   }
 }
 

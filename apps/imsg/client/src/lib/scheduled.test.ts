@@ -37,7 +37,7 @@ describe("formatScheduledWhen", () => {
 
 test("formats normalized BlueBubbles schedule statuses", () => {
   expect(scheduledStatusLabel("pending")).toBe("Scheduled");
-  expect(scheduledStatusLabel("interrupted")).toBe("Not sent");
+  expect(scheduledStatusLabel("interrupted")).toBe("Not sure it sent");
   expect(scheduledStatusLabel("expired")).toBe("Not sent");
 });
 
