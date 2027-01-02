@@ -11,7 +11,7 @@ import {
 import { settleDraftChat } from "./agent";
 import { sameSecret } from "./bridgeAuth";
 import { internalMutation, mutation } from "./changeLog";
-import { enqueueCommand, repeatedSend } from "./enqueue";
+import { assertNoActiveCreateChat, enqueueCommand, repeatedSend } from "./enqueue";
 import { laneOf, laneOfRow, laneSpec, wakeLane } from "./lanes";
 import { claimPendingSend, completePendingSend, expireIfStale, strandPendingSend } from "./pendingSends";
 import { readConversation, setConversationFlag, settleConversation, unsettleConversation } from "./triage";
@@ -95,6 +95,10 @@ export const enqueue = mutation({
     await assertAllowed(ctx);
     const { conversationId, payload, pendingDraftId } = args;
     if (conversationId && isTriage(payload)) return await applyTriage(ctx, args.clientKey, conversationId, payload);
+    if (payload.kind === "createChat") {
+      const existing = await ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", args.clientKey)).unique();
+      if (!existing) await assertNoActiveCreateChat(ctx, payload.addresses, { draftOnly: !pendingDraftId });
+    }
     const repeated = await repeatedSend(ctx, args);
     const { id, created } = repeated ? { id: repeated, created: true } : await enqueueCommand(ctx, args);
     if (!created) return id;

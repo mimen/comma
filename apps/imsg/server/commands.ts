@@ -20,7 +20,7 @@ export class UnknownSendError extends Error {}
 
 export class ChatCommands {
   constructor(readonly bb: BlueBubbles, readonly names: NameSource,
-    private scheduledChanged: () => void = () => {}) {}
+    readonly scheduledChanged: () => void = () => {}) {}
 
   async send(chatGuid: string, body: { text: string; replyToGuid?: string; replyToPart?: number; mentions?: MentionAnnotation[] }, clientKey?: string) {
     const textError = outboundTextError(body.text);
@@ -197,11 +197,14 @@ export class ChatCommands {
     if (!body.chatGuid || !body.text?.trim() || !Number.isFinite(body.sendAt) || body.sendAt <= Date.now()) {
       return failure("chatGuid, text, and a future sendAt are required", 400);
     }
-    const result = checked(await this.sideEffect(() => (id === undefined
-      ? this.bb.createScheduledMessage(body.chatGuid, body.text.trim(), body.sendAt)
-      : this.bb.updateScheduledMessage(id, body.chatGuid, body.text.trim(), body.sendAt))));
-    if (result.ok) this.scheduledChanged();
-    return result;
+    try {
+      return checked(await this.sideEffect(() => (id === undefined
+        ? this.bb.createScheduledMessage(body.chatGuid, body.text.trim(), body.sendAt)
+        : this.bb.updateScheduledMessage(id, body.chatGuid, body.text.trim(), body.sendAt))));
+    } finally {
+      // Also when the answer was lost: the list then shows whether BlueBubbles saved it.
+      this.scheduledChanged();
+    }
   }
 
   async cancelScheduled(id: number) {

@@ -26,7 +26,7 @@ import { api } from "@/lib/api";
 import { conversationRoute } from "@shared/imessage";
 import { INPUT_BORDER_W, INPUT_PADDING_H, MIRROR_INSET_H } from "@/lib/composer-metrics";
 import { setTyping as sendTyping } from "@/lib/presence-api";
-import { messagingCommandError } from "@/lib/messaging-api";
+import { messagingCommandError, scheduleCommandError } from "@/lib/messaging-api";
 import { UnknownCommandError } from "@/lib/command-results";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { checkConnection, draftBubble, pendingSends, SendCancelledError } from "@/lib/pending-sends";
@@ -988,7 +988,7 @@ ${url}` : url;
             setText(restore.text);
             setMentions(restore.mentions);
             setDraft(conversationId, restore.text);
-            showToast(messagingCommandError(error, "Couldn't schedule the message. Try again."));
+            showToast(scheduleCommandError(error, "Couldn't schedule the message. Try again."));
           });
           clearText();
           setDraft(conversationId, "");
@@ -1222,7 +1222,7 @@ ${url}` : url;
             setText(restore.text);
             setMentions(restore.mentions);
             setDraft(conversationId, restore.text);
-            showToast(messagingCommandError(error, "Couldn't schedule the message. Try again."));
+            showToast(scheduleCommandError(error, "Couldn't schedule the message. Try again."));
           });
         }}
       />

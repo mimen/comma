@@ -713,6 +713,15 @@ describe("what became of a draft", () => {
     expect(await send({ attempt: 2 })).toEqual({ status: "queued" });
   });
 
+  test("an old error code on a text that arrived is not a failure, and T3 can't send it again", async () => {
+    const { send, status, settle, message } = await drafted();
+    await send();
+    await settle("k", { status: "sent", resultGuid: "real" });
+    await message(300, { guid: "real", dateDelivered: 400, imessage: { chatGuid: "iMessage;-;+14155550142", service: "iMessage", error: 22, isAssociatedMessage: false } });
+    expect(await status()).toMatchObject({ delivery: { state: "delivered", at: 400, attempt: 1 } });
+    expect(await send({ attempt: 2 })).toMatchObject({ status: "existing", delivery: { state: "delivered" } });
+  });
+
   test("a send already retried in Comma is not sent again from T3", async () => {
     const { t, send, status, settle, outbox } = await drafted();
     await send();

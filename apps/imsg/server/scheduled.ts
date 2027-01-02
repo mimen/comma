@@ -1,4 +1,5 @@
 import type { BBScheduledMessage, BBScheduledMessageRequest } from "./bb-types";
+import { HANDED_OVER } from "./bluebubbles";
 import type { ScheduledMessage, ScheduledMessageStatus } from "../shared/types";
 
 function epochMs(value: number | string | null | undefined): number | null {
@@ -10,6 +11,7 @@ function epochMs(value: number | string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** `interrupted` is a message BlueBubbles lost track of while sending it: it may have gone out. `failed` and `expired` did not. */
 export function normalizeScheduledStatus(
   status: BBScheduledMessage["status"],
   error: string | null,
@@ -18,7 +20,7 @@ export function normalizeScheduledStatus(
   if (status !== "error") return status;
   const detail = (error ?? "").toLowerCase();
   if (detail.includes("expired")) return "expired";
-  if (detail.includes("restarted") || detail.includes("interrupted")) return "interrupted";
+  if (detail.includes("restarted") || detail.includes("interrupted") || HANDED_OVER.test(error ?? "")) return "interrupted";
   return "failed";
 }
 

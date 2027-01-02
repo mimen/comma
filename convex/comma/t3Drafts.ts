@@ -411,6 +411,7 @@ async function retryFailed(
   parts: Part[],
   text: string,
   subject?: string,
+  draftId?: Id<"comma_drafts">,
 ): Promise<Id<"comma_conversations"> | undefined> {
   const words = text.trim();
   let resolvedConversationId = conversationId;
@@ -433,9 +434,11 @@ async function retryFailed(
         });
         continue;
       }
+      const pendingDraftId = row.pendingDraftId ?? draftId;
       await enqueueCommand(ctx, {
         clientKey: partKey(clientKey, part, attempt + 1),
         payload: { kind: "createChat", addresses: payload.addresses, text: words, service: payload.service ?? "auto" },
+        ...(pendingDraftId ? { pendingDraftId } : {}),
       });
       continue;
     }
@@ -520,7 +523,7 @@ export const send = internalMutation({
       }
     }
     if (!draft) {
-      const retriedConvId = await retryFailed(ctx, realConversation?._id, clientKey, parts, text, subject);
+      const retriedConvId = await retryFailed(ctx, realConversation?._id, clientKey, parts, text, subject, draftId);
       return { status: "queued" as const, ...(retriedConvId ? promotionFields(retriedConvId, conversationId) : promoted) };
     }
     if (!realConversation) {
@@ -531,6 +534,7 @@ export const send = internalMutation({
       await enqueueCommand(ctx, {
         clientKey: partKey(clientKey, 0),
         payload: { kind: "createChat", addresses: [target.address], text: words, service: "auto" },
+        pendingDraftId: draft._id,
       });
       await ctx.db.delete(draft._id);
       return { status: "queued" as const };

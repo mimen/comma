@@ -10,8 +10,8 @@ import { useTypeRamp } from "@/hooks/use-type";
 import { chatGuidRoute } from "@shared/imessage";
 import { PROFILES, platformBadge } from "@shared/platform-profile";
 import type { ScheduledItem } from "@/lib/scheduled";
-import { groupScheduled, isNotSent } from "@/lib/scheduled-groups";
-import { convexReason } from "@/lib/messaging-api";
+import { groupScheduled, isNotSent, mayHaveSent } from "@/lib/scheduled-groups";
+import { scheduleCommandError } from "@/lib/messaging-api";
 import { groupSize } from "@/lib/format";
 import { showToast } from "@/lib/toast";
 import { ChatAvatar, PersonAvatar } from "./avatar";
@@ -25,12 +25,10 @@ export interface ScheduledContentProps {
   onClose?: () => void;
 }
 
-const failure = (error: unknown, fallback: string): string => convexReason(error) ?? fallback;
-
 const timeOf = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 /**
- * The scheduled-message queue: "Not sent" first as fixable cards, then the
+ * The scheduled-message queue: "Not sure it sent" and "Not sent" first as fixable cards, then the
  * pending queue grouped by day. Follows the shared-content contract
  * (showHeader/onClose) so this one component serves both the mobile
  * /scheduled modal and the desktop right pane.
@@ -66,9 +64,9 @@ export function ScheduledContent({ showHeader = false, onClose }: ScheduledConte
 
   const actions = {
     edit: (item: ScheduledItem) => setEditing(item),
-    cancel: (item: ScheduledItem) => void cancel(item).catch((error: unknown) => showToast(failure(error, "Couldn't cancel the scheduled message."))),
+    cancel: (item: ScheduledItem) => void cancel(item).catch((error: unknown) => showToast(scheduleCommandError(error, "Couldn't cancel the scheduled message."))),
     sendNow: (item: ScheduledItem) =>
-      void sendNow(item).then(() => showToast("Sent now")).catch((error: unknown) => showToast(failure(error, "Couldn't send the scheduled message. Try again."))),
+      void sendNow(item).then(() => showToast("Sent now")).catch((error: unknown) => showToast(scheduleCommandError(error, "Couldn't send the scheduled message. Try again."))),
   };
 
   return (
@@ -84,7 +82,7 @@ export function ScheduledContent({ showHeader = false, onClose }: ScheduledConte
           const target = editing;
           if (!target) return;
           setEditing(null);
-          void edit(target, text, sendAt).catch((error: unknown) => showToast(failure(error, "Couldn't save this scheduled message.")));
+          void edit(target, text, sendAt).catch((error: unknown) => showToast(scheduleCommandError(error, "Couldn't save this scheduled message.")));
         }}
       />
       {loading ? (
@@ -126,7 +124,8 @@ function ScheduledRow({
   const type = useTypeRamp();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const failed = isNotSent(item.status);
+  const unsure = mayHaveSent(item.status);
+  const failed = unsure || isNotSent(item.status);
   const editable = item.status === "pending" || failed;
   const service = item.platform === "imessage" ? platformBadge(chatGuidRoute(item.chatGuid ?? "")).label : PROFILES[item.platform].name;
   const meta = failed
@@ -188,7 +187,7 @@ function ScheduledRow({
         {failed && (
           <View style={styles.error}>
             <Ionicons name="alert-circle-outline" size={15} color={theme.destructive} />
-            <Text style={[styles.errorText, { color: theme.destructive }]}>{`Not sent.${item.error ? ` ${item.error}` : ""}`}</Text>
+            <Text style={[styles.errorText, { color: theme.destructive }]}>{unsure ? "This may have gone out. Check the conversation before sending it again." : `Not sent.${item.error ? ` ${item.error}` : ""}`}</Text>
           </View>
         )}
         {failed && !roomy && <View style={[styles.buttons, styles.buttonsBelow]}>{failedButtons}</View>}
@@ -249,7 +248,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: "row", gap: 6 },
   button: { alignItems: "center", borderRadius: 8, flexDirection: "row", gap: 6, height: 30, paddingHorizontal: 12 },
   buttonText: { fontSize: 12.5, fontWeight: "600" },
-  buttonsBelow: { marginTop: 10 },
+  buttonsBelow: { flexWrap: "wrap", marginTop: 10 },
   inlineActions: { flexDirection: "row", gap: 2, marginLeft: -6, marginTop: 6 },
   floating: { borderRadius: 8, borderWidth: 1, flexDirection: "row", gap: 2, padding: 2, position: "absolute", right: 8, top: 8 },
   quietAction: { alignItems: "center", borderRadius: 6, height: 26, justifyContent: "center", minWidth: 26, paddingHorizontal: 6 },

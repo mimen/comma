@@ -5,7 +5,7 @@ import type { ConversationId } from "@shared/types";
 import type { CommandReceipt, CommandResult } from "./command-results";
 import { UnknownCommandError } from "./command-results";
 import { runCommandVia, type ResultCommandClient, type CommandPayload } from "./convex-commands";
-import { createMessagingApi, messagingCommandError } from "./messaging-api";
+import { createMessagingApi, messagingCommandError, scheduleCommandError } from "./messaging-api";
 
 const message = { guid: "message", chatGuid: "chat", text: "sent", dateCreated: 1, dateRead: null, dateDelivered: null,
   isFromMe: true, service: "iMessage" as const, sender: null, attachments: [], mentions: [], special: null,
@@ -92,6 +92,8 @@ test("failed and unknown results never acknowledge a send, navigate, or report s
       catch (error) {
         expect(messagingCommandError(error, "Existing failure toast")).toBe(status === "unknown"
           ? "Not sure this went through. Check the conversation before trying again." : "Existing failure toast");
+        expect(scheduleCommandError(error, "Existing failure toast")).toBe(status === "unknown"
+          ? "Not sure this went through. Check Scheduled before trying again." : "Existing failure toast");
         if (status === "unknown") expect(error).toBeInstanceOf(UnknownCommandError);
       }
     }

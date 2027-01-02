@@ -9,7 +9,7 @@ import type { CommandResult, CommaPendingSendState } from "../schema/comma/valid
 import { internalMutation, mutation } from "./changeLog";
 import { findMessage } from "./conversationLookup";
 import { beingChecked, enqueueCommand, EXPIRING_KINDS, STILL_CHECKING } from "./enqueue";
-import { FLAT_MESSAGE_UNSET, isPreviewable, messageImessage, scopeOf } from "./messageShape";
+import { FLAT_MESSAGE_UNSET, couldNotDeliver, isPreviewable, messageImessage, scopeOf } from "./messageShape";
 import { carryRetractedAnchor, carryTempAnchor, refreshMentionAnchor } from "./triage";
 
 /**
@@ -192,8 +192,8 @@ export async function landLostImessage(ctx: MutationCtx, { clientKey }: Pick<Doc
   }
 }
 
-type Copy = Pick<Doc<"comma_messages">, "conversationId" | "dateCreated" | "isFromMe" | "clientKey" | "sendState" | "retracted" | "isGroupEvent" | "text" | "imessage">;
-const isUnkeyedCopy = (message: Copy): boolean => message.isFromMe && !message.clientKey && isPreviewable(message) && !message.imessage?.error;
+type Copy = Pick<Doc<"comma_messages">, "conversationId" | "dateCreated" | "isFromMe" | "clientKey" | "sendState" | "retracted" | "isGroupEvent" | "text" | "imessage" | "dateDelivered" | "dateRead">;
+const isUnkeyedCopy = (message: Copy): boolean => message.isFromMe && !message.clientKey && isPreviewable(message) && !couldNotDeliver(message);
 
 /** A message of the user's the Mac reports without a key: a send in its conversation whose outcome is unknown may be it. */
 export async function landUnkeyedCopy(ctx: MutationCtx, message: Copy): Promise<void> {
@@ -220,7 +220,8 @@ export async function newestInFlight(ctx: MutationCtx, conversationId: Conversat
 
 /**
  * Removes a send nothing has taken yet, so it never goes out, or discards one that did not go out. False while the
- * executor has it or once it went.
+ * executor has it or once it went. An email whose answer was lost stays until Gmail has been checked for it: Edit and
+ * resend discards it to send it again, and the check needs its row.
  */
 export const cancelSend = mutation({
   args: { clientKey: v.string() },
@@ -230,6 +231,7 @@ export const cancelSend = mutation({
     const row = await sendRow(ctx, clientKey);
     if (!row) return true;
     if (row.status === "claimed" || row.status === "sent") return false;
+    if (row.payload.kind === "send" && row.payload.email && beingChecked(row)) throw new ConvexError(STILL_CHECKING);
     // Read the pending row before deleting the outbox row, because pendingRow resolves its route from the outbox row.
     const pending = await pendingRow(ctx, clientKey);
     await ctx.db.delete(row._id);

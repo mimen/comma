@@ -148,7 +148,7 @@ export interface BlueBubbles {
  */
 const SLOW_SEND_TIMEOUT_MS = 120_000;
 /** BlueBubbles' errors for a send Messages took and BlueBubbles then didn't see in time. It may have been delivered. */
-const HANDED_OVER = /not found (?:in database )?after \d+ seconds|Message send timeout|Failed to create new chat! Chat not found/;
+export const HANDED_OVER = /not found (?:in database )?after \d+ seconds|Message send timeout|Failed to create new chat! Chat not found/;
 /** A FaceTime link is made first and then texted under the default limit, so both fit in the time of one slow send. */
 const FACETIME_LINK_TIMEOUT_MS = 90_000;
 

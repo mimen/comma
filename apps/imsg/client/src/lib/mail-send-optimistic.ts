@@ -63,10 +63,10 @@ const setActs = (next: Acts) => {
   for (const run of actListeners) run();
 };
 
-async function shownWhile<T>(clientKey: string, act: "cancel" | "retry", run: () => Promise<T>): Promise<void> {
+async function shownWhile<T>(clientKey: string, act: "cancel" | "retry", run: () => Promise<T>): Promise<T> {
   setActs(new Map(acts).set(clientKey, act));
   try {
-    await run();
+    return await run();
   } finally {
     const next = new Map(acts);
     next.delete(clientKey);
@@ -90,9 +90,10 @@ export function applyMailSendActs<Row extends { guid: string; sendState?: SendSt
 
 export function mailSendActionsVia(client: MailSendClient) {
   return {
-    cancel: (clientKey: string): Promise<void> =>
+    /** False when it went out after all, so there is nothing to discard. */
+    cancel: (clientKey: string): Promise<boolean> =>
       shownWhile(clientKey, "cancel", () => client.mutation(pendingSendsApi.cancelSend, { clientKey }, { optimisticUpdate: optimisticMailSend.cancel })),
-    retry: (clientKey: string, retryKey: string): Promise<void> =>
+    retry: (clientKey: string, retryKey: string): Promise<unknown> =>
       shownWhile(clientKey, "retry", () => client.mutation(pendingSendsApi.retrySend, { clientKey, retryKey, clientSentAt: Date.now() }, { optimisticUpdate: optimisticMailSend.retry })),
   };
 }

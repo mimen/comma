@@ -86,11 +86,13 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
   const received = { _id: "1", guid: "m1", isFromMe: false, sender: sam, text: "Load in at 6?", dateCreated: 1, attachments: [], gmail: { from: sam, to: [], cc: [] } };
   const failed = { _id: "2", guid: "temp-lost", isFromMe: true, sender: null, text: "Six works.", dateCreated: 2, attachments: [], replyToGuid: "m1", sendState: "failed", gmail: { from: { address: "me@example.com", name: null }, to: [sam], cc: [] } };
   const discarded: unknown[] = [];
+  /** What Convex answers a discard. */
+  let answer: () => Promise<boolean>;
   let unsent: object | null = null;
   /** What the server answers about the failed email: undefined while it loads. */
   let outbox: () => object[] | undefined;
   const failedRow = () => [{ status: "failed", error: "offline", ...(unsent ? { email: unsent } : {}) }];
-  mock.module("@/lib/identity", () => ({ convexClient: { mutation: async (_ref: unknown, args: unknown) => { discarded.push(args); } } }));
+  mock.module("@/lib/identity", () => ({ convexClient: { mutation: async (_ref: unknown, args: unknown) => { discarded.push(args); return await answer(); } } }));
   const messages = [received, failed];
   mock.module("convex/react", () => ({
     useConvexAuth: () => ({ isAuthenticated: true }),
@@ -132,6 +134,7 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
     discarded.length = 0;
     toasts.length = 0;
     unsent = null;
+    answer = async () => true;
     outbox = failedRow;
   });
 
@@ -188,6 +191,22 @@ if (process.env.COMMA_MAIL_WORKSPACE_CHILD !== "1") {
       await open();
       await press("Edit and resend");
       expect(body()).toBe("Six works.");
+    });
+
+    test(`${os}: a reply that may have gone out opens again only once Convex has let it go`, async () => {
+      platform = os;
+      outbox = () => [{ status: "unknown" }];
+      await open();
+      answer = async () => { throw Object.assign(new Error("refused"), { data: "Still checking" }); };
+      await press("Edit and resend");
+      expect([body(), toasts.length]).toEqual([undefined, 1]);
+      answer = async () => false;
+      await press("Edit and resend");
+      expect([body(), toasts.length]).toEqual([undefined, 2]);
+      answer = async () => true;
+      await press("Edit and resend");
+      expect([body(), toasts.length]).toEqual(["Six works.", 2]);
+      expect(discarded).toHaveLength(3);
     });
 
     test(`${os}: a half-written reply kept under a forward comes back instead of being replaced`, async () => {
