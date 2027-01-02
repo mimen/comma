@@ -432,6 +432,21 @@ describe("a search beside what the copy has yet to take in", () => {
     expect(copy.fromServer).toEqual([]);
   });
 
+  test("an open search is asked again once the copy has taken in a deletion, once for a burst, and not after it closed", async () => {
+    const copy = besideAChange();
+    let shown = (await copy.search()).hits.length;
+    let again = 0;
+    const stop = onSearchOutdated(() => { again++; void copy.search().then(({ hits }) => { shown = hits.length; }); });
+    copy.unsend();
+    for (let i = 0; i < 5; i++) copy.takeIn();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect({ again, shown, fromServer: copy.fromServer }).toEqual({ again: 1, shown: 0, fromServer: [] });
+    copy.takeIn();
+    stop();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(again).toBe(1);
+  });
+
   test("a copy that doesn't take it in is not waited for: the server is asked", async () => {
     const copy = besideAChange();
     copy.unsend();

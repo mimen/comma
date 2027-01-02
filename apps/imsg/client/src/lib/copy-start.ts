@@ -111,23 +111,44 @@ export async function askCopy(question: Question, waits: boolean, inTurn: (ask: 
 /** Runs `listener` on every change of what `copyIsBehind` reads from the copy. */
 export const onCopyState = subscribeState;
 
+/** A busy second brings many changes, and an open search is asked again once for all of them. */
+const SEARCH_AGAIN_MS = 300;
+
 /**
- * Runs `again` whenever a search has a better answer than the one it got: the copy was behind and has caught up, so a
- * message may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the
- * server may be out of reach. Searches are asked once, not followed, so without this one typed after a night asleep keeps
- * its old answer. Returns a function that stops it. It is here because the list needs it from the start, while the
+ * Runs `again` whenever a search has a better answer than the one it got: the copy has taken something in, so a message
+ * may be gone and another new, it has been set aside for the server's answers, or it is ready only now, and the server may
+ * be out of reach. Searches are asked once, not followed, so without this an open one keeps a message deleted since. Returns a function that stops it. It is here because the list needs it from the start, while the
  * searches themselves load with the screens that ask them.
  */
 export function onSearchOutdated(again: () => void): () => void {
   let ready = isCopyReady();
   let behind = ready && !isCopyCaughtUp();
-  return subscribeState(() => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const taken = () => {
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      if (isCopyReady() && isCopyCaughtUp()) again();
+    }, SEARCH_AGAIN_MS);
+  };
+  let link = getCopyLink();
+  let stopLink = link?.onStatus(taken);
+  const stopState = subscribeState(() => {
+    if (link !== getCopyLink()) {
+      stopLink?.();
+      link = getCopyLink();
+      stopLink = link?.onStatus(taken);
+    }
     const was = ready;
     ready = isCopyReady();
     const wasBehind = behind;
     behind = ready && !isCopyCaughtUp();
     if (was !== ready || (wasBehind && !behind)) again();
   });
+  return () => {
+    clearTimeout(timer);
+    stopLink?.();
+    stopState();
+  };
 }
 
 /** Every query has the server's answer as of now. The browser can know of a lost network before the connection does. */

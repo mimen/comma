@@ -209,7 +209,8 @@ describe("preview port lock cleanup", () => {
         root,
         "9003",
         branchHash,
-        "1",
+        // Not one second: a lock taken just before the turn of a second would count as stale right after it.
+        "3600",
       ], { stdout: "ignore", stderr: "ignore" });
       const first = launch("111111111111");
       const second = launch("222222222222");
