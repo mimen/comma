@@ -291,6 +291,12 @@ export class FakeBlueBubbles implements BlueBubbles {
     return Promise.resolve({ ok: false, error: "not implemented in fake" });
   }
 
+  readonly unavailableIMessage = new Set<string>();
+
+  checkIMessageAvailability(address: string): Promise<Result<boolean>> {
+    return Promise.resolve({ ok: true, value: !this.unavailableIMessage.has(address.trim().toLowerCase()) });
+  }
+
   async createChat(
     addresses: string[],
     message: string,

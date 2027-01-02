@@ -115,6 +115,7 @@ export interface BlueBubbles {
   unsend(messageGuid: string, partIndex?: number): Promise<Result<unknown>>;
   edit(messageGuid: string, editedMessage: string, partIndex?: number): Promise<Result<BBMessage>>;
   createChat(addresses: string[], message: string, service?: "iMessage" | "SMS"): Promise<Result<BBChat>>;
+  checkIMessageAvailability(address: string): Promise<Result<boolean>>;
   sendAudio(chatGuid: string, filename: string, bytes: Uint8Array): Promise<Result<BBMessage>>;
   sendAttachmentWithCaption(
     chatGuid: string,
@@ -557,6 +558,15 @@ export class BlueBubblesClient implements BlueBubbles {
       backwardsCompatibilityMessage: `Edited: ${editedMessage}`,
       partIndex,
     });
+  }
+
+  async checkIMessageAvailability(address: string): Promise<Result<boolean>> {
+    const result = await this.get<{ available?: boolean }>("/api/v1/handle/availability/imessage", { address }, 10_000);
+    if (!result.ok) return result;
+    if (typeof result.value?.available !== "boolean") {
+      return { ok: false, error: "iMessage availability response missing boolean available field" };
+    }
+    return { ok: true, value: result.value.available };
   }
 
   async createChat(

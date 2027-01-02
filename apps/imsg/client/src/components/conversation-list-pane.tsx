@@ -10,7 +10,7 @@ import { disambiguators, type HandleTiebreak } from "@shared/address";
 import { settleActionFor } from "@shared/chat-state";
 import { ChatRow, type RowPick } from "./chat-row";
 import { FilterChipRow, ViewTabs } from "./conversation-filters";
-import { ConversationFiltersPanel, EmptyLens, TalkPersonRow } from "./lazy-surfaces";
+import { ConversationFiltersPanel, EmptyLens, PendingDraftRow, TalkPersonRow } from "./lazy-surfaces";
 import { Collapse } from "./motion/collapse";
 import { OfflineBar } from "./offline-bar";
 import { SkeletonList } from "./skeleton-list";
@@ -51,6 +51,7 @@ import {
   listModel,
   desktopInboxTitle,
   filterInbox,
+  includePendingDrafts,
   includeTalkPeople,
   isTab,
   platformsInUse,
@@ -63,6 +64,7 @@ import {
   type InboxFilters,
   type InboxRow,
   type OpenTalkPerson,
+  type PendingNewDraft,
   type Refinements,
 } from "@/lib/inbox-model";
 import {
@@ -87,7 +89,7 @@ const PENDING_SCHEDULED = new Set(["pending", "in-progress"]);
 const EMPTY_TOGGLE_COUNTS = { attachments: 0, links: 0, pinned: 0, favorites: 0, settled: 0, scheduled: 0 };
 const EMPTY_LIST: never[] = [];
 const rowKey = (row: InboxRow): string => row.key;
-const estimateInboxRowHeight = (row: InboxRow): number => (row.kind === "chat" ? 72 : 34);
+const estimateInboxRowHeight = (row: InboxRow): number => (row.kind === "chat" || row.kind === "pending-draft" ? 72 : 34);
 
 interface ConversationListPaneProps {
   chats: ChatSummary[];
@@ -106,6 +108,8 @@ interface ConversationListPaneProps {
   selectedId?: ConversationId;
   /** Open talk items for people without a Comma conversation yet. */
   talkPeople?: readonly OpenTalkPerson[];
+  /** Pending new-thread drafts whose conversation does not exist yet. */
+  pendingDrafts?: readonly PendingNewDraft[];
   selectedTalkPersonId?: string | null;
   /** The open conversation the workspace keeps in its slot after it is handled (desktop). */
   held?: HeldRow | null;
@@ -118,6 +122,7 @@ interface ConversationListPaneProps {
   onFiltersChange: (filters: InboxFilters) => void;
   onOpenChat: (chat: ChatSummary) => void;
   onOpenTalkPerson?: (person: OpenTalkPerson) => void;
+  onOpenPendingDraft?: (draft: PendingNewDraft) => void;
   /** Glide-mode j/k selection: show the thread without focusing or marking
    * read. Required — keyboard moves must never fall back to opening. */
   onPreviewChat: (chat: ChatSummary) => void;
@@ -137,6 +142,7 @@ export function ConversationListPane({
   active = true,
   selectedId,
   talkPeople,
+  pendingDrafts,
   selectedTalkPersonId = null,
   held = null,
   catchUp,
@@ -146,6 +152,7 @@ export function ConversationListPane({
   onFiltersChange,
   onOpenChat,
   onOpenTalkPerson,
+  onOpenPendingDraft,
   onPreviewChat,
   onRefresh,
   onNewMessage,
@@ -259,11 +266,12 @@ export function ConversationListPane({
   const now = useMinuteClock();
   const refine = useMemo(() => ({ refinements, scheduled, now }), [refinements, scheduled, now]);
   const talkPeopleCount = talkPeople?.length ?? 0;
+  const pendingDraftsCount = pendingDrafts?.length ?? 0;
   // Each view counts what it would show: its own remembered People filter, the one opening it restores.
   const lensCounts = useMemo(() => loading ? null : viewCounts(allChats, listed,
     (lens) => lens === filters.state ? filters.type : store.byLens[lens]?.type ?? DEFAULT_INBOX_FILTERS.type,
-    talkPeopleCount),
-  [loading, allChats, listed, filters.state, filters.type, store.byLens, talkPeopleCount]);
+    talkPeopleCount, pendingDraftsCount),
+  [loading, allChats, listed, filters.state, filters.type, store.byLens, talkPeopleCount, pendingDraftsCount]);
   // Every badge counts unread conversations as the default inbox shows them, whatever view or filter is on screen.
   useAppBadge(loading ? undefined : listCounts(listed, DEFAULT_INBOX_FILTERS.type).unread);
   // A tab lists email threads too. Search leaves them to its "in Mail" link.
@@ -276,16 +284,18 @@ export function ConversationListPane({
   const deskModel = useMemo(
     () => sitting
       ? listModel(sittingOver ? [] : sitting.items.flatMap(({ conversationId }) => listed.find((chat) => chat.conversationId === conversationId) ?? []))
-      : deriveInboxModel(universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held),
-    [sitting, sittingOver, listed, universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held],
+      : deriveInboxModel(universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held, pendingDrafts),
+    [sitting, sittingOver, listed, universe, filters, search.query, search.deepMatches, browseIds, refine, talkPeople, held, pendingDrafts],
   );
   const talkPeopleTotal = filters.state === "talk" && includeTalkPeople(filters.type) ? talkPeopleCount : 0;
   const talkPeopleShowing = filters.state === "talk" && includeTalkPeople(filters.type, refine) ? talkPeopleCount : 0;
+  const pendingDraftsTotal = filters.state === "drafts" && includePendingDrafts(filters.type) ? pendingDraftsCount : 0;
+  const pendingDraftsShowing = filters.state === "drafts" && includePendingDrafts(filters.type, refine) ? pendingDraftsCount : 0;
   // The lens as Also include widens it, before the narrowing controls, so what shows never outnumbers it.
   const lensTotal = useMemo(
-    () => filterInbox(universe, filters, "", undefined, browseIds, { ...refine, refinements: { ...DEFAULT_REFINEMENTS, include: refine.refinements.include } }).length + talkPeopleTotal,
-    [universe, filters, browseIds, refine, talkPeopleTotal]);
-  const lensShowing = deskModel.listChats.length + talkPeopleShowing;
+    () => filterInbox(universe, filters, "", undefined, browseIds, { ...refine, refinements: { ...DEFAULT_REFINEMENTS, include: refine.refinements.include } }).length + talkPeopleTotal + pendingDraftsTotal,
+    [universe, filters, browseIds, refine, talkPeopleTotal, pendingDraftsTotal]);
+  const lensShowing = deskModel.listChats.length + talkPeopleShowing + pendingDraftsShowing;
   // Only passed to ConversationFiltersPanel; skipping until the popover opens avoids 8 O(N) scans on cold boot.
   const toggleCounts = useMemo(
     () => filterMounted ? checkboxCounts(universe, filters, browseIds, refine) : EMPTY_TOGGLE_COUNTS,
@@ -375,6 +385,7 @@ export function ConversationListPane({
         onPick={togglePick}
         onOpen={onOpenChat}
         onOpenTalkPerson={onOpenTalkPerson}
+        onOpenPendingDraft={onOpenPendingDraft}
         agentLens={filters.state === "agents"}
         talkLens={filters.state === "talk"}
         boldUnread={filters.state === "unresponded" || filters.state === "unread"}
@@ -383,7 +394,7 @@ export function ConversationListPane({
         swipeTomorrow={filters.state === "unresponded"}
       />
     ),
-    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, filters.state, sitting, ticked, togglePick],
+    [theme.textTertiary, leaving, dropLeaving, handles, personalMail, wide, glide, keyboardNav, selectedId, selectedTalkPersonId, onOpenChat, onOpenTalkPerson, onOpenPendingDraft, filters.state, sitting, ticked, togglePick],
   );
   // Unanswered and Unread show what happened and the next step once they empty; other views say
   // their own line, and a search or a filter the plain one.
@@ -639,7 +650,7 @@ function catchUpTitle({ items, done }: CatchUp): string {
  * One list cell. Memoized with primitive props so a click or a lens switch re-renders only the
  * cells whose row, selection or leave state changed, not all ~700 mounted ones.
  */
-const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, pick, onPick, onOpen, onOpenTalkPerson, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
+const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, handle, personal, selected, keyboardFocused, pick, onPick, onOpen, onOpenTalkPerson, onOpenPendingDraft, agentLens, talkLens, boldUnread, done, markUnanswered, swipeTomorrow }: {
   readonly row: InboxRow;
   readonly gone: boolean;
   readonly onCollapsed: (key: string) => void;
@@ -652,6 +663,7 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
   readonly onPick: (chat: ChatSummary) => void;
   readonly onOpen: (chat: ChatSummary) => void;
   readonly onOpenTalkPerson?: (person: OpenTalkPerson) => void;
+  readonly onOpenPendingDraft?: (draft: PendingNewDraft) => void;
   readonly agentLens: boolean;
   readonly talkLens: boolean;
   readonly boldUnread: boolean;
@@ -671,6 +683,8 @@ const InboxCell = memo(function InboxCell({ row, gone, onCollapsed, labelColor, 
           </View>
         ) : row.kind === "talk-person" ? (
           <TalkPersonRow person={row.person} selected={selected} onOpen={onOpenTalkPerson} />
+        ) : row.kind === "pending-draft" ? (
+          <PendingDraftRow draft={row.draft} onOpen={onOpenPendingDraft} />
         ) : (
           <ChatRow chat={row.chat} handle={handle} personal={personal} selected={selected} keyboardFocused={keyboardFocused} pick={pick} onPick={onPick} onOpen={onOpen} agentLens={agentLens} talkLens={talkLens} boldUnread={boldUnread} done={done} markUnanswered={markUnanswered} swipeTomorrow={swipeTomorrow} leaving={gone} />
         )}

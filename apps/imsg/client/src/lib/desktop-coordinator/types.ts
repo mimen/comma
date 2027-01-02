@@ -70,6 +70,7 @@ export type DesktopRouteOverlay =
   | {
       readonly kind: "new-chat";
       readonly initialContact?: DesktopPersonSelection;
+      readonly draftId?: string;
     }
   | { readonly kind: "forward" };
 
@@ -117,6 +118,7 @@ export interface DesktopRouteParams {
   readonly workspace?: string | readonly string[];
   readonly backConversation?: string | readonly string[];
   readonly query?: string | readonly string[];
+  readonly draftId?: string | readonly string[];
 }
 
 export type DesktopRouteError =

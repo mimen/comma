@@ -51,6 +51,11 @@ export const TalkPersonRow = deferred(
   () => loadTalkPerson().then((m) => m.TalkPersonRow),
   empty,
 );
+/** New-thread draft rows in the Drafts lens, kept off the first-visit bundle. */
+export const PendingDraftRow = deferred(
+  () => import("@/components/conversations/pending-draft-row").then((m) => m.PendingDraftRow),
+  empty,
+);
 export const ForwardContent = page(() => withList(import("@/components/forward-content")).then((m) => m.ForwardContent), SheetPlace);
 export const NewChatContent = page(() => import("@/components/new-chat-content").then((m) => m.NewChatContent), SheetPlace);
 export const PersonContent = page(() => import("@/components/person-content").then((m) => m.PersonContent));

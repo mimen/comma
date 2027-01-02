@@ -269,12 +269,13 @@ export function projectDesktopRoute(
     }
 
     const initialContact = parsePerson(params);
+    const draftId = first(params.draftId);
     return projected({
       kind: "route-overlay",
       pathname: normalized,
       workspace,
       workspaceProvenance,
-      overlay: { kind: "new-chat", ...(initialContact ? { initialContact } : {}) },
+      overlay: { kind: "new-chat", ...(initialContact ? { initialContact } : {}), ...(draftId ? { draftId } : {}) },
     });
   }
 

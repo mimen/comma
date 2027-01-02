@@ -170,6 +170,11 @@ export async function fixtureMessageWindow(bb: FixtureBlueBubbles, names: Fixtur
 
 export function registerConvexFixture(app: Hono, controls: FixtureRouteControls, bb: FixtureBlueBubbles, db: OverlayDb, names: FixtureIdentity, additionalHandlers: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {}) {
   const drafts = new Map<string, Infer<typeof draftView>>();
+  const pendingDrafts = new Map<string, {
+    draftId: Id<"comma_drafts">; address: string; displayName: string; formattedAddress: string;
+    text: string; updatedAt: number; source: "user" | "agent"; note?: string; promotedConversationId?: Id<"comma_conversations">;
+    unknownSend?: { clientKey: string; at: number; error?: string };
+  }>();
   /** Talk items keyed by bot and item id, each on one chat guid or on a person without a conversation yet. */
   type FixtureTalkItem = {
     _id: string;
@@ -777,10 +782,63 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
       else drafts.set(String(args.conversationId), { ...draft, attachments, updatedAt: Date.now() });
       return null;
     },
-    "comma/queries:listDrafts": async () => [...drafts.values()].sort((a, b) => b.updatedAt - a.updatedAt).map((d) => ({
-      conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: d.source ?? "user",
-      ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
-    })),
+    "comma/queries:listDrafts": async () => [...drafts.values()]
+      .filter((d): d is Infer<typeof draftView> & { conversationId: Id<"comma_conversations"> } => d.conversationId !== undefined)
+      .sort((a, b) => b.updatedAt - a.updatedAt).map((d) => ({
+        conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: d.source ?? "user",
+        ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
+      })),
+    "comma/queries:listPendingDrafts": async () => [...pendingDrafts.values()]
+      .filter((d) => !d.promotedConversationId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .map(({ promotedConversationId: _, ...rest }) => rest),
+    "comma/queries:getPendingDraft": async (args) => {
+      const found = pendingDrafts.get(String(args.draftId));
+      if (!found) return null;
+      if (found.promotedConversationId) return { promotedConversationId: found.promotedConversationId };
+      const { promotedConversationId: _, ...rest } = found;
+      return rest;
+    },
+    "comma/drafts:setPendingDraft": async (args) => {
+      const found = pendingDrafts.get(String(args.draftId));
+      if (found && found.text !== String(args.text)) {
+        found.text = String(args.text);
+        found.updatedAt = Date.now();
+        found.source = "user";
+      }
+      return null;
+    },
+    "comma/drafts:clearPendingDraft": async (args) => {
+      pendingDrafts.delete(String(args.draftId));
+      return null;
+    },
+    "comma/drafts:markCreateChatNotSent": async (args) => {
+      const target = handleKey(String(args.address));
+      let cleared = 0;
+      for (const draft of pendingDrafts.values()) {
+        if (handleKey(draft.address) === target && draft.unknownSend) {
+          delete draft.unknownSend;
+          cleared += 1;
+        }
+      }
+      return cleared;
+    },
+    "comma/drafts:preparePendingDraft": async (args) => {
+      const address = String(args.address);
+      const draftId = id<"comma_drafts">(`pending-draft-${address.replace(/[^a-z0-9]/gi, "")}`);
+      const displayName = typeof args.displayName === "string" && args.displayName ? args.displayName : address;
+      const formattedAddress = typeof args.formattedAddress === "string" && args.formattedAddress ? args.formattedAddress : address;
+      const unknownSend = args.unknownSend && typeof args.unknownSend === "object"
+        ? args.unknownSend as { clientKey: string; at: number; error?: string }
+        : undefined;
+      pendingDrafts.set(String(draftId), {
+        draftId, address, displayName, formattedAddress,
+        text: String(args.text), updatedAt: Date.now(), source: "agent",
+        ...(typeof args.note === "string" ? { note: args.note } : {}),
+        ...(unknownSend ? { unknownSend } : {}),
+      });
+      return { draftId };
+    },
     // Production's agent path is the internal comma/drafts:prepareDraft; the fixture takes a chat guid and finalized uploads.
     "comma/drafts:prepareDraft": async (args) => {
       const conversationId = String(args.chatGuid);
@@ -953,6 +1011,9 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
             agent.outbox.sentDraft(draft.agentChatId);
             drafts.delete(chatGuid);
           }
+          if (payload.kind === "createChat" && typeof args.pendingDraftId === "string") {
+            pendingDrafts.delete(args.pendingDraftId);
+          }
           const receipt = { id: `outbox-${clientKey}`, clientKey, updatedAt: Date.now(), status: "sent" as const, ...(result ? { result } : {}), ...(resultGuid ? { resultGuid } : {}) };
           receipts.set(clientKey, receipt);
           return receipt.id;
@@ -1111,6 +1172,6 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     mailWorld.reset();
     commaScheduled.clear();
     mini.held.clear(); mini.online = true; mini.heartbeat = true; mini.beatAt = new Date().getTime(); mini.notSentAfterMs = NOT_SENT_AFTER_MS; sendPayloads.clear();
-    turns.clear(); names.reset(); agent.reset(); triage.reset(); latency.clear(); drafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
+    turns.clear(); names.reset(); agent.reset(); triage.reset(); latency.clear(); drafts.clear(); pendingDrafts.clear(); talkItems.clear(); receipts.clear(); inFlight.clear(); temps.clear(); peerTyping.clear(); deletedChats.clear(); uploads.clear(); transcripts.clear();
     for (const timer of typingTimers.values()) clearTimeout(timer); typingTimers.clear(); };
 }

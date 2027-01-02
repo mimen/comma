@@ -2,17 +2,21 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { addressesMatch, formatAddress } from "@shared/address";
 import { conversationRoute } from "@shared/imessage";
 import type { Contact, ConversationId } from "@shared/types";
+import { useQuery } from "convex/react";
 import { router } from "expo-router";
 import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { ChipField, ComposeSheet, SheetFooter, WEB_INPUT } from "@/components/compose-sheet";
+import { ChipField, ComposeSheet, SheetField, SheetFooter, WEB_INPUT } from "@/components/compose-sheet";
 import { useAirtableSearch } from "@/hooks/use-airtable-search";
 import { useChatDirectory } from "@/hooks/use-chat-directory";
 import { useLayoutMode } from "@/hooks/use-layout-mode";
 import { useTheme } from "@/hooks/use-theme";
 import { api } from "@/lib/api";
+import { commaApi, commaDraftsApi } from "@/lib/convex-api";
 import { runCommand } from "@/lib/convex-commands";
+import { convexClient } from "@/lib/identity";
+import type { PendingNewDraft } from "@/lib/inbox-model";
 import { messagingCommandError } from "@/lib/messaging-api";
 import { afterPaint } from "@/lib/after-paint";
 
@@ -29,15 +33,30 @@ function show(conversationId: ConversationId, name?: string): void {
   if (!selectChat({ conversationId, ...(name ? { name } : {}) })) router.push(threadHref(conversationId));
 }
 
+type PendingDraftLoad = PendingNewDraft | { readonly promotedConversationId: ConversationId } | null | undefined;
+
+/** Subscribes to a pending new-thread draft only when opened via draftId, keeping the non-draft NewChatContent self-contained. */
+function PendingDraftBridge({ draftId, onLoad }: { draftId: string; onLoad: (value: PendingDraftLoad) => void }): null {
+  const value = useQuery(commaApi.getPendingDraft, { draftId: draftId as never }) as PendingDraftLoad;
+  const lastRef = useRef<PendingDraftLoad>(undefined);
+  if (lastRef.current !== value) {
+    lastRef.current = value;
+    queueMicrotask(() => onLoad(value));
+  }
+  return null;
+}
+
 /**
  * New message, on the compose sheet. The To field searches people as you type and its rows replace the body until
  * someone is picked; then the body takes the first message. On the web, arrows rove the rows, Enter adds the selected
  * one from To and sends from the body, and ⇧Enter is a new line.
  */
-export function NewChatContent({ onClose, initialContact, presentation }: {
+export function NewChatContent({ onClose, initialContact, draftId, presentation }: {
   onClose: () => void;
   /** Pre-fills the recipient: the person view's "Message" for someone with no thread yet. */
   initialContact?: Contact;
+  /** Opens a pending new-thread draft stored in comma_drafts. */
+  draftId?: string;
   /** A phone route draws the sheet as its page. */
   presentation?: "overlay" | "screen";
 }): React.JSX.Element {
@@ -48,9 +67,69 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
   const [results, setResults] = useState<{ needle: string; contacts: Contact[] }>({ needle: "", contacts: [] });
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const [pendingDraft, setPendingDraft] = useState<PendingNewDraft | null>(null);
+  const [pendingMissing, setPendingMissing] = useState(false);
+  const [unknownBlockedAddress, setUnknownBlockedAddress] = useState<string | null>(null);
+  const [clearingUnknown, setClearingUnknown] = useState(false);
+  const hydratedDraftRef = useRef<{ draftId: string; updatedAt: number; text: string } | null>(null);
+  const dirtyLocalRef = useRef(false);
+  const pendingSaveRef = useRef<{ draftId: string; text: string } | null>(null);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toRef = useRef<TextInput>(null);
   const bodyRef = useRef<TextInput>(null);
   const directory = useChatDirectory();
+
+  const handlePendingLoad = (value: PendingDraftLoad): void => {
+    if (value === undefined) return;
+    if (value === null) {
+      setPendingDraft(null);
+      setPendingMissing(true);
+      return;
+    }
+    if ("promotedConversationId" in value) {
+      onClose();
+      show(value.promotedConversationId);
+      return;
+    }
+    setPendingMissing(false);
+    setPendingDraft(value);
+    const prev = hydratedDraftRef.current;
+    if (!dirtyLocalRef.current && (prev?.draftId !== value.draftId || prev.updatedAt !== value.updatedAt || prev.text !== value.text)) {
+      hydratedDraftRef.current = { draftId: value.draftId, updatedAt: value.updatedAt, text: value.text };
+      setRecipients([{ address: value.address, name: value.displayName }]);
+      setText(value.text);
+    }
+  };
+
+  const cancelPendingSave = (): void => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+  };
+
+  const handleTextChange = (next: string): void => {
+    setText(next);
+    if (!draftId || !pendingDraft) return;
+    dirtyLocalRef.current = true;
+    pendingSaveRef.current = { draftId, text: next };
+    if (saveTimerRef.current !== null) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      const queued = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (queued) convexClient.mutation(commaDraftsApi.setPendingDraft, { draftId: queued.draftId as never, text: queued.text }).catch(() => undefined);
+    }, 350);
+  };
+
+  const discardPending = (): void => {
+    if (!draftId || sending) return;
+    cancelPendingSave();
+    convexClient.mutation(commaDraftsApi.clearPendingDraft, { draftId: draftId as never })
+      .then(() => onClose())
+      .catch(() => showToast("Couldn't discard the draft"));
+  };
 
   const needle = query.trim();
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,15 +188,31 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
   const [only] = recipients;
   const existing = recipients.length === 1 && only ? directory?.find((chat) => !chat.isGroup && conversationRoute(chat).service === "iMessage" &&
     chat.participants.length === 1 && addressesMatch(chat.participants[0]?.address ?? "", only.address)) : undefined;
-  const canSend = recipients.length > 0 && text.trim().length > 0 && !sending;
+  const unknownAddress = pendingDraft?.unknownSend ? pendingDraft.address : unknownBlockedAddress;
+  const canSend = recipients.length > 0 && text.trim().length > 0 && !sending && !unknownAddress;
+
+  const confirmNotSent = (): void => {
+    if (!unknownAddress || clearingUnknown) return;
+    setClearingUnknown(true);
+    convexClient.mutation(commaDraftsApi.markCreateChatNotSent, { address: unknownAddress })
+      .then(() => {
+        setUnknownBlockedAddress(null);
+      })
+      .catch((e: unknown) => showToast(messagingCommandError(e, "Couldn't clear the previous send")))
+      .finally(() => setClearingUnknown(false));
+  };
 
   const send = (): void => {
     const body = text.trim();
-    if (recipients.length === 0 || body === "" || sending) return;
+    if (recipients.length === 0 || body === "" || sending || unknownAddress) return;
+    cancelPendingSave();
     setSending(true);
     // Someone with an iMessage thread gets an ordinary send there, so its bubble, Cancel, Retry and failure toast are the
     // composer's, and Retry never repeats a message that may have gone out.
     if (existing) {
+      if (draftId) {
+        convexClient.mutation(commaDraftsApi.clearPendingDraft, { draftId: draftId as never }).catch(() => undefined);
+      }
       pendingSends.send(existing, { text: body }).catch(() => undefined);
       // Mounting the thread costs a long frame; the Sending ring paints first, on the frame of the click.
       afterPaint(() => {
@@ -126,12 +221,19 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
       });
       return;
     }
-    runCommand(null, { kind: "createChat", addresses: recipients.map((c) => c.address), text: body })
+    const payload = draftId
+      ? { kind: "createChat" as const, addresses: recipients.map((c) => c.address), text: body, service: "auto" as const }
+      : { kind: "createChat" as const, addresses: recipients.map((c) => c.address), text: body };
+    runCommand(null, payload, draftId ? { pendingDraftId: draftId as never } : undefined)
       .then(({ conversationId }) => {
         onClose();
         if (conversationId) show(conversationId);
       })
       .catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : "";
+        if (recipients.length === 1 && only && /may have already gone out/i.test(msg)) {
+          setUnknownBlockedAddress(only.address);
+        }
         const detail = e instanceof Error ? /"error"\s*:\s*"([^"]+)"/.exec(e.message)?.[1] : undefined;
         showToast(messagingCommandError(e, detail ? `Couldn't start: ${detail.slice(0, 120)}` : e instanceof Error ? `Couldn't start: ${e.message.slice(0, 120)}` : "Couldn't start the conversation"));
       })
@@ -172,31 +274,90 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
         clearTimeout(searchTimerRef.current);
         searchTimerRef.current = null;
       }
+      if (saveTimerRef.current !== null) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const queued = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (queued) {
+        convexClient.mutation(commaDraftsApi.setPendingDraft, { draftId: queued.draftId as never, text: queued.text }).catch(() => undefined);
+      }
       searchSeqRef.current += 1;
       cancelAirtable();
     };
   }, [cancelAirtable]);
 
+  const lockedPending = draftId !== undefined && pendingDraft !== null;
   let flatIndex = -1;
   return (
-    <ComposeSheet title="New message" presentation={presentation} dirty={text.trim() !== ""} onClose={onClose}>
-      <ChipField
-        label="To"
-        chips={recipients.map((contact) => ({ key: contact.address, label: contact.name === contact.address ? formatAddress(contact.address) : contact.name }))}
-        onRemove={(address) => setRecipients((current) => current.filter((c) => c.address !== address))}
-        input={{
-          ref: toRef,
-          value: query,
-          onChangeText: handleQueryChange,
-          placeholder: recipients.length === 0 ? "Name, number, or email" : "Add another",
-          autoFocus: true,
-          spellCheck: false,
-          // react-native-web reads blurOnSubmit, not submitBehavior; Enter picks and keeps typing.
-          blurOnSubmit: false,
-          onSubmitEditing: submitTo,
-        }}
-      />
-      {picking ? (
+    <ComposeSheet title="New message" presentation={presentation} dirty={!lockedPending && text.trim() !== ""} onClose={onClose}>
+      {draftId ? <PendingDraftBridge draftId={draftId} onLoad={handlePendingLoad} /> : null}
+      {lockedPending ? (
+        <>
+          <SheetField label="To">
+            <View testID="pending-draft-recipient" style={styles.pendingRecipient}>
+              <Text numberOfLines={1} style={[styles.pendingName, { color: theme.text }]}>{pendingDraft.displayName}</Text>
+              {pendingDraft.formattedAddress !== pendingDraft.displayName ? (
+                <Text numberOfLines={1} style={[styles.pendingAddress, { color: theme.textSecondary }]}>{pendingDraft.formattedAddress}</Text>
+              ) : null}
+              <Text style={[styles.pendingTag, { color: theme.textTertiary }]}>Starts a new thread</Text>
+            </View>
+          </SheetField>
+          {pendingDraft.note ? (
+            <View style={[styles.pendingNote, { backgroundColor: theme.field, borderBottomColor: theme.divider }]}>
+              <Text style={[styles.pendingNoteText, { color: theme.textSecondary }]}>{pendingDraft.note}</Text>
+            </View>
+          ) : null}
+        </>
+      ) : (
+        <ChipField
+          label="To"
+          chips={recipients.map((contact) => ({ key: contact.address, label: contact.name === contact.address ? formatAddress(contact.address) : contact.name }))}
+          onRemove={(address) => {
+            setRecipients((current) => current.filter((c) => c.address !== address));
+            setUnknownBlockedAddress(null);
+          }}
+          input={{
+            ref: toRef,
+            value: query,
+            onChangeText: handleQueryChange,
+            placeholder: recipients.length === 0 ? "Name, number, or email" : "Add another",
+            autoFocus: true,
+            spellCheck: false,
+            // react-native-web reads blurOnSubmit, not submitBehavior; Enter picks and keeps typing.
+            blurOnSubmit: false,
+            onSubmitEditing: submitTo,
+          }}
+        />
+      )}
+      {unknownAddress ? (
+        <View testID="unknown-create-chat-banner" style={[styles.unknownBanner, { backgroundColor: theme.field, borderBottomColor: theme.divider }]}>
+          <Text style={[styles.unknownText, { color: theme.text }]}>
+            Couldn&apos;t confirm whether this message went out. Check Messages before trying again.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="It was not sent"
+            disabled={clearingUnknown}
+            onPress={confirmNotSent}
+            style={({ hovered }) => [styles.unknownAction, { borderColor: theme.divider, opacity: clearingUnknown ? 0.5 : 1 }, hovered && { backgroundColor: theme.rowHover }]}
+          >
+            <Text style={[styles.unknownActionText, { color: theme.text }]}>
+              {clearingUnknown ? "Clearing…" : "It was not sent"}
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {draftId && pendingMissing ? (
+        <View style={styles.emptyState}>
+          <Text style={[styles.emptyStateText, { color: theme.textSecondary }]}>This draft is no longer available.</Text>
+        </View>
+      ) : draftId && !pendingDraft ? (
+        <View style={styles.emptyState}>
+          <Text style={[styles.emptyStateText, { color: theme.textSecondary }]}>Loading draft…</Text>
+        </View>
+      ) : !lockedPending && picking ? (
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.fill} contentContainerStyle={styles.rows}>
           {sections.map((section) => (
             <Fragment key={section.title}>
@@ -250,13 +411,14 @@ export function NewChatContent({ onClose, initialContact, presentation }: {
           placeholder="Message"
           placeholderTextColor={theme.textTertiary}
           value={text}
-          onChangeText={setText}
+          onChangeText={handleTextChange}
           multiline
           style={[styles.body, { color: theme.text }, WEB_INPUT]}
         />
       )}
       <SheetFooter
-        note={existing ? `This continues your conversation with ${existing.displayName}.` : wide ? "↩ to send, ⇧↩ for a new line" : undefined}
+        note={existing ? `This continues your conversation with ${existing.displayName}.` : lockedPending ? "Sends via iMessage or SMS when you press Send." : wide ? "↩ to send, ⇧↩ for a new line" : undefined}
+        onDiscard={lockedPending ? discardPending : undefined}
         ready={canSend}
         sending={sending}
         onSend={send}
@@ -269,4 +431,16 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   rows: { paddingBottom: 8, paddingHorizontal: 6, paddingTop: 6 },
   body: { flex: 1, fontSize: 14, lineHeight: 21, paddingHorizontal: 16, paddingTop: 12, textAlignVertical: "top" },
+  pendingRecipient: { alignItems: "center", flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  pendingName: { fontSize: 13.5, fontWeight: "600" },
+  pendingAddress: { fontSize: 12.5 },
+  pendingTag: { fontSize: 12, fontWeight: "500" },
+  pendingNote: { borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 8 },
+  pendingNoteText: { fontSize: 12.5, lineHeight: 18 },
+  unknownBanner: { alignItems: "center", borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: "row", gap: 12, justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 10 },
+  unknownText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
+  unknownAction: { borderRadius: 6, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 5 },
+  unknownActionText: { fontSize: 12.5, fontWeight: "600" },
+  emptyState: { alignItems: "center", flex: 1, justifyContent: "center", padding: 24 },
+  emptyStateText: { fontSize: 14 },
 });

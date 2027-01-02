@@ -58,6 +58,8 @@ export function normalizePhone(raw: string): string {
   const digits = s.replace(/[^0-9]/g, "");
   if (digits.length < 7) return "";
   if (hadPlus) return "+" + digits;
+  // US international dialing prefix: "011 44 20..." -> "+4420...".
+  if (digits.startsWith("011") && digits.length >= 10 && digits.length <= 18) return "+" + digits.slice(3);
   if (digits.length === 10) return "+1" + digits;
   if (digits.length === 11 && digits.startsWith("1")) return "+" + digits;
   // 11–15 digit international without a plus: trust it as-is.

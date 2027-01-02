@@ -36,7 +36,13 @@ const NOW = new Date(2026, 9, 4, 15, 0).getTime();
 const HOUR = 3_600_000;
 const cid = (id: string) => id as ConversationId;
 const rowLabel = (row: InboxRow, withCount = false): string =>
-  row.kind === "chat" ? row.chat.conversationId : row.kind === "talk-person" ? `person:${row.person.personId}` : withCount ? `${row.label}:${row.count}` : row.label;
+  row.kind === "chat"
+    ? row.chat.conversationId
+    : row.kind === "talk-person"
+      ? `person:${row.person.personId}`
+      : row.kind === "pending-draft"
+        ? `pending:${row.draft.draftId}`
+        : withCount ? `${row.label}:${row.count}` : row.label;
 
 function makeTalkPerson(overrides: Partial<OpenTalkPerson> = {}): OpenTalkPerson {
   return {
@@ -385,6 +391,34 @@ describe("Drafts lens", () => {
     expect(model.rows.map((row) => rowLabel(row))).toEqual(["new-draft", "old-draft"]);
     const oldest = deriveInboxModel(chats, { state: "drafts", type: "all" }, "", undefined, undefined, { refinements: { ...DEFAULT_REFINEMENTS, oldestFirst: true }, scheduled: new Set(), now: NOW });
     expect(oldest.listChats.map((chat) => chat.conversationId as string)).toEqual(["old-draft", "new-draft"]);
+  });
+
+  test("pending new-thread drafts show in Drafts sorted by updatedAt, count in viewCounts, and hide on groups/other views", () => {
+    const chats = [
+      makeChat({ conversationId: cid("c-old"), draft: draft(NOW - 2 * HOUR, { source: "agent" }) }),
+      makeChat({ conversationId: cid("c-new"), draft: draft(NOW - 10 * 60_000) }),
+    ];
+    const pending = [{
+      draftId: "draft-new-1",
+      address: "+18055550199",
+      displayName: "DJ Nozu",
+      formattedAddress: "(805) 555-0199",
+      text: "Hey! Want to play Umbrella Weekend?",
+      updatedAt: NOW - HOUR,
+      source: "agent" as const,
+      note: "UW-12",
+    }];
+    const model = deriveInboxModel(chats, { state: "drafts", type: "all" }, "", undefined, undefined, { refinements: DEFAULT_REFINEMENTS, scheduled: new Set(), now: NOW }, undefined, null, pending);
+    expect(model.rows.map((r) => rowLabel(r))).toEqual(["c-new", "pending:draft-new-1", "c-old"]);
+
+    const counts = viewCounts(chats, chats, () => "all", 0, pending.length);
+    expect(counts.drafts).toBe(3);
+
+    const groupsOnly = deriveInboxModel(chats, { state: "drafts", type: "group" }, "", undefined, undefined, { refinements: DEFAULT_REFINEMENTS, scheduled: new Set(), now: NOW }, undefined, null, pending);
+    expect(groupsOnly.rows.map((r) => rowLabel(r))).toEqual([]);
+
+    const allView = deriveInboxModel(chats, { state: "all", type: "all" }, "", undefined, undefined, { refinements: DEFAULT_REFINEMENTS, scheduled: new Set(), now: NOW }, undefined, null, pending);
+    expect(allView.rows.some((r) => r.kind === "pending-draft")).toBe(false);
   });
 
   test("a user draft previews as Draft + text; an agent draft does not override the last message", () => {

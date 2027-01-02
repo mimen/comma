@@ -134,6 +134,61 @@ test("createChat forwards explicit SMS service and returns SMS in the result", a
   });
 });
 
+test("createChat service=auto checks iMessage availability, falls back to SMS for phones, and rejects unavailable emails or check errors", async () => {
+  const h = harness();
+  const context = { ...h.context, chatGuid: null };
+  const create = spyOn(h.bb, "createChat");
+
+  // Available on iMessage -> sends iMessage
+  const imsg = await messagingHandlers.createChat.execute(context, {
+    kind: "createChat",
+    addresses: ["+15550004444"],
+    text: "hey imessage",
+    service: "auto",
+  });
+  expect(create).toHaveBeenLastCalledWith(["+15550004444"], "hey imessage", "iMessage");
+  expect(imsg).toMatchObject({ kind: "createChat", service: "iMessage", chatGuid: "iMessage;-;+15550004444" });
+
+  // Unavailable phone -> falls back to SMS without ever trying iMessage
+  h.bb.unavailableIMessage.add("+15550005555");
+  const sms = await messagingHandlers.createChat.execute(context, {
+    kind: "createChat",
+    addresses: ["+15550005555"],
+    text: "hey sms",
+    service: "auto",
+  });
+  expect(create).toHaveBeenLastCalledWith(["+15550005555"], "hey sms", "SMS");
+  expect(sms).toMatchObject({ kind: "createChat", service: "SMS", chatGuid: "SMS;-;+15550005555" });
+
+  // Unavailable email -> fails cleanly before calling createChat
+  const callsBefore = create.mock.calls.length;
+  h.bb.unavailableIMessage.add("nope@example.test");
+  await expect(messagingHandlers.createChat.execute(context, {
+    kind: "createChat",
+    addresses: ["nope@example.test"],
+    text: "hey email",
+    service: "auto",
+  })).rejects.toThrow("This email is not registered on iMessage");
+  expect(create.mock.calls.length).toBe(callsBefore);
+
+  // Availability probe failure -> fails cleanly (not UnknownSendError) before calling createChat
+  const availSpy = spyOn(h.bb, "checkIMessageAvailability").mockResolvedValueOnce({ ok: false, error: "timeout" });
+  try {
+    await messagingHandlers.createChat.execute(context, {
+      kind: "createChat",
+      addresses: ["+15550006666"],
+      text: "probe fail",
+      service: "auto",
+    });
+    throw new Error("expected throw");
+  } catch (err) {
+    expect(err).not.toBeInstanceOf(UnknownSendError);
+    expect((err as Error).message).toBe("Could not check iMessage availability");
+  }
+  expect(create.mock.calls.length).toBe(callsBefore);
+  availSpy.mockRestore();
+});
+
 test("createChat rejects an incorrect recipient set and reports mirror failure as unknown", async () => {
   const h = harness();
   const context = { ...h.context, chatGuid: null };

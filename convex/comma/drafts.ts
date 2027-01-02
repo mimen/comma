@@ -1,5 +1,7 @@
 import { ConvexError, v } from "convex/values";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 
+import { formatPhone, parseHandle } from "../../apps/imsg/shared/address";
 import { support } from "../../apps/imsg/shared/platform-profile";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -8,9 +10,74 @@ import { assertAllowed } from "../_lib/authed";
 import { draftListItem, type DraftAttachment } from "../schema/comma/validators";
 
 import { internalMutation, mutation } from "./changeLog";
-import { sendRoute } from "./conversationIdentity";
+import { handleKey, sendRoute } from "./conversationIdentity";
 import { type ConversationRef, findConversation } from "./conversationLookup";
+import { beingChecked, findActiveCreateChat, NOT_SENT_BY_USER, STILL_CHECKING } from "./enqueue";
 import { profileRoute } from "./routeSupport";
+import { partDelivery } from "./t3DraftState";
+
+export type PendingDraftTarget = NonNullable<Doc<"comma_drafts">["pendingTarget"]>;
+
+const NEW_IMESSAGE_PREFIX = "new:imessage:";
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export const pendingConversationId = (target: Pick<PendingDraftTarget, "platform" | "address">): string =>
+  `${NEW_IMESSAGE_PREFIX}${target.address}`;
+
+export function parsePendingConversationId(id: string): { platform: "imessage"; address: string } | null {
+  if (!id.startsWith(NEW_IMESSAGE_PREFIX)) return null;
+  const address = id.slice(NEW_IMESSAGE_PREFIX.length).trim();
+  return address ? { platform: "imessage", address } : null;
+}
+
+/** A phone number as a person reads it: national format in the US and Canada, international elsewhere. */
+export function displayPhone(raw: string): string {
+  const trimmed = raw.trim();
+  const phone = trimmed.startsWith("+")
+    ? parsePhoneNumberFromString(trimmed)
+    : parsePhoneNumberFromString(trimmed, "US");
+  if (!phone?.isPossible()) return formatPhone(raw);
+  return phone.countryCallingCode === "1" ? phone.formatNational() : phone.formatInternational();
+}
+
+export const displayDraftAddress = (address: string): string =>
+  parseHandle(address)?.kind === "phone" ? displayPhone(parseHandle(address)!.address) : address;
+
+export type ValidatedNewRecipient =
+  | { ok: true; address: string; handleKey: string; kind: "phone" | "email" }
+  | { ok: false; detail: string };
+
+/** Validates and normalizes a phone number or iMessage Apple ID email for a brand-new thread. */
+export async function validateNewRecipient(ctx: QueryCtx, raw: string): Promise<ValidatedNewRecipient> {
+  const handle = parseHandle(raw);
+  if (!handle) return { ok: false, detail: "Invalid phone number or email" };
+  let address: string;
+  let kind: "phone" | "email";
+  if (handle.kind === "email") {
+    const cleaned = handle.address.trim().toLowerCase();
+    if (!EMAIL_RE.test(cleaned)) return { ok: false, detail: "Invalid phone number or email" };
+    address = cleaned;
+    kind = "email";
+  } else if (handle.kind === "phone") {
+    const cleaned = handle.address.trim();
+    const parsed = cleaned.startsWith("+")
+      ? parsePhoneNumberFromString(cleaned)
+      : parsePhoneNumberFromString(cleaned, "US");
+    if (!parsed?.isValid()) return { ok: false, detail: "Invalid phone number or email" };
+    address = parsed.number;
+    kind = "phone";
+  } else {
+    return { ok: false, detail: "Invalid phone number or email" };
+  }
+  const key = handleKey(address);
+  const accounts = await ctx.db.query("comma_accounts")
+    .withIndex("by_platform_externalId", (q) => q.eq("platform", "imessage"))
+    .collect();
+  if (accounts.some((account) => account.selfHandles.some((self) => handleKey(self) === key))) {
+    return { ok: false, detail: "Cannot draft a new thread to your own handle" };
+  }
+  return { ok: true, address, handleKey: key, kind };
+}
 
 /** Refuses attachments on a conversation whose platform profile does not support them. */
 export function assertDraftAttachmentsSupported(conversation: Doc<"comma_conversations">): void {
@@ -54,6 +121,32 @@ export const clearDraft = mutation({
   handler: async (ctx, { conversationId }) => {
     await assertAllowed(ctx);
     return await deleteConversationDraft(ctx, conversationId);
+  },
+});
+
+/** Edits a pending new-thread draft from Comma's UI; editing an agent draft makes it the user's. */
+export const setPendingDraft = mutation({
+  args: { draftId: v.id("comma_drafts"), text: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { draftId, text }) => {
+    await assertAllowed(ctx);
+    const draft = await ctx.db.get(draftId);
+    if (!draft) return null;
+    if (draft.text === text) return null;
+    await ctx.db.patch(draft._id, { text, updatedAt: Date.now(), source: "user" });
+    return null;
+  },
+});
+
+/** Discards a pending new-thread draft from Comma's UI, leaving no empty chat behind. */
+export const clearPendingDraft = mutation({
+  args: { draftId: v.id("comma_drafts") },
+  returns: v.null(),
+  handler: async (ctx, { draftId }) => {
+    await assertAllowed(ctx);
+    const draft = await ctx.db.get(draftId);
+    if (draft && !draft.conversationId) await ctx.db.delete(draft._id);
+    return null;
   },
 });
 
@@ -165,11 +258,68 @@ export async function writeAgentDraft(ctx: MutationCtx, conversationId: Id<"comm
   }
   const fields = {
     text, updatedAt: Date.now(), source: "agent" as const, note, attachments: attachments.length ? attachments : undefined,
-    agentChatId: chatId, gmailTarget: undefined,
+    agentChatId: chatId, gmailTarget: undefined, promotedFrom: undefined,
   };
   if (existing) await ctx.db.patch(existing._id, fields);
   const draftId = existing?._id ?? await ctx.db.insert("comma_drafts", { conversationId, ...fields });
   return { ok: true, draftId, replaced: existing !== null };
+}
+
+/** Writes or replaces a pending agent draft for a handle that has no conversation yet. */
+export async function writePendingAgentDraft(ctx: MutationCtx, target: PendingDraftTarget, { text, note, force }: {
+  text: string; note?: string; force?: boolean;
+}): Promise<WriteAgentDraftResult> {
+  const existing = await ctx.db
+    .query("comma_drafts")
+    .withIndex("by_pendingHandleKey", (q) => q.eq("pendingTarget.handleKey", target.handleKey))
+    .unique();
+  const hasContent = existing !== null && existing.text.trim().length > 0;
+  if (hasContent && !force) {
+    if (existing.source !== "agent") return { ok: false, reason: "user_draft" };
+    const existingOwner = draftOwner(existing.note, existing.agentChatId);
+    const nextOwner = draftOwner(note, undefined);
+    if (existingOwner !== null && existingOwner !== nextOwner) {
+      return { ok: false, reason: "agent_draft", ...(existing.note !== undefined ? { existingNote: existing.note } : {}) };
+    }
+  }
+  const fields = {
+    pendingTarget: target,
+    promotedFrom: undefined,
+    text,
+    updatedAt: Date.now(),
+    source: "agent" as const,
+    note,
+    attachments: undefined,
+    agentChatId: undefined,
+    gmailTarget: undefined,
+  };
+  if (existing) await ctx.db.patch(existing._id, fields);
+  const draftId = existing?._id ?? await ctx.db.insert("comma_drafts", fields);
+  return { ok: true, draftId, replaced: existing !== null };
+}
+
+/**
+ * Moves a pending new-thread draft onto a real conversation once one appears for the same handle.
+ * Leaves any existing draft on the real conversation untouched.
+ */
+export async function promotePendingDraft(
+  ctx: MutationCtx,
+  key: string,
+  conversationId: Id<"comma_conversations">,
+): Promise<Id<"comma_drafts"> | null> {
+  const pending = await ctx.db
+    .query("comma_drafts")
+    .withIndex("by_pendingHandleKey", (q) => q.eq("pendingTarget.handleKey", key))
+    .unique();
+  if (!pending?.pendingTarget) return null;
+  const existing = await draftFor(ctx, conversationId);
+  if (existing) return null;
+  await ctx.db.patch(pending._id, {
+    conversationId,
+    pendingTarget: undefined,
+    promotedFrom: pendingConversationId(pending.pendingTarget),
+  });
+  return pending._id;
 }
 
 /** Large files skip base64: the CLI posts bytes to this URL, then records the upload. */
@@ -212,10 +362,12 @@ export const listAgentDrafts = internalQuery({
   returns: v.array(draftListItem),
   handler: async (ctx) => {
     const drafts = await ctx.db.query("comma_drafts").withIndex("by_updatedAt").order("desc").take(500);
-    return drafts.filter((d) => d.source === "agent").map((d) => ({
-      conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: "agent" as const,
-      ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
-    }));
+    return drafts
+      .filter((d): d is Doc<"comma_drafts"> & { conversationId: Id<"comma_conversations"> } => d.source === "agent" && d.conversationId !== undefined)
+      .map((d) => ({
+        conversationId: d.conversationId, text: d.text, updatedAt: d.updatedAt, source: "agent" as const,
+        ...(d.note !== undefined ? { note: d.note } : {}), attachmentCount: d.attachments?.length ?? 0,
+      }));
   },
 });
 
@@ -234,5 +386,31 @@ export const deleteAgentDraft = internalMutation({
     }
     await ctx.db.delete(draft._id);
     return true;
+  },
+});
+
+/**
+ * Confirms an uncertain createChat never arrived, unblocking the recipient for retry or a new draft.
+ * Only touches status === "unknown" rows; if the message already turned up in Messages, deletes the linked draft
+ * instead of releasing it.
+ */
+export const markCreateChatNotSent = mutation({
+  args: { address: v.string() },
+  returns: v.number(),
+  handler: async (ctx, { address }) => {
+    await assertAllowed(ctx);
+    const active = await findActiveCreateChat(ctx, [address]);
+    if (!active || active.status !== "unknown") return 0;
+    const state = await partDelivery(ctx, active, 1);
+    if (state.state !== "unknown") {
+      if ((state.state === "sent" || state.state === "delivered") && active.pendingDraftId) {
+        const draft = await ctx.db.get(active.pendingDraftId);
+        if (draft) await ctx.db.delete(draft._id);
+      }
+      return 0;
+    }
+    if (beingChecked(active)) throw new ConvexError(STILL_CHECKING);
+    await ctx.db.patch(active._id, { status: "failed", error: NOT_SENT_BY_USER, updatedAt: Date.now() });
+    return 1;
   },
 });

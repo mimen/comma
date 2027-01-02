@@ -551,7 +551,7 @@ export const coreMessagingPayload = v.union(
   flagPayload("markRead"),
   renamePayload,
   schedulePayload,
-  v.object({ kind: v.literal("createChat"), addresses: v.array(v.string()), text: v.string(), service: v.optional(v.union(v.literal("iMessage"), v.literal("SMS"))) }),
+  v.object({ kind: v.literal("createChat"), addresses: v.array(v.string()), text: v.string(), service: v.optional(v.union(v.literal("iMessage"), v.literal("SMS"), v.literal("auto"))) }),
   v.object({ kind: v.literal("sendAttachment"), storageId: v.id("_storage"), filename: v.string(), mimeType: v.string(), caption: v.optional(v.string()), isAudioMessage: v.boolean(), extraFiles: v.optional(v.array(extraAttachment)) }),
   v.object({ kind: v.literal("typing"), active: v.boolean(), expiresAt: v.number() }),
 );
@@ -741,16 +741,27 @@ export const outboxFields = {
   result: v.optional(commandResult),
   /** Client key of the retry command created from this failed/unknown send, to stop duplicate retries across devices. */
   retriedAs: v.optional(v.string()),
+  /** Pending new-thread draft tied to a createChat queued from Comma, removed by id once sent or unknown (kept on failure). */
+  pendingDraftId: v.optional(v.id("comma_drafts")),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
 
 export const draftAttachment = v.object({ storageId: v.id("_storage"), filename: v.string(), mimeType: v.string(), size: v.number() });
 export const draftSource = v.union(v.literal("user"), v.literal("agent"));
+/** Recipient target for a new-thread draft whose conversation does not exist yet. */
+export const pendingDraftTarget = v.object({
+  platform: v.literal("imessage"),
+  address: v.string(),
+  handleKey: v.string(),
+});
 
-/** What sits in a conversation's composer: the user's unsent text or a draft an agent prepared. */
+/** What sits in a conversation's composer, or a pending new-thread draft waiting to be sent. */
 export const draftFields = {
-  conversationId: v.id("comma_conversations"),
+  conversationId: v.optional(v.id("comma_conversations")),
+  pendingTarget: v.optional(pendingDraftTarget),
+  /** Synthetic conversation id (`new:imessage:<address>`) a draft carried before a real conversation promoted it. */
+  promotedFrom: v.optional(v.string()),
   text: v.string(),
   updatedAt: v.number(),
   /** Absent on rows written before agent drafts existed, which are all the user's. */
@@ -865,6 +876,17 @@ export const draftView = withSystemFields("comma_drafts", {
 export const draftListItem = v.object({
   conversationId: v.id("comma_conversations"), text: v.string(), updatedAt: v.number(),
   source: draftSource, note: v.optional(v.string()), attachmentCount: v.number(),
+});
+export const pendingDraftListItem = v.object({
+  draftId: v.id("comma_drafts"),
+  address: v.string(),
+  displayName: v.string(),
+  formattedAddress: v.string(),
+  text: v.string(),
+  updatedAt: v.number(),
+  source: draftSource,
+  note: v.optional(v.string()),
+  unknownSend: v.optional(v.object({ clientKey: v.string(), at: v.number(), error: v.optional(v.string()) })),
 });
 export const scheduledDoc = withSystemFields("comma_scheduled", scheduledFields);
 export const syncStateDoc = withSystemFields("comma_sync_state", syncStateFields);

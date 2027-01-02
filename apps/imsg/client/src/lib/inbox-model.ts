@@ -96,10 +96,16 @@ export function viewCounts(
   listed: readonly ChatSummary[],
   typeOf: (id: StateFilter) => TypeFilter,
   talkPeopleCount = 0,
+  pendingDraftsCount = 0,
 ): StateCounts {
   return Object.fromEntries(VIEWS.map(({ id }) => {
     const type = typeOf(id);
-    return [id, listCounts(isTab(id) ? listed : chats, type)[id] + (id === "talk" && includeTalkPeople(type) ? talkPeopleCount : 0)];
+    const extra = id === "talk" && includeTalkPeople(type)
+      ? talkPeopleCount
+      : id === "drafts" && includeTalkPeople(type)
+        ? pendingDraftsCount
+        : 0;
+    return [id, listCounts(isTab(id) ? listed : chats, type)[id] + extra];
   })) as StateCounts;
 }
 
@@ -335,10 +341,23 @@ export function tagsInUse(chats: readonly ChatSummary[]): string[] {
   return [...new Set(chats.flatMap((chat) => chat.crm?.tags ?? []))].sort();
 }
 
+export interface PendingNewDraft {
+  readonly draftId: string;
+  readonly address: string;
+  readonly displayName: string;
+  readonly formattedAddress: string;
+  readonly text: string;
+  readonly updatedAt: number;
+  readonly source: "user" | "agent";
+  readonly note?: string;
+  readonly unknownSend?: { readonly clientKey: string; readonly at: number; readonly error?: string };
+}
+
 export type InboxRow =
   | { kind: "section"; key: string; label: string; count: number }
   | { kind: "chat"; key: string; chat: ChatSummary }
-  | { kind: "talk-person"; key: string; person: OpenTalkPerson };
+  | { kind: "talk-person"; key: string; person: OpenTalkPerson }
+  | { kind: "pending-draft"; key: string; draft: PendingNewDraft };
 
 export interface InboxNavigationEntry {
   chat: ChatSummary;
@@ -586,6 +605,28 @@ function keepRow(row: InboxRow): InboxRow {
   return row;
 }
 
+export function includePendingDrafts(type: TypeFilter, refine?: RefineContext): boolean {
+  if (!includeTalkPeople(type, refine)) return false;
+  const service = refine?.refinements.service ?? "any";
+  return service === "any" || service === "imessage" || service.startsWith("imessage:");
+}
+
+function pendingDraftsOrder(
+  chats: readonly ChatSummary[],
+  pendingDrafts: readonly PendingNewDraft[],
+  oldestFirst = false,
+): InboxRow[] {
+  const dir = oldestFirst ? -1 : 1;
+  const entries: { updatedAt: number; row: InboxRow }[] = [
+    ...chats.map((chat) => ({ updatedAt: chat.draft?.updatedAt ?? 0, row: chatRow(chat) })),
+    ...pendingDrafts.map((draft) => ({
+      updatedAt: draft.updatedAt,
+      row: { kind: "pending-draft" as const, key: `pending-draft:${draft.draftId}`, draft },
+    })),
+  ];
+  return entries.sort((a, b) => dir * (b.updatedAt - a.updatedAt)).map((entry) => entry.row);
+}
+
 /** The complete presentation model: filtering, ordering, grouping, and keyboard order in one pure pass. */
 export function deriveInboxModel(
   chats: readonly ChatSummary[],
@@ -596,6 +637,7 @@ export function deriveInboxModel(
   refine?: RefineContext,
   talkPeople?: readonly OpenTalkPerson[],
   held: HeldRow | null = null,
+  pendingDrafts?: readonly PendingNewDraft[],
 ): InboxModel {
   const now = refine?.now ?? Date.now();
   const searching = searchQuery.trim().length > 0;
@@ -604,11 +646,13 @@ export function deriveInboxModel(
   const visibleTalkPeople = !searching && filters.state === "talk" && includeTalkPeople(filters.type, refine)
     ? (talkPeople ?? [])
     : [];
+  const visiblePendingDrafts = !searching && filters.state === "drafts" && includePendingDrafts(filters.type, refine)
+    ? (pendingDrafts ?? [])
+    : [];
   const rows = searching ? groupBySearchMatch(filtered, searchQuery, deepMatches, talkPeople)
     : isTab(filters.state) ? queueOrder(filtered, oldestFirst, held).map(chatRow)
     // Drafts read as one queue of prepared replies, ordered by when the draft was written, not by message age.
-    : filters.state === "drafts" ? [...filtered].sort((a, b) => (oldestFirst ? -1 : 1) * ((b.draft?.updatedAt ?? 0) - (a.draft?.updatedAt ?? 0)))
-      .map(chatRow)
+    : filters.state === "drafts" ? pendingDraftsOrder(filtered, visiblePendingDrafts, oldestFirst)
     : filters.state === "agents" ? groupByAttention(filtered, now, oldestFirst)
     : filters.state === "talk" ? groupByTalk(filtered, now, oldestFirst, visibleTalkPeople)
     : groupByAge(filtered, now, oldestFirst, held);

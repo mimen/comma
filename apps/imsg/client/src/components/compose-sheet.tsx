@@ -223,12 +223,13 @@ export function FromChip({ mailboxes, value, onChange }: {
   );
 }
 
-/** Attach, a hint or the error, Send later and Send. Each control shows only where its send path can do it. */
-export function SheetFooter({ onAttach, attaching, note, error, onLater, ready, sending, onSend }: {
+/** Attach, a hint or the error, Discard, Send later and Send. Each control shows only where its send path can do it. */
+export function SheetFooter({ onAttach, attaching, note, error, onDiscard, onLater, ready, sending, onSend }: {
   onAttach?: () => void;
   attaching?: boolean;
   note?: string;
   error?: string | null;
+  onDiscard?: () => void;
   onLater?: (event: GestureResponderEvent) => void;
   ready: boolean;
   sending: boolean;
@@ -244,6 +245,17 @@ export function SheetFooter({ onAttach, attaching, note, error, onLater, ready, 
         </IconButton>
       ) : null}
       <Text numberOfLines={2} style={[styles.hint, { color: error ? theme.destructive : theme.textTertiary }]}>{error ?? note ?? ""}</Text>
+      {onDiscard ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Discard draft"
+          disabled={sending}
+          onPress={onDiscard}
+          style={({ hovered }) => [styles.later, { opacity: sending ? 0.45 : 1 }, hovered && !sending && { backgroundColor: theme.rowHover }]}
+        >
+          <Text style={[styles.laterText, { color: theme.destructive }]}>Discard</Text>
+        </Pressable>
+      ) : null}
       {onLater ? (
         <Pressable
           accessibilityRole="button"

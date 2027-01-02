@@ -94,7 +94,10 @@ export const comma_outbox = defineTable({
   .index("by_conversation_createdAt", ["conversationId", "createdAt"])
   .index("by_resultGuid", ["resultGuid"]);
 
-export const comma_drafts = defineTable(draftFields).index("by_conversationId", ["conversationId"]).index("by_updatedAt", ["updatedAt"]);
+export const comma_drafts = defineTable(draftFields)
+  .index("by_conversationId", ["conversationId"])
+  .index("by_pendingHandleKey", ["pendingTarget.handleKey"])
+  .index("by_updatedAt", ["updatedAt"]);
 
 export const comma_talk_items = defineTable(talkItemFields)
   .index("by_bot_itemId", ["bot", "itemId"])
