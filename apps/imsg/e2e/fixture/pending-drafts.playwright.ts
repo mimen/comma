@@ -58,9 +58,8 @@ test("a new-thread draft lists in Drafts, opens with recipient details, persists
   await page.waitForTimeout(500);
   await page.screenshot({ path: OPEN_SCREENSHOT, animations: "disabled" });
 
-  // Edit and verify persistence across close + reopen.
+  // Edit and verify persistence across close + reopen (closing flushes any pending debounced save).
   await message.fill("Hey DJ Nozu, are you around May 10 for a late set?");
-  await page.waitForTimeout(450);
   await sheet.getByRole("button", { name: "Close New message" }).click();
   await expect(sheet).toHaveCount(0);
   await expect(row).toContainText("Hey DJ Nozu, are you around May 10 for a late set?");

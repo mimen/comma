@@ -69,7 +69,9 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
   const [sending, setSending] = useState(false);
   const [pendingDraft, setPendingDraft] = useState<PendingNewDraft | null>(null);
   const [pendingMissing, setPendingMissing] = useState(false);
-  const hydratedDraftRef = useRef<string | null>(null);
+  const hydratedDraftRef = useRef<{ draftId: string; updatedAt: number; text: string } | null>(null);
+  const dirtyLocalRef = useRef(false);
+  const pendingSaveRef = useRef<{ draftId: string; text: string } | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toRef = useRef<TextInput>(null);
   const bodyRef = useRef<TextInput>(null);
@@ -89,29 +91,39 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
     }
     setPendingMissing(false);
     setPendingDraft(value);
-    if (hydratedDraftRef.current !== value.draftId) {
-      hydratedDraftRef.current = value.draftId;
+    const prev = hydratedDraftRef.current;
+    if (!dirtyLocalRef.current && (prev?.draftId !== value.draftId || prev.updatedAt !== value.updatedAt || prev.text !== value.text)) {
+      hydratedDraftRef.current = { draftId: value.draftId, updatedAt: value.updatedAt, text: value.text };
       setRecipients([{ address: value.address, name: value.displayName }]);
       setText(value.text);
     }
   };
 
+  const cancelPendingSave = (): void => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
+  };
+
   const handleTextChange = (next: string): void => {
     setText(next);
     if (!draftId || !pendingDraft) return;
+    dirtyLocalRef.current = true;
+    pendingSaveRef.current = { draftId, text: next };
     if (saveTimerRef.current !== null) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
-      convexClient.mutation(commaDraftsApi.setPendingDraft, { draftId: draftId as never, text: next }).catch(() => undefined);
+      const queued = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (queued) convexClient.mutation(commaDraftsApi.setPendingDraft, { draftId: queued.draftId as never, text: queued.text }).catch(() => undefined);
     }, 350);
   };
 
   const discardPending = (): void => {
     if (!draftId || sending) return;
-    if (saveTimerRef.current !== null) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+    cancelPendingSave();
     convexClient.mutation(commaDraftsApi.clearPendingDraft, { draftId: draftId as never })
       .then(() => onClose())
       .catch(() => showToast("Couldn't discard the draft"));
@@ -179,6 +191,7 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
   const send = (): void => {
     const body = text.trim();
     if (recipients.length === 0 || body === "" || sending) return;
+    cancelPendingSave();
     setSending(true);
     // Someone with an iMessage thread gets an ordinary send there, so its bubble, Cancel, Retry and failure toast are the
     // composer's, and Retry never repeats a message that may have gone out.
@@ -246,6 +259,11 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
       if (saveTimerRef.current !== null) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
+      }
+      const queued = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      if (queued) {
+        convexClient.mutation(commaDraftsApi.setPendingDraft, { draftId: queued.draftId as never, text: queued.text }).catch(() => undefined);
       }
       searchSeqRef.current += 1;
       cancelAirtable();

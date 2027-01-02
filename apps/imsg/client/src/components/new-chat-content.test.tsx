@@ -30,7 +30,7 @@ if (process.env.COMMA_NEW_CHAT_CHILD !== "1") {
   mock.module("@expo/vector-icons/Ionicons", () => ({ default: Nothing }));
   mock.module("expo-router", () => ({ router: { push: () => undefined } }));
   mock.module("@/components/compose-sheet", () => ({
-    ChipField: Nothing, ComposeSheet: Children, WEB_INPUT: {},
+    ChipField: Nothing, ComposeSheet: Children, SheetField: Children, WEB_INPUT: {},
     SheetFooter: ({ onSend }: { onSend: () => void }) => { press = onSend; return null; },
   }));
   mock.module("./avatar", () => ({ PersonAvatar: Nothing }));
