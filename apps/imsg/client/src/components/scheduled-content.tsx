@@ -248,7 +248,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: "row", gap: 6 },
   button: { alignItems: "center", borderRadius: 8, flexDirection: "row", gap: 6, height: 30, paddingHorizontal: 12 },
   buttonText: { fontSize: 12.5, fontWeight: "600" },
-  buttonsBelow: { marginTop: 10 },
+  buttonsBelow: { flexWrap: "wrap", marginTop: 10 },
   inlineActions: { flexDirection: "row", gap: 2, marginLeft: -6, marginTop: 6 },
   floating: { borderRadius: 8, borderWidth: 1, flexDirection: "row", gap: 2, padding: 2, position: "absolute", right: 8, top: 8 },
   quietAction: { alignItems: "center", borderRadius: 6, height: 26, justifyContent: "center", minWidth: 26, paddingHorizontal: 6 },
