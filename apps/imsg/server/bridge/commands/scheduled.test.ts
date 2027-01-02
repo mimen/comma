@@ -159,6 +159,18 @@ test("a Send later whose answer was lost is unknown, and the list is refreshed t
   } finally { create.mockRestore(); }
 });
 
+test("a Send now whose answer was lost asks for the list again", async () => {
+  const h = await harness();
+  let asked = 0;
+  h.ctx.commands = new ChatCommands(h.bb, new ContactBook(h.bb), () => { asked++; });
+  const update = spyOn(h.bb, "updateScheduledMessage").mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+  try {
+    const error = await scheduledHandlers.sendScheduledNow.execute(h.ctx, { kind: "sendScheduledNow", bbId: 7 }).catch((e: unknown) => e);
+    expect((error as Error).constructor.name).toBe("UnknownSendError");
+    expect(asked).toBe(1);
+  } finally { update.mockRestore(); }
+});
+
 test("a scheduled message that already went out, or is going out, is never moved or cancelled by Edit, Cancel, or Send now", async () => {
   for (const status of ["complete", "in-progress"] as const) {
     const h = await harness();

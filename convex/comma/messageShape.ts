@@ -114,6 +114,10 @@ export function messageRead<T extends StoredMessage>(row: T): T {
   return { ...row, platform: row.platform ?? "imessage", imessage, ...flat, isTapback: isAssociatedMessage };
 }
 
+/** Whether Messages gave up on a text. It keeps an old error code on one that did arrive, so a delivery or read time outranks it. */
+export const couldNotDeliver = (row: StoredMessage & Pick<CommaMessageDoc, "dateDelivered" | "dateRead">): boolean =>
+  Boolean(messageImessage(row)?.error) && !row.dateDelivered && !row.dateRead;
+
 /** An attachment's chat.db fields, from its side object or its flat legacy fields. */
 export function attachmentImessage(row: StoredAttachment): CommaImessageAttachment | undefined {
   if (row.imessage) return row.imessage;

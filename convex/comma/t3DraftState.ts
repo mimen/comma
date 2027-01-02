@@ -7,7 +7,7 @@ import type { QueryCtx } from "../_generated/server";
 import { personName } from "../identity/names";
 
 import { findMessage } from "./conversationLookup";
-import { isPreviewable, messageImessage, scopeOf } from "./messageShape";
+import { couldNotDeliver, isPreviewable, scopeOf } from "./messageShape";
 import { listReader } from "./views";
 
 /**
@@ -37,8 +37,6 @@ const MAX_ATTEMPTS = 20;
 
 /** A message somebody wrote and that went out: no reaction, group event, unsent message or send still in flight or stranded. */
 const isReal = (row: Message) => isPreviewable(row) && !row.sendState && !couldNotDeliver(row);
-/** Messages keeps an old error code on a text that did arrive, so a delivery or read time outranks it. */
-const couldNotDeliver = (row: Message) => Boolean(messageImessage(row)?.error) && !row.dateDelivered && !row.dateRead;
 const isInFlight = (row: Message) => row.sendState === "queued" || row.sendState === "sending";
 
 /** One person on the other end, so a reply from the user answers whatever the draft would have. */

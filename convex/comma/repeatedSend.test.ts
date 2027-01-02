@@ -40,13 +40,12 @@ async function setup() {
     const [claim] = await t.mutation(internal.comma.outbox.claimOutbox, { now: Date.now(), leaseMs: 1000, limit: 10, lane: "imessage" });
     await t.mutation(internal.comma.outbox.completeOutbox, { clientKey, claimToken: claim!.claimToken!, status: "unknown", error: "timed out" });
   };
-  const arrives = (conversationId: Id<"comma_conversations">, text: string, file?: string) => t.run(async (ctx) => {
-    const guid = `real-${text}${file ?? ""}`;
+  const arrives = (conversationId: Id<"comma_conversations">, text: string, file?: string, { guid = `real-${text}${file ?? ""}`, error = 0, clientKey }: { guid?: string; error?: number; clientKey?: string } = {}) => t.run(async (ctx) => {
     await ctx.db.insert("comma_messages", { guid, conversationId, chatGuid: CHAT, dateCreated: Date.now(), isFromMe: true, text, service: "iMessage",
-      error: 0, edited: false, retracted: false, isTapback: false, reactions: [], isGroupEvent: false, mentions: [], attachmentGuids: file ? [`f-${file}`] : [], sourceVersion: 1 });
+      error, ...(clientKey ? { clientKey } : {}), edited: false, retracted: false, isTapback: false, reactions: [], isGroupEvent: false, mentions: [], attachmentGuids: file ? [`f-${file}`] : [], sourceVersion: 1 });
     if (file) await ctx.db.insert("comma_attachments", { guid: `f-${file}`, messageGuid: guid, conversationId, mimeType: "image/png", imessage: { transferName: file, isSticker: false, isOnDisk: true }, hideAttachment: false, sourceVersion: 1 });
   });
-  const scheduled = (status: "pending" | "interrupted" | "failed", sendAt: number, text: string) => t.run((ctx) => ctx.db.insert("comma_scheduled", {
+  const scheduled = (status: "pending" | "in-progress" | "complete" | "interrupted" | "failed", sendAt: number, text: string) => t.run((ctx) => ctx.db.insert("comma_scheduled", {
     platform: "imessage", bbId: 7, conversationId: c, chatGuid: CHAT, text, sendAt, status, updatedAt: Date.now() }));
   return { t, c, chat, storageId, send, lose, arrives, scheduled };
 }
@@ -124,4 +123,65 @@ test("a scheduled text that certainly failed can be sent at once", async () => {
   const { send, scheduled } = await setup();
   await scheduled("failed", Date.now(), "See you then");
   await send({ kind: "sendScheduledNow", bbId: 7 });
+});
+
+test("the same new chat typed another way is still the same new chat", async () => {
+  const { chat, lose, send, arrives } = await setup();
+  await lose({ ...newChat, addresses: ["(555) 000-9999"] });
+  await expect(send({ ...newChat, addresses: ["+15550009999"] })).rejects.toThrow(STILL_CHECKING);
+  await arrives(await chat("+15550009999"), "Doors at nine");
+  await expect(send({ ...newChat, addresses: ["555-000-9999"] })).rejects.toThrow(ALREADY_SENT);
+  await lose({ ...newChat, addresses: ["Sam@Example.com"] });
+  await expect(send({ ...newChat, addresses: ["sam@example.com"] })).rejects.toThrow(STILL_CHECKING);
+});
+
+test("a copy Messages couldn't deliver doesn't stop the user trying again", async () => {
+  const { c, chat, lose, send, arrives, scheduled } = await setup();
+  await lose(newChat);
+  await arrives(await chat("+15550009999"), "Doors at nine", undefined, { error: 22 });
+  await scheduled("interrupted", Date.now(), "See you then");
+  await arrives(c, "See you then", undefined, { error: 22 });
+  vi.setSystemTime(Date.now() + 4 * MINUTE);
+  await send(newChat);
+  await send({ kind: "sendScheduledNow", bbId: 7 });
+});
+
+test("another picture with the same name that went out doesn't stop one that didn't", async () => {
+  const { c, storageId, lose, send, arrives } = await setup();
+  const photo = { kind: "sendAttachment" as const, storageId, filename: "image.png", mimeType: "image/png", isAudioMessage: false };
+  await lose(photo);
+  await arrives(c, "", "image.png", { clientKey: "another-send" });
+  vi.setSystemTime(Date.now() + 4 * MINUTE);
+  await send(photo);
+});
+
+test.each(["in-progress", "interrupted", "complete"] as const)("a Send later that was saved and is %s can't be scheduled again", async (status) => {
+  const { lose, send, scheduled } = await setup();
+  const soon = { ...later(), sendAt: Date.now() + 5 * MINUTE };
+  await lose(soon);
+  await scheduled(status, soon.sendAt, soon.text);
+  vi.setSystemTime(soon.sendAt + 5_000);
+  await expect(send(later())).rejects.toThrow(ALREADY_SCHEDULED);
+});
+
+const sendNow = { kind: "sendScheduledNow" as const, bbId: 7 };
+const editIt = () => ({ kind: "editScheduled" as const, bbId: 7, text: "See you then!", sendAt: Date.now() + 60 * MINUTE });
+
+test("a scheduled text whose time has come counts as maybe sent before the Mini says so", async () => {
+  const { c, send, arrives, scheduled } = await setup();
+  await scheduled("pending", Date.now(), "See you then");
+  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(STILL_CHECKING);
+  await arrives(c, "See you then");
+  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(ALREADY_SENT);
+});
+
+test("a Send now whose answer was lost holds back another one, and an Edit, until it is known", async () => {
+  const { c, lose, send, arrives, scheduled } = await setup();
+  await scheduled("pending", Date.now() + 60 * MINUTE, "See you then");
+  await lose(sendNow);
+  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(STILL_CHECKING);
+  vi.setSystemTime(Date.now() + 4 * MINUTE);
+  await send(editIt());
+  await arrives(c, "See you then");
+  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(ALREADY_SENT);
 });

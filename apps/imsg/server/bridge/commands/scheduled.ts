@@ -57,7 +57,13 @@ export const scheduledHandlers = {
   } },
   sendScheduledNow: { execute: async (ctx, payload) => {
     await scheduledTarget(ctx, payload.bbId);
-    accept(await new ScheduledSendNow(ctx.commands.bb).send(payload.bbId));
+    try {
+      accept(await new ScheduledSendNow(ctx.commands.bb).send(payload.bbId));
+    } catch (error) {
+      // The list then shows whether BlueBubbles took it.
+      if (error instanceof UnknownSendError) ctx.commands.scheduledChanged();
+      throw error;
+    }
     await publishAfterEffect(ctx, "Scheduled message sent now");
     return { kind: "sendScheduledNow", ok: true };
   } },

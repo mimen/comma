@@ -9,7 +9,7 @@ import type { CommandResult, CommaPendingSendState } from "../schema/comma/valid
 import { internalMutation, mutation } from "./changeLog";
 import { findMessage } from "./conversationLookup";
 import { beingChecked, enqueueCommand, EXPIRING_KINDS, STILL_CHECKING } from "./enqueue";
-import { FLAT_MESSAGE_UNSET, isPreviewable, messageImessage, scopeOf } from "./messageShape";
+import { FLAT_MESSAGE_UNSET, couldNotDeliver, isPreviewable, messageImessage, scopeOf } from "./messageShape";
 import { carryRetractedAnchor, carryTempAnchor, refreshMentionAnchor } from "./triage";
 
 /**
@@ -192,8 +192,8 @@ export async function landLostImessage(ctx: MutationCtx, { clientKey }: Pick<Doc
   }
 }
 
-type Copy = Pick<Doc<"comma_messages">, "conversationId" | "dateCreated" | "isFromMe" | "clientKey" | "sendState" | "retracted" | "isGroupEvent" | "text" | "imessage">;
-const isUnkeyedCopy = (message: Copy): boolean => message.isFromMe && !message.clientKey && isPreviewable(message) && !message.imessage?.error;
+type Copy = Pick<Doc<"comma_messages">, "conversationId" | "dateCreated" | "isFromMe" | "clientKey" | "sendState" | "retracted" | "isGroupEvent" | "text" | "imessage" | "dateDelivered" | "dateRead">;
+const isUnkeyedCopy = (message: Copy): boolean => message.isFromMe && !message.clientKey && isPreviewable(message) && !couldNotDeliver(message);
 
 /** A message of the user's the Mac reports without a key: a send in its conversation whose outcome is unknown may be it. */
 export async function landUnkeyedCopy(ctx: MutationCtx, message: Copy): Promise<void> {
