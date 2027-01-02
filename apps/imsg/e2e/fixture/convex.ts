@@ -995,11 +995,8 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
             agent.outbox.sentDraft(draft.agentChatId);
             drafts.delete(chatGuid);
           }
-          if (payload.kind === "createChat" && payload.addresses.length === 1) {
-            const targetKey = handleKey(payload.addresses[0]!);
-            for (const [id, pending] of pendingDrafts) {
-              if (handleKey(pending.address) === targetKey && pending.text === payload.text) pendingDrafts.delete(id);
-            }
+          if (payload.kind === "createChat" && typeof args.pendingDraftId === "string") {
+            pendingDrafts.delete(args.pendingDraftId);
           }
           const receipt = { id: `outbox-${clientKey}`, clientKey, updatedAt: Date.now(), status: "sent" as const, ...(result ? { result } : {}), ...(resultGuid ? { resultGuid } : {}) };
           receipts.set(clientKey, receipt);

@@ -741,6 +741,8 @@ export const outboxFields = {
   result: v.optional(commandResult),
   /** Client key of the retry command created from this failed/unknown send, to stop duplicate retries across devices. */
   retriedAs: v.optional(v.string()),
+  /** Pending new-thread draft tied to a createChat queued from Comma, removed by id once sent or unknown (kept on failure). */
+  pendingDraftId: v.optional(v.id("comma_drafts")),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
@@ -752,7 +754,6 @@ export const pendingDraftTarget = v.object({
   platform: v.literal("imessage"),
   address: v.string(),
   handleKey: v.string(),
-  recipientName: v.optional(v.string()),
 });
 
 /** What sits in a conversation's composer, or a pending new-thread draft waiting to be sent. */

@@ -8,6 +8,7 @@ import { personName } from "../identity/names";
 
 import { soleAccountScope } from "./accountScope";
 import { findConversation, findMessage } from "./conversationLookup";
+import { createChatTargetKey } from "./enqueue";
 import { isPreviewable, messageImessage, scopeOf } from "./messageShape";
 import { listReader } from "./views";
 
@@ -183,6 +184,58 @@ export async function messagesSince(ctx: QueryCtx, conversationId: Id<"comma_con
     since.mine = { at: row.dateCreated };
   }
   return since;
+}
+
+/**
+ * Newest real message in a conversation regardless of baseline, used when a card prepared as a "new chat" discovers
+ * an existing conversation whose messages predate the draft. Falls back to the conversation's own timestamp if empty.
+ */
+export async function latestRealMessage(
+  ctx: QueryCtx,
+  conversation: Conversation,
+  address: (raw: string) => string,
+): Promise<{ by: "me"; at: number } | { by: "them"; at: number; senderName: string }> {
+  const rows = await ctx.db.query("comma_messages")
+    .withIndex("by_conversation_date", (q) => q.eq("conversationId", conversation._id)).order("desc").take(RECENT);
+  const newest = rows.find(isReal);
+  if (!newest) {
+    return { by: "them", at: conversation.lastMessageAt || conversation.updatedAt, senderName: conversation.displayName };
+  }
+  if (newest.isFromMe) return { by: "me", at: newest.dateCreated };
+  const sender = newest.gmail?.from ?? newest.sender;
+  const person = sender ? personName(await listReader(ctx).person(sender.address)) : null;
+  return {
+    by: "them",
+    at: newest.dateCreated,
+    senderName: person ?? sender?.name ?? (sender ? address(sender.address) : conversation.displayName),
+  };
+}
+
+/**
+ * Finds a createChat sent outside this card's clientKey (for example from Comma's own New message sheet) so T3
+ * reports it as sent in Comma rather than discarded, and picks up any created conversationId.
+ */
+export async function externalCreateChat(
+  ctx: QueryCtx,
+  recipientAddress: string,
+  options: { draftId?: string; clientKey?: string; since?: number },
+): Promise<Command | null> {
+  const target = createChatTargetKey([recipientAddress]);
+  for (const status of ["sent", "unknown", "claimed", "pending"] as const) {
+    const rows = await ctx.db.query("comma_outbox")
+      .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", "imessage").eq("status", status))
+      .order("desc")
+      .take(100);
+    const match = rows.find((row) => {
+      if (row.payload.kind !== "createChat") return false;
+      if (options.clientKey && isPartOf(row.clientKey, options.clientKey)) return false;
+      if (options.draftId && row.pendingDraftId === options.draftId) return true;
+      if (createChatTargetKey(row.payload.addresses) !== target) return false;
+      return status !== "sent" || row.createdAt >= (options.since ?? 0);
+    });
+    if (match) return match;
+  }
+  return null;
 }
 
 const isPartOf = (key: string, clientKey: string) => key === clientKey || key.startsWith(`${clientKey}:`);

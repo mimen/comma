@@ -971,6 +971,7 @@ export declare const api: {
             | { kind: "unsettle"; messageGuid?: string }
             | { kind: "pin"; value: boolean }
             | { kind: "mute"; value: boolean };
+          pendingDraftId?: Id<"comma_drafts">;
         },
         Id<"comma_outbox">
       >;
@@ -1693,6 +1694,7 @@ export declare const api: {
             | { kind: "unsettle"; messageGuid?: string }
             | { kind: "pin"; value: boolean }
             | { kind: "mute"; value: boolean };
+          pendingDraftId?: Id<"comma_drafts">;
           result?:
             | {
                 kind: "send";
@@ -2392,7 +2394,6 @@ export declare const api: {
             address: string;
             handleKey: string;
             platform: "imessage";
-            recipientName?: string;
           };
           promotedFrom?: string;
           source?: "user" | "agent";
@@ -5293,6 +5294,7 @@ export declare const internal: {
             | { kind: "unsettle"; messageGuid?: string }
             | { kind: "pin"; value: boolean }
             | { kind: "mute"; value: boolean };
+          pendingDraftId?: Id<"comma_drafts">;
           result?:
             | {
                 kind: "send";
@@ -6541,6 +6543,7 @@ export declare const internal: {
             | { kind: "unsettle"; messageGuid?: string }
             | { kind: "pin"; value: boolean }
             | { kind: "mute"; value: boolean };
+          pendingDraftId?: Id<"comma_drafts">;
           result?:
             | {
                 kind: "send";
@@ -7638,7 +7641,6 @@ export declare const internal: {
           }>;
           force?: boolean;
           note?: string;
-          recipientName?: string;
           text: string;
           to: string;
         },

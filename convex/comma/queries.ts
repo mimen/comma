@@ -169,7 +169,7 @@ async function pendingDraftItem(ctx: QueryCtx, draft: Doc<"comma_drafts">) {
   if (!draft.pendingTarget) return null;
   const formattedAddress = displayDraftAddress(draft.pendingTarget.address);
   const person = await personForNormalized(ctx, draft.pendingTarget.address);
-  const displayName = personName(person) ?? draft.pendingTarget.recipientName ?? formattedAddress;
+  const displayName = personName(person) ?? formattedAddress;
   return {
     draftId: draft._id,
     address: draft.pendingTarget.address,

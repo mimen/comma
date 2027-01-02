@@ -11,7 +11,6 @@ import {
 import { settleDraftChat } from "./agent";
 import { sameSecret } from "./bridgeAuth";
 import { internalMutation, mutation } from "./changeLog";
-import { handleKey } from "./conversationIdentity";
 import { enqueueCommand, repeatedSend } from "./enqueue";
 import { laneOf, laneOfRow, laneSpec, wakeLane } from "./lanes";
 import { claimPendingSend, completePendingSend, expireIfStale, strandPendingSend } from "./pendingSends";
@@ -87,23 +86,25 @@ async function applyTriage(ctx: MutationCtx, clientKey: string, conversationId: 
 }
 
 export const enqueue = mutation({
-  args: { clientKey: v.string(), conversationId: v.optional(v.id("comma_conversations")), payload: outboxPayload, clientSentAt: v.optional(v.number()) },
+  args: {
+    clientKey: v.string(), conversationId: v.optional(v.id("comma_conversations")), payload: outboxPayload,
+    clientSentAt: v.optional(v.number()), pendingDraftId: v.optional(v.id("comma_drafts")),
+  },
   returns: v.id("comma_outbox"),
   handler: async (ctx, args) => {
     await assertAllowed(ctx);
-    const { conversationId, payload } = args;
+    const { conversationId, payload, pendingDraftId } = args;
     if (conversationId && isTriage(payload)) return await applyTriage(ctx, args.clientKey, conversationId, payload);
     const repeated = await repeatedSend(ctx, args);
     const { id, created } = repeated ? { id: repeated, created: true } : await enqueueCommand(ctx, args);
     if (!created) return id;
     if (!conversationId) {
-      if (payload.kind === "createChat" && payload.addresses.length === 1) {
-        const pending = await ctx.db
-          .query("comma_drafts")
-          .withIndex("by_pendingHandleKey", (q) => q.eq("pendingTarget.handleKey", handleKey(payload.addresses[0]!)))
-          .unique();
-        if (pending && pending.text.trim() === payload.text.trim()) {
-          await ctx.db.delete(pending._id);
+      // Keep the draft intact while createChat is in flight so a failed send never loses it; persist the latest text
+      // and delete the draft by id once completeOutbox / claimOutbox settles the command as sent or unknown.
+      if (payload.kind === "createChat" && pendingDraftId) {
+        const pending = await ctx.db.get(pendingDraftId);
+        if (pending && !pending.conversationId && pending.text !== payload.text) {
+          await ctx.db.patch(pending._id, { text: payload.text, source: "user", updatedAt: Date.now() });
         }
       }
       return id;
@@ -214,6 +215,10 @@ export const claimOutbox = internalMutation({
       });
       if (!retry) {
         if (row.payload.kind === "send") await strandPendingSend(ctx, row.clientKey, "failed");
+        if (row.pendingDraftId) {
+          const pending = await ctx.db.get(row.pendingDraftId);
+          if (pending) await ctx.db.delete(pending._id);
+        }
         await laneSpec(lane).onUnknown?.(ctx, row);
       }
     }
@@ -275,6 +280,10 @@ export const completeOutbox = internalMutation({
     if (status === "sent") await spec.onResult?.(ctx, completed);
     if (status === "failed") await spec.onFailed?.(ctx, completed);
     if (row.payload.kind === "send") await completePendingSend(ctx, clientKey, status, resultGuid);
+    if ((status === "sent" || status === "unknown") && row.pendingDraftId) {
+      const pending = await ctx.db.get(row.pendingDraftId);
+      if (pending) await ctx.db.delete(pending._id);
+    }
     if (status === "unknown") await spec.onUnknown?.(ctx, completed);
     return true;
   },

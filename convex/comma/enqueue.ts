@@ -4,10 +4,10 @@ import { ConvexError } from "convex/values";
 import { NOT_SENT_AFTER_MS, NOT_SENT_ERROR, pendingGuid } from "../../apps/imsg/shared/pending-send";
 import { messageService } from "../../apps/imsg/shared/platform-profile";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { MutationCtx } from "../_generated/server";
+import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { legacyAiPayload, type CommaOutboxPayload, type CommaRoute } from "../schema/comma/validators";
 
-import { sendRoute } from "./conversationIdentity";
+import { handleKey, sendRoute } from "./conversationIdentity";
 import { laneOf, laneOfRow, wakeLane } from "./lanes";
 import { profileRoute, unsupportedReason } from "./routeSupport";
 
@@ -77,9 +77,39 @@ export async function repeatedSend(ctx: MutationCtx, { clientKey, conversationId
   return null;
 }
 
+/** Canonical recipient-set key for a createChat command, order-independent and normalized. */
+export function createChatTargetKey(addresses: readonly string[]): string {
+  return [...new Set(addresses.map((address) => handleKey(address)))].sort().join(",");
+}
+
+/** Finds an in-flight or uncertain createChat to the exact same recipients, so a second one is never queued. */
+export async function findActiveCreateChat(ctx: QueryCtx, addresses: readonly string[]): Promise<Doc<"comma_outbox"> | null> {
+  const target = createChatTargetKey(addresses);
+  for (const status of ["pending", "claimed", "unknown"] as const) {
+    const rows = await ctx.db.query("comma_outbox")
+      .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", "imessage").eq("status", status))
+      .order("desc")
+      .take(100);
+    const match = rows.find((row) => row.payload.kind === "createChat" && createChatTargetKey(row.payload.addresses) === target);
+    if (match) return match;
+  }
+  return null;
+}
+
+/** Refuses queuing or preparing a new chat while another createChat to the same recipient is waiting, running, or unknown. */
+export async function assertNoActiveCreateChat(ctx: QueryCtx, addresses: readonly string[]): Promise<void> {
+  const active = await findActiveCreateChat(ctx, addresses);
+  if (!active) return;
+  if (active.status === "unknown") {
+    throw new ConvexError("An earlier new chat to this recipient may have already gone out. Check Messages before sending again.");
+  }
+  throw new ConvexError("A new chat to this recipient is already being sent.");
+}
+
 /** Idempotent on clientKey. A send shows its pending bubble at once. */
-export async function enqueueCommand(ctx: MutationCtx, { clientKey, conversationId, payload, clientSentAt }: {
+export async function enqueueCommand(ctx: MutationCtx, { clientKey, conversationId, payload, clientSentAt, pendingDraftId }: {
   clientKey: string; conversationId?: Id<"comma_conversations">; payload: CommaOutboxPayload; clientSentAt?: number;
+  pendingDraftId?: Id<"comma_drafts">;
 }): Promise<{ id: Id<"comma_outbox">; created: boolean }> {
   const existing = await ctx.db
     .query("comma_outbox")
@@ -98,11 +128,15 @@ export async function enqueueCommand(ctx: MutationCtx, { clientKey, conversation
   const route = conversation ? sendRoute(conversation) : undefined;
   const unsupported = conversation && route && unsupportedReason(route, conversation.isGroup, payload);
   if (unsupported) throw new ConvexError(unsupported);
+  if (payload.kind === "createChat") await assertNoActiveCreateChat(ctx, payload.addresses);
   if (payload.kind === "sendEmail") await checkNewEmail(ctx, payload);
   if (payload.kind === "sendEmail" || payload.kind === "send") await checkEmailFiles(ctx, payload.email);
   // A new email names its mailbox. ponytail: createChat names no platform, so it is iMessage's until another platform creates chats.
   const platform = route?.platform ?? (payload.kind === "sendEmail" ? "gmail" : "imessage");
-  const id = await insertCommand(ctx, { clientKey, conversationId, route, payload, platform, now });
+  const id = await insertCommand(ctx, {
+    clientKey, conversationId, route, payload, platform, now,
+    ...(pendingDraftId ? { pendingDraftId } : {}),
+  });
   if (payload.kind === "send" && conversation && route) await createPendingSend(ctx, { conversation, route, clientKey, payload, now });
   if (EXPIRING_KINDS.has(payload.kind)) await ctx.scheduler.runAfter(NOT_SENT_AFTER_MS, expireRef, { clientKey });
   return { id, created: true };
@@ -128,7 +162,7 @@ async function checkNewEmail(ctx: MutationCtx, payload: Extract<CommaOutboxPaylo
 /** Inserts a pending command into its lane, and starts the lane's executor when Convex runs it. */
 export async function insertCommand(ctx: MutationCtx, { platform, now, ...fields }: {
   clientKey: string; conversationId?: Id<"comma_conversations">; route?: CommaRoute; payload: CommaOutboxPayload;
-  platform: CommaRoute["platform"]; now: number;
+  platform: CommaRoute["platform"]; now: number; pendingDraftId?: Id<"comma_drafts">;
 }): Promise<Id<"comma_outbox">> {
   const { lane } = laneOf(platform, fields.payload);
   const id = await ctx.db.insert("comma_outbox", { ...fields, lane, status: "pending", attempts: 0, createdAt: now, updatedAt: now });

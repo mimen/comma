@@ -210,7 +210,7 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
     const payload = draftId
       ? { kind: "createChat" as const, addresses: recipients.map((c) => c.address), text: body, service: "auto" as const }
       : { kind: "createChat" as const, addresses: recipients.map((c) => c.address), text: body };
-    runCommand(null, payload)
+    runCommand(null, payload, draftId ? { pendingDraftId: draftId as never } : undefined)
       .then(({ conversationId }) => {
         onClose();
         if (conversationId) show(conversationId);

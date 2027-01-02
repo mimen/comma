@@ -21,12 +21,15 @@ import {
   pendingConversationId, promotePendingDraft, recordedAttachments, recordUploadRow,
   validateNewRecipient, writeAgentDraft, writePendingAgentDraft,
 } from "./drafts";
-import { enqueueCommand } from "./enqueue";
+import { assertNoActiveCreateChat, enqueueCommand } from "./enqueue";
 import { scopeOf } from "./messageShape";
 import { resolveConversationNames } from "./names";
 import { personForNormalized } from "./personLookup";
 import { slackNames } from "./slackPeople";
-import { baseline, baselineOf, createdConversationId, delivery, isDirect, latestReply, messagesSince, overall, partKey, partsOf, type Part } from "./t3DraftState";
+import {
+  baseline, baselineOf, createdConversationId, delivery, externalCreateChat, isDirect, latestRealMessage,
+  latestReply, messagesSince, overall, partKey, partsOf, type Part,
+} from "./t3DraftState";
 import { listReader, messagePage } from "./views";
 
 export { displayPhone };
@@ -44,10 +47,10 @@ type Draft = Doc<"comma_drafts">;
 const displayAddress = displayDraftAddress;
 const SLACK_TARGET_RE = /^(?:slack:|#|[CDGU][A-Z0-9]{8,}$)/i;
 
-async function pendingRecipientOf(ctx: QueryCtx, address: string, fallbackName?: string) {
+async function pendingRecipientOf(ctx: QueryCtx, address: string) {
   const formatted = displayAddress(address);
   const person = await personForNormalized(ctx, address);
-  return { name: personName(person) ?? (fallbackName?.trim() || formatted), address: formatted };
+  return { name: personName(person) ?? formatted, address: formatted };
 }
 
 const promotionFields = (realId: Id<"comma_conversations">, requestedId: string) =>
@@ -147,7 +150,7 @@ export const read = internalQuery({
     if (!draft.conversationId) {
       const pending = draft.pendingTarget;
       if (!pending) return mismatch;
-      const recipient = await pendingRecipientOf(ctx, pending.address, pending.recipientName);
+      const recipient = await pendingRecipientOf(ctx, pending.address);
       if (recipient.address !== recipientAddress && pending.address !== recipientAddress) return mismatch;
       return {
         conversationId: pendingConversationId(pending), draftId, updatedAt, source: "agent" as const, text: draft.text,
@@ -220,7 +223,6 @@ export const prepare = internalMutation({
   args: {
     to: v.string(), text: v.string(), note: v.optional(v.string()), force: v.optional(v.boolean()),
     attachments: v.optional(v.array(emailAttachment)),
-    recipientName: v.optional(v.string()),
   },
   returns: v.union(
     v.object({ error: v.union(v.literal("no_conversation"), v.literal("user_draft")) }),
@@ -228,7 +230,7 @@ export const prepare = internalMutation({
     v.object({ error: v.literal("invalid_recipient"), detail: v.string() }),
     v.object(cardFields),
   ),
-  handler: async (ctx, { to, text, note, force, attachments: uploads = [], recipientName }) => {
+  handler: async (ctx, { to, text, note, force, attachments: uploads = [] }) => {
     if (!text.trim() && uploads.length === 0) throw new Error("A draft needs text or an attachment");
     const target = parseTarget(to);
     const id = ctx.db.normalizeId("comma_conversations", to);
@@ -243,11 +245,11 @@ export const prepare = internalMutation({
       // Check again with normalized address in case formatting hid an existing conversation.
       const normalizedMatch = await findConversation(ctx, { address: validated.address });
       if (!normalizedMatch) {
+        await assertNoActiveCreateChat(ctx, [validated.address]);
         const pendingTarget = {
           platform: "imessage" as const,
           address: validated.address,
           handleKey: validated.handleKey,
-          ...(recipientName?.trim() ? { recipientName: recipientName.trim() } : {}),
         };
         const written = await writePendingAgentDraft(ctx, pendingTarget, { text, note, force });
         if (!written.ok) {
@@ -258,7 +260,7 @@ export const prepare = internalMutation({
         return {
           conversationId: pendingConversationId(pendingTarget), draftId: draft._id, updatedAt: draft.updatedAt,
           platform: "imessage" as const,
-          recipient: await pendingRecipientOf(ctx, validated.address, recipientName),
+          recipient: await pendingRecipientOf(ctx, validated.address),
           attachments: [], path: `/new-chat?draftId=${draft._id}`,
           baseline: { messageId: null, at: draft.updatedAt }, direct: true, newConversation: true as const,
         };
@@ -507,10 +509,19 @@ export const send = internalMutation({
       else if (pendingParsed) realConversation = await findConversation(ctx, { address: pendingParsed.address });
     }
     const promoted = realConversation ? promotionFields(realConversation._id, conversationId) : {};
-    if (from && !allowChanged && realConversation) {
-      const { mine, theirs } = await messagesSince(ctx, realConversation._id, from, { clientKey, inFlight: true, address: displayAddress });
-      if (mine) return { status: "conversation_changed" as const, by: "me" as const, at: mine.at, ...promoted };
-      if (theirs) return { status: "conversation_changed" as const, by: "them" as const, ...theirs, ...promoted };
+    const startedAsNew = Boolean(pendingParsed || draft?.promotedFrom);
+    if (!allowChanged && realConversation && (from || startedAsNew)) {
+      if (from) {
+        const { mine, theirs } = await messagesSince(ctx, realConversation._id, from, { clientKey, inFlight: true, address: displayAddress });
+        if (mine) return { status: "conversation_changed" as const, by: "me" as const, at: mine.at, ...promoted };
+        if (theirs) return { status: "conversation_changed" as const, by: "them" as const, ...theirs, ...promoted };
+      }
+      // A card prepared as a "new chat" must always stop on the first Send once a real conversation exists, even if
+      // every message in that conversation is older than the draft's baseline.
+      if (startedAsNew) {
+        const existing = await latestRealMessage(ctx, realConversation, displayAddress);
+        return { status: "conversation_changed" as const, ...existing, ...promoted };
+      }
     }
     if (!draft) {
       const retriedConvId = await retryFailed(ctx, realConversation?._id, clientKey, parts, text, subject);
@@ -599,7 +610,14 @@ export const status = internalQuery({
       const normalizedDraftId = ctx.db.normalizeId("comma_drafts", ids.draftId);
       const draftRow = normalizedDraftId ? await ctx.db.get(normalizedDraftId) : null;
       const createdId = createdConversationId(parts);
+      const external = !deliveryState
+        ? await externalCreateChat(ctx, pending.address, { draftId: ids.draftId, clientKey, since: from?.at ?? updatedAt })
+        : null;
+      const externalConvId = external?.status === "sent" && external.result?.kind === "createChat"
+        ? external.result.conversationId ?? null
+        : null;
       const realConversationId = createdId
+        ?? externalConvId
         ?? draftRow?.conversationId
         ?? (await findConversation(ctx, { address: pending.address }))?._id
         ?? null;
@@ -609,17 +627,23 @@ export const status = internalQuery({
           ?? (draftRow && !draftRow.conversationId ? draftRow : null);
         const moved = now !== null && updatedAt !== undefined && now.updatedAt > updatedAt;
         const draft = !now ? "gone" as const : now._id !== ids.draftId || (moved && now.source === "agent") ? "replaced" as const : "current" as const;
+        const since = from ? await messagesSince(ctx, realConversation._id, from, { clientKey, inFlight: draft !== "current", address: displayAddress }) : { mine: null, theirs: null };
+        const mine = since.mine ?? (draft === "gone" && external && (external.status === "sent" || external.status === "unknown") ? { at: external.createdAt } : null);
         return {
           key, draft, edited: draft === "current" && moved, direct: isDirect(realConversation),
           delivery: deliveryState,
-          ...(from ? await messagesSince(ctx, realConversation._id, from, { clientKey, inFlight: draft !== "current", address: displayAddress }) : { mine: null, theirs: null }),
+          mine,
+          theirs: since.theirs,
           ...promotionFields(realConversation._id, ids.conversationId),
         };
       }
       const now = await ctx.db.query("comma_drafts").withIndex("by_pendingHandleKey", (q) => q.eq("pendingTarget.handleKey", handleKey(pending.address))).unique();
       const moved = now !== null && updatedAt !== undefined && now.updatedAt > updatedAt;
       const draft = !now ? "gone" as const : now._id !== ids.draftId || (moved && now.source === "agent") ? "replaced" as const : "current" as const;
-      return { key, draft, edited: draft === "current" && moved, direct: true, delivery: deliveryState, mine: null, theirs: null };
+      const mine = draft === "gone" && external && (external.status === "sent" || external.status === "unknown")
+        ? { at: external.createdAt }
+        : null;
+      return { key, draft, edited: draft === "current" && moved, direct: true, delivery: deliveryState, mine, theirs: null };
     }
     const conversationId = ctx.db.normalizeId("comma_conversations", ids.conversationId);
     const conversation = conversationId ? await ctx.db.get(conversationId) : null;

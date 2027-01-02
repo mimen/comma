@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
-import { isValidPhoneNumber, parsePhoneNumberFromString } from "libphonenumber-js";
+import { parsePhoneNumberFromString } from "libphonenumber-js";
 
-import { formatPhone, normalizePhone, parseHandle } from "../../apps/imsg/shared/address";
+import { formatPhone, parseHandle } from "../../apps/imsg/shared/address";
 import { support } from "../../apps/imsg/shared/platform-profile";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -30,7 +30,10 @@ export function parsePendingConversationId(id: string): { platform: "imessage"; 
 
 /** A phone number as a person reads it: national format in the US and Canada, international elsewhere. */
 export function displayPhone(raw: string): string {
-  const phone = parsePhoneNumberFromString(normalizePhone(raw));
+  const trimmed = raw.trim();
+  const phone = trimmed.startsWith("+")
+    ? parsePhoneNumberFromString(trimmed)
+    : parsePhoneNumberFromString(trimmed, "US");
   if (!phone?.isPossible()) return formatPhone(raw);
   return phone.countryCallingCode === "1" ? phone.formatNational() : phone.formatInternational();
 }
@@ -55,12 +58,11 @@ export async function validateNewRecipient(ctx: QueryCtx, raw: string): Promise<
     kind = "email";
   } else if (handle.kind === "phone") {
     const cleaned = handle.address.trim();
-    const digits = cleaned.replace(/\D/g, "");
-    const valid = digits.length >= 7 && (
-      isValidPhoneNumber(cleaned, "US") || (cleaned.startsWith("+") && Boolean(parsePhoneNumberFromString(cleaned)?.isValid()))
-    );
-    if (!valid) return { ok: false, detail: "Invalid phone number or email" };
-    address = normalizePhone(cleaned);
+    const parsed = cleaned.startsWith("+")
+      ? parsePhoneNumberFromString(cleaned)
+      : parsePhoneNumberFromString(cleaned, "US");
+    if (!parsed?.isValid()) return { ok: false, detail: "Invalid phone number or email" };
+    address = parsed.number;
     kind = "phone";
   } else {
     return { ok: false, detail: "Invalid phone number or email" };

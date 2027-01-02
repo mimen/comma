@@ -420,12 +420,13 @@ describe("createChat service", () => {
     retracted: false,
   });
 
-  test("enqueue accepts createChat with SMS, iMessage, and omitted service", async () => {
+  test("enqueue accepts createChat with SMS, iMessage, auto, and omitted service", async () => {
     const { t, as } = await setup();
     const cases = [
-      { key: "create-sms", payload: { kind: "createChat" as const, addresses: ["+15550002222"], text: "hi", service: "SMS" as const }, expected: "SMS" },
+      { key: "create-sms", payload: { kind: "createChat" as const, addresses: ["+15550002221"], text: "hi", service: "SMS" as const }, expected: "SMS" },
       { key: "create-imessage", payload: { kind: "createChat" as const, addresses: ["+15550002222"], text: "hi", service: "iMessage" as const }, expected: "iMessage" },
-      { key: "create-default", payload: { kind: "createChat" as const, addresses: ["+15550002222"], text: "hi" }, expected: undefined },
+      { key: "create-auto", payload: { kind: "createChat" as const, addresses: ["+15550002223"], text: "hi", service: "auto" as const }, expected: "auto" },
+      { key: "create-default", payload: { kind: "createChat" as const, addresses: ["+15550002224"], text: "hi" }, expected: undefined },
     ];
     for (const { key, payload, expected } of cases) {
       const id = await as.mutation(api.comma.outbox.enqueue, { clientKey: key, payload });

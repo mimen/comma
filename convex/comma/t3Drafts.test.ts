@@ -787,8 +787,8 @@ describe("new-thread iMessage/SMS drafts", () => {
     expect(withFile.status).toBe(422);
     expect(String(withFile.body.error)).toContain("Attachments require an existing conversation");
 
-    // Prepare with recipientName fallback when no Contact exists.
-    const preparedRes = await call("prepare", { to: "(805) 555-0199", text: "Want to play UW?", note: "UW-42", recipientName: "DJ Nozu" });
+    // Unknown number shows the formatted number itself (never an unverified bot-supplied name).
+    const preparedRes = await call("prepare", { to: "(805) 555-0199", text: "Want to play UW?", note: "UW-42" });
     expect(preparedRes.status).toBe(200);
     const card = preparedRes.body as unknown as {
       conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; platform: string;
@@ -798,7 +798,7 @@ describe("new-thread iMessage/SMS drafts", () => {
     expect(card).toMatchObject({
       conversationId: `new:imessage:${NEW_PHONE}`,
       platform: "imessage",
-      recipient: { name: "DJ Nozu", address: NEW_PHONE_FMT },
+      recipient: { name: NEW_PHONE_FMT, address: NEW_PHONE_FMT },
       path: `/new-chat?draftId=${card.draftId}`,
       baseline: { messageId: null, at: card.updatedAt },
       direct: true,
@@ -813,7 +813,7 @@ describe("new-thread iMessage/SMS drafts", () => {
     const asUser = t.withIdentity({ subject: `${userId}|session` });
     const pendingList = await asUser.query(api.comma.queries.listPendingDrafts, {});
     expect(pendingList).toMatchObject([{
-      draftId: card.draftId, address: NEW_PHONE, displayName: "DJ Nozu",
+      draftId: card.draftId, address: NEW_PHONE, displayName: NEW_PHONE_FMT,
       formattedAddress: NEW_PHONE_FMT, text: "Want to play UW?", source: "agent", note: "UW-42",
     }]);
     expect(await asUser.query(api.comma.queries.listDrafts, {})).toEqual([]);
@@ -849,7 +849,7 @@ describe("new-thread iMessage/SMS drafts", () => {
 
   test("send queues one createChat with service=auto, retries on failure, never retries unknown, and status reports the created real conversation", async () => {
     const { t, call, outbox } = await setup();
-    const card = (await call("prepare", { to: NEW_PHONE, text: "First text", recipientName: "DJ Nozu" })).body as unknown as {
+    const card = (await call("prepare", { to: NEW_PHONE, text: "First text" })).body as unknown as {
       conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
     };
 
@@ -946,7 +946,7 @@ describe("new-thread iMessage/SMS drafts", () => {
 
   test("if a real thread appears before Send, upsertConversations promotes the pending draft onto it and send uses normal send instead of createChat", async () => {
     const { t, call, outbox } = await setup();
-    const card = (await call("prepare", { to: NEW_PHONE, text: "Draft before chat", recipientName: "DJ Nozu" })).body as unknown as {
+    const card = (await call("prepare", { to: NEW_PHONE, text: "Draft before chat" })).body as unknown as {
       conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
     };
 
@@ -1010,5 +1010,150 @@ describe("new-thread iMessage/SMS drafts", () => {
       conversationId: realId,
       payload: { kind: "send", text: "Updated after arrival" },
     }]);
+  });
+
+  test("a chat that turns up before Send with only older messages still stops on the first Send", async () => {
+    const { t, call, outbox } = await setup();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(5000);
+    const card = (await call("prepare", { to: NEW_PHONE, text: "Hey, free this weekend?" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
+    };
+    expect(card.updatedAt).toBe(5000);
+
+    // An older thread appears whose last message predates the draft (at t=1000 < 5000).
+    const resolved = await t.mutation(internal.comma.internal.upsertConversations, {
+      platform: "imessage",
+      conversations: [{
+        conversationKey: `dm:${NEW_PHONE}`,
+        chats: [{ chatGuid: `iMessage;-;${NEW_PHONE}`, lastMessageAt: 1000 }],
+        displayName: "DJ Nozu", isGroup: false,
+        participants: [{ address: NEW_PHONE, name: "DJ Nozu" }],
+        lastMessageAt: 1000, isSpam: false, hasGroupPhoto: false,
+      }],
+    });
+    const realId = resolved[`iMessage;-;${NEW_PHONE}`]!;
+    await t.run((ctx) => ctx.db.insert("comma_messages", {
+      platform: "imessage", guid: "old-stop-msg", conversationId: realId, dateCreated: 1000,
+      isFromMe: false, text: "Please do not text me again", sender: { address: NEW_PHONE, name: "DJ Nozu" },
+      edited: false, retracted: false, isGroupEvent: false, mentions: [], attachmentGuids: [], sourceVersion: 0,
+      imessage: { chatGuid: `iMessage;-;${NEW_PHONE}`, service: "iMessage", error: 0, isAssociatedMessage: false },
+    }));
+
+    // First Send using synthetic conversationId MUST stop with conversation_changed even though 1000 < 5000.
+    const blocked1 = await call("send", {
+      conversationId: card.conversationId, draftId: card.draftId, text: "Hey, free this weekend?",
+      baseUpdatedAt: card.updatedAt, clientKey: "old-k1", baseline: card.baseline,
+    });
+    expect(blocked1.body).toMatchObject({
+      status: "conversation_changed", by: "them", at: 1000, senderName: "DJ Nozu",
+      conversationId: realId, path: `/c/${realId}`, newConversation: false,
+    });
+    expect(await outbox()).toEqual([]);
+
+    // Even if status already promoted the card's conversationId to realId, first Send without allowChanged still stops!
+    const blocked2 = await call("send", {
+      conversationId: realId, draftId: card.draftId, text: "Hey, free this weekend?",
+      baseUpdatedAt: card.updatedAt, clientKey: "old-k1", baseline: card.baseline,
+    });
+    expect(blocked2.body).toMatchObject({
+      status: "conversation_changed", by: "them", at: 1000, senderName: "DJ Nozu",
+    });
+    expect(await outbox()).toEqual([]);
+
+    // Explicit allowChanged sends once into the existing real conversation.
+    clock.mockReturnValue(6000);
+    const sent = await call("send", {
+      conversationId: realId, draftId: card.draftId, text: "Hey, free this weekend?",
+      baseUpdatedAt: card.updatedAt, clientKey: "old-k1", baseline: card.baseline, allowChanged: true,
+    });
+    expect(sent.body).toMatchObject({ status: "queued" });
+    expect(await outbox()).toMatchObject([{ clientKey: "old-k1", conversationId: realId, payload: { kind: "send" } }]);
+  });
+
+  test("blocks double sends across Comma and T3, blocks fresh drafts while in-flight or unknown, and reports Comma sends as mine instead of discarded", async () => {
+    const { t, call, outbox } = await setup();
+    const userId = await t.run((ctx) => ctx.db.insert("users", { email: ALLOWED_EMAIL }));
+    const asUser = t.withIdentity({ subject: `${userId}|session` });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(2000);
+
+    const card = (await call("prepare", { to: NEW_PHONE, text: "Original text" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
+    };
+
+    // User edits in Comma and presses Send within <350ms (before debounce), passing pendingDraftId with the new text.
+    clock.mockReturnValue(2100);
+    await asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "comma-fast-send",
+      pendingDraftId: card.draftId,
+      payload: { kind: "createChat", addresses: [NEW_PHONE], text: "Quickly edited in Comma", service: "auto" },
+    });
+
+    // While in flight: T3 cannot send a second createChat (even with updated baseUpdatedAt) AND cannot prepare a fresh draft.
+    const t3Blocked = await call("send", {
+      conversationId: card.conversationId, draftId: card.draftId, text: "Quickly edited in Comma",
+      baseUpdatedAt: 2100, clientKey: "t3-k1", baseline: card.baseline,
+    });
+    expect(t3Blocked.status).toBe(422);
+    expect(String(t3Blocked.body.error)).toContain("already being sent");
+
+    const freshBlocked = await call("prepare", { to: NEW_PHONE, text: "Fresh draft", force: true });
+    expect(freshBlocked.status).toBe(422);
+    expect(String(freshBlocked.body.error)).toContain("already being sent");
+
+    // Only one createChat is in the outbox.
+    expect(await outbox()).toHaveLength(1);
+
+    // If Comma's createChat completes as sent, the draft is deleted by id and T3 status reports mine (NOT discarded!).
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: 2200, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const row = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "comma-fast-send")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "comma-fast-send", claimToken: row.claimToken!, status: "sent",
+    });
+    expect(await t.run((ctx) => ctx.db.get(card.draftId))).toBeNull();
+
+    const stSent = (await call("status", { items: [{ key: "s1", conversationId: card.conversationId, draftId: card.draftId, updatedAt: card.updatedAt, clientKey: "t3-k1", baseline: card.baseline }] })).body;
+    expect(stSent.items).toMatchObject([{ key: "s1", draft: "gone", mine: { at: 2100 } }]);
+
+    // Separate handle: an unknown createChat also deletes pendingDraftId, reports mine on status (not discarded), and blocks any fresh draft or enqueue.
+    const OTHER_PHONE = "+18055550166";
+    clock.mockReturnValue(3000);
+    const card2 = (await call("prepare", { to: OTHER_PHONE, text: "Uncertain send" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
+    };
+    clock.mockReturnValue(3100);
+    await asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "comma-unk-send",
+      pendingDraftId: card2.draftId,
+      payload: { kind: "createChat", addresses: [OTHER_PHONE], text: "Uncertain send", service: "auto" },
+    });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: 3200, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const unkRow = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "comma-unk-send")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "comma-unk-send", claimToken: unkRow.claimToken!, status: "unknown", error: "bridge dropped",
+    });
+    expect(await t.run((ctx) => ctx.db.get(card2.draftId))).toBeNull();
+    const stUnk = (await call("status", { items: [{ key: "s2", conversationId: card2.conversationId, draftId: card2.draftId, updatedAt: card2.updatedAt, baseline: card2.baseline }] })).body;
+    expect(stUnk.items).toMatchObject([{ key: "s2", draft: "gone", mine: { at: 3100 } }]);
+    const afterUnk = await call("prepare", { to: OTHER_PHONE, text: "Fresh after unknown" });
+    expect(afterUnk.status).toBe(422);
+    expect(String(afterUnk.body.error)).toContain("may have already gone out");
+  });
+
+  test("011-prefixed international numbers normalize to E.164 via libphonenumber-js", async () => {
+    const { call } = await setup();
+    const res = await call("prepare", { to: "011 44 20 7946 0958", text: "Hello London" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      conversationId: "new:imessage:+442079460958",
+      recipient: { name: "+44 20 7946 0958", address: "+44 20 7946 0958" },
+      newConversation: true,
+    });
+    // Same number written with +44 updates the exact same pending draft (not a duplicate).
+    const same = await call("prepare", { to: "+44 20 7946 0958", text: "Hello London v2" });
+    expect(same.status).toBe(200);
+    expect(same.body).toMatchObject({
+      conversationId: "new:imessage:+442079460958",
+      draftId: res.body.draftId,
+    });
   });
 });
