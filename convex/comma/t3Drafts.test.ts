@@ -9,6 +9,7 @@ import { ALLOWED_EMAIL } from "../_lib/authed";
 import schema from "../schema";
 import { normalizeModules } from "../test-utils.vitest";
 
+import { ALREADY_SENT, STILL_CHECKING } from "./enqueue";
 import { displayPhone } from "./t3Drafts";
 
 const modules = normalizeModules(import.meta.glob("../**/*.*s"), import.meta.url);
@@ -1203,7 +1204,10 @@ describe("new-thread iMessage/SMS drafts", () => {
     expect(afterUnk.status).toBe(422);
     expect(String(afterUnk.body.error)).toContain("may have already gone out");
 
-    // Comma's "It was not sent" ends the block while keeping the draft text intact.
+    // Comma's "It was not sent" refuses during the 3.5-minute check window, then ends the block while keeping the draft text intact.
+    clock.mockReturnValue(3200 + 5_000);
+    await expect(asUser.mutation(api.comma.drafts.markCreateChatNotSent, { address: OTHER_PHONE })).rejects.toThrow(STILL_CHECKING);
+    clock.mockReturnValue(3200 + 4 * 60_000);
     expect(await asUser.mutation(api.comma.drafts.markCreateChatNotSent, { address: OTHER_PHONE })).toBe(1);
     const afterClear = await asUser.query(api.comma.queries.getPendingDraft, { draftId: card2.draftId });
     expect(afterClear).toMatchObject({ draftId: card2.draftId, text: "Uncertain send" });
@@ -1212,7 +1216,7 @@ describe("new-thread iMessage/SMS drafts", () => {
 
     // T3 route POST /comma/t3-drafts/release:
     // 1) Never touches a pending or claimed send;
-    // 2) Flips an unknown send to failed ("Marked as not sent"), lifting the block for Try again / fresh prepare;
+    // 2) Refuses during the 3.5-minute check window (STILL_CHECKING), then flips unknown to failed ("Marked as not sent");
     // 3) If the message turns up in Messages AFTER release, status reports sent/delivered again and Try again refuses to double-send!
     const THIRD_PHONE = "+18055550155";
     const card3 = (await call("prepare", { to: THIRD_PHONE, text: "Week-old uncertain" })).body as unknown as {
@@ -1226,7 +1230,9 @@ describe("new-thread iMessage/SMS drafts", () => {
     expect(await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" }))
       .toMatchObject({ status: 200, body: { status: "existing", delivery: { state: "sending", attempt: 1 } } });
 
-    await t.mutation(internal.comma.outbox.claimOutbox, { now: 4000, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const t3Start = 3200 + 4 * 60_000 + 1000;
+    clock.mockReturnValue(t3Start);
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: t3Start, leaseMs: 10_000, limit: 10, lane: "imessage" });
     // While claimed (running): release still does nothing!
     expect(await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" }))
       .toMatchObject({ status: 200, body: { status: "existing", delivery: { state: "sending", attempt: 1 } } });
@@ -1237,7 +1243,14 @@ describe("new-thread iMessage/SMS drafts", () => {
     });
     expect((await call("prepare", { to: THIRD_PHONE, text: "Blocked a week later" })).status).toBe(422);
 
-    // Once unknown: release marks that exact send failed ("Marked as not sent"), lifting the block.
+    // Too early (5 seconds after unknown): release refuses with STILL_CHECKING.
+    clock.mockReturnValue(t3Start + 5_000);
+    const earlyRelease = await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" });
+    expect(earlyRelease.status).toBe(422);
+    expect(String(earlyRelease.body.error)).toContain(STILL_CHECKING);
+
+    // After the 3.5-minute check window: release marks that exact send failed ("Marked as not sent"), lifting the block.
+    clock.mockReturnValue(t3Start + 4 * 60_000);
     const released = await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" });
     expect(released).toMatchObject({
       status: 200,
@@ -1248,14 +1261,15 @@ describe("new-thread iMessage/SMS drafts", () => {
 
     // If the message turns up in Messages AFTER release (with no clientKey!), status counts it as sent/delivered again
     // and Try again (attempt: 2) refuses to send a second copy!
+    const lateArrivedAt = t3Start + 4 * 60_000 + 100;
     const lateConvId = await t.run(async (ctx) => {
       const convId = await ctx.db.insert("comma_conversations", {
         platform: "imessage", conversationKey: `dm:${THIRD_PHONE}`, primaryChatGuid: `iMessage;-;${THIRD_PHONE}`,
         chatGuids: [`iMessage;-;${THIRD_PHONE}`], displayName: THIRD_PHONE, isGroup: false,
-        participants: [{ address: THIRD_PHONE, name: null }], lastMessageAt: 4100, isSpam: false, hasGroupPhoto: false, updatedAt: 4100,
+        participants: [{ address: THIRD_PHONE, name: null }], lastMessageAt: lateArrivedAt, isSpam: false, hasGroupPhoto: false, updatedAt: lateArrivedAt,
       });
       await ctx.db.insert("comma_messages", {
-        platform: "imessage", guid: "late-twin-msg", conversationId: convId, dateCreated: 4100, dateDelivered: 4150,
+        platform: "imessage", guid: "late-twin-msg", conversationId: convId, dateCreated: lateArrivedAt, dateDelivered: lateArrivedAt + 50,
         isFromMe: true, text: "Week-old uncertain", edited: false, retracted: false, isGroupEvent: false,
         mentions: [], attachmentGuids: [], sourceVersion: 0,
         imessage: { chatGuid: `iMessage;-;${THIRD_PHONE}`, service: "iMessage", error: 0, isAssociatedMessage: false },
@@ -1263,15 +1277,17 @@ describe("new-thread iMessage/SMS drafts", () => {
       return convId;
     });
     expect((await call("status", { items: [{ key: "r2", conversationId: card3.conversationId, draftId: card3.draftId, updatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline }] })).body.items)
-      .toMatchObject([{ key: "r2", conversationId: lateConvId, newConversation: false, delivery: { state: "delivered", at: 4150, attempt: 1 } }]);
+      .toMatchObject([{ key: "r2", conversationId: lateConvId, newConversation: false, delivery: { state: "delivered", at: lateArrivedAt + 50, attempt: 1 } }]);
     const noDoubleSend = await call("send", {
       conversationId: card3.conversationId, draftId: card3.draftId, text: "Week-old uncertain",
       baseUpdatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline, attempt: 2,
     });
-    expect(noDoubleSend.body).toMatchObject({ status: "existing", delivery: { state: "delivered", at: 4150, attempt: 1 } });
+    expect(noDoubleSend.body).toMatchObject({ status: "existing", delivery: { state: "delivered", at: lateArrivedAt + 50, attempt: 1 } });
 
-    // On a fourth handle where the message truly never arrived, release allows both Try again (attempt: 2) and fresh prepare.
+    // On a fourth handle where the message truly never arrived, release after 3.5 minutes allows both Try again (attempt: 2) and fresh prepare.
     const FOURTH_PHONE = "+18055550144";
+    const t4Start = t3Start + 5 * 60_000;
+    clock.mockReturnValue(t4Start);
     const card4 = (await call("prepare", { to: FOURTH_PHONE, text: "Truly not sent" })).body as unknown as {
       conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
     };
@@ -1279,17 +1295,104 @@ describe("new-thread iMessage/SMS drafts", () => {
       conversationId: card4.conversationId, draftId: card4.draftId, text: "Truly not sent",
       baseUpdatedAt: card4.updatedAt, clientKey: "t3-unk-2", baseline: card4.baseline,
     });
-    await t.mutation(internal.comma.outbox.claimOutbox, { now: 5000, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: t4Start, leaseMs: 10_000, limit: 10, lane: "imessage" });
     const t3Unk2 = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "t3-unk-2")).unique()))!;
     await t.mutation(internal.comma.outbox.completeOutbox, {
       clientKey: "t3-unk-2", claimToken: t3Unk2.claimToken!, status: "unknown", error: "lost answer",
     });
+    clock.mockReturnValue(t4Start + 4 * 60_000);
     expect((await call("release", { conversationId: card4.conversationId, draftId: card4.draftId, clientKey: "t3-unk-2" })).body)
       .toMatchObject({ status: "released", delivery: { state: "failed", attempt: 1, reason: "Marked as not sent" } });
     expect((await call("send", {
       conversationId: card4.conversationId, draftId: card4.draftId, text: "Retried after release",
       baseUpdatedAt: card4.updatedAt, clientKey: "t3-unk-2", baseline: card4.baseline, attempt: 2,
     })).body).toEqual({ status: "queued" });
+  });
+
+  test("Comma screen refuses retry after It was not sent when the first message arrives, and a failed manual retry does not clear an unknown createChat", async () => {
+    const { t, call } = await setup();
+    const userId = await t.run((ctx) => ctx.db.insert("users", { email: ALLOWED_EMAIL }));
+    const asUser = t.withIdentity({ subject: `${userId}|session` });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10_000);
+
+    // Case 2: Comma sends a pending draft -> unknown -> user waits 4m and marks "It was not sent" ->
+    // the original message arrives in Messages after all -> Comma's own Send refuses with ALREADY_SENT.
+    const ARRIVED_PHONE = "+18055550133";
+    const card = (await call("prepare", { to: ARRIVED_PHONE, text: "Check in at seven" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number;
+    };
+    await asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "comma-arrived-1",
+      pendingDraftId: card.draftId,
+      payload: { kind: "createChat", addresses: [ARRIVED_PHONE], text: "Check in at seven", service: "auto" },
+    });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: 10_100, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const firstRow = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "comma-arrived-1")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "comma-arrived-1", claimToken: firstRow.claimToken!, status: "unknown", error: "timed out",
+    });
+
+    clock.mockReturnValue(10_100 + 4 * 60_000);
+    expect(await asUser.mutation(api.comma.drafts.markCreateChatNotSent, { address: ARRIVED_PHONE })).toBe(1);
+
+    // Now the first message arrives in Messages after release.
+    const arrivedAt = 10_100 + 4 * 60_000 + 100;
+    await t.run(async (ctx) => {
+      const convId = await ctx.db.insert("comma_conversations", {
+        platform: "imessage", conversationKey: `dm:${ARRIVED_PHONE}`, primaryChatGuid: `iMessage;-;${ARRIVED_PHONE}`,
+        chatGuids: [`iMessage;-;${ARRIVED_PHONE}`], displayName: ARRIVED_PHONE, isGroup: false,
+        participants: [{ address: ARRIVED_PHONE, name: null }], lastMessageAt: arrivedAt, isSpam: false, hasGroupPhoto: false, updatedAt: arrivedAt,
+      });
+      await ctx.db.insert("comma_messages", {
+        platform: "imessage", guid: "late-comma-twin", conversationId: convId, dateCreated: arrivedAt,
+        isFromMe: true, text: "Check in at seven", edited: false, retracted: false, isGroupEvent: false,
+        mentions: [], attachmentGuids: [], sourceVersion: 0,
+        imessage: { chatGuid: `iMessage;-;${ARRIVED_PHONE}`, service: "iMessage", error: 0, isAssociatedMessage: false },
+      });
+    });
+
+    // Comma's own Send refuses both identical text and edited text once the original message arrived.
+    await expect(asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "comma-arrived-2",
+      pendingDraftId: card.draftId,
+      payload: { kind: "createChat", addresses: [ARRIVED_PHONE], text: "Check in at seven", service: "auto" },
+    })).rejects.toThrow(ALREADY_SENT);
+    await expect(asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "comma-arrived-3",
+      pendingDraftId: card.draftId,
+      payload: { kind: "createChat", addresses: [ARRIVED_PHONE], text: "Check in at eight", service: "auto" },
+    })).rejects.toThrow(ALREADY_SENT);
+
+    // Case 3: A manual createChat goes unknown, is retried manually after 4 minutes (setting retriedAs),
+    // and that second try FAILS. The first unknown send may still have gone out, so T3 prepare stays blocked.
+    const MANUAL_PHONE = "+18055550122";
+    const tManual = 10_100 + 10 * 60_000;
+    clock.mockReturnValue(tManual);
+    await asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "manual-unk-1",
+      payload: { kind: "createChat", addresses: [MANUAL_PHONE], text: "Soundcheck at four" },
+    });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: tManual, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const m1 = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "manual-unk-1")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "manual-unk-1", claimToken: m1.claimToken!, status: "unknown", error: "timed out",
+    });
+
+    clock.mockReturnValue(tManual + 4 * 60_000);
+    await asUser.mutation(api.comma.outbox.enqueue, {
+      clientKey: "manual-unk-2",
+      payload: { kind: "createChat", addresses: [MANUAL_PHONE], text: "Soundcheck at four" },
+    });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: tManual + 4 * 60_000, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const m2 = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "manual-unk-2")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "manual-unk-2", claimToken: m2.claimToken!, status: "failed", error: "iMessage check failed",
+    });
+
+    // T3 prepare is still refused because manual-unk-1 remains uncertain after manual-unk-2 failed.
+    const blockedAfterFailedRetry = await call("prepare", { to: MANUAL_PHONE, text: "New draft" });
+    expect(blockedAfterFailedRetry.status).toBe(422);
+    expect(String(blockedAfterFailedRetry.body.error)).toContain("may have already gone out");
   });
 
   test("bot rewrite of a promoted draft clears promotedFrom, and 011-prefixed international numbers normalize consistently everywhere", async () => {

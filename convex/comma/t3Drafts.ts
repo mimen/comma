@@ -22,7 +22,7 @@ import {
   pendingConversationId, promotePendingDraft, recordedAttachments, recordUploadRow,
   validateNewRecipient, writeAgentDraft, writePendingAgentDraft,
 } from "./drafts";
-import { assertNoActiveCreateChat, createChatTargetKey, enqueueCommand, NOT_SENT_BY_USER } from "./enqueue";
+import { assertNoActiveCreateChat, beingChecked, createChatTargetKey, enqueueCommand, NOT_SENT_BY_USER, STILL_CHECKING } from "./enqueue";
 import { scopeOf } from "./messageShape";
 import { resolveConversationNames } from "./names";
 import { personForNormalized } from "./personLookup";
@@ -606,6 +606,7 @@ export const release = internalMutation({
       const createdId = createdConversationId(parts);
       return { status: "existing" as const, delivery: currentDelivery, ...(createdId ? promotionFields(createdId, conversationId) : {}) };
     }
+    if (beingChecked(target)) throw new ConvexError(STILL_CHECKING);
     const now = Date.now();
     await ctx.db.patch(target._id, { status: "failed", error: NOT_SENT_BY_USER, updatedAt: now });
     return { status: "released" as const, delivery: { state: "failed" as const, at: now, attempt, reason: NOT_SENT_BY_USER } };

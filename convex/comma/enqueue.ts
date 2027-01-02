@@ -136,6 +136,21 @@ export async function repeatedSend(ctx: MutationCtx, { clientKey, conversationId
   const recent = async (status: "unknown" | "sent") => await ctx.db.query("comma_outbox")
     .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", lane).eq("status", status).gt("createdAt", Date.now() - REPEAT_WINDOW_MS)).order("desc")
     .filter((q) => q.eq(q.field("payload.kind"), payload.kind)).take(50);
+  // The user said it was not sent, and since then it arrived after all.
+  if (payload.kind === "createChat") {
+    const released = await ctx.db.query("comma_outbox")
+      .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", lane).eq("status", "failed"))
+      .order("desc")
+      .filter((q) => q.eq(q.field("payload.kind"), "createChat"))
+      .take(50);
+    const target = createChatTargetKey(payload.addresses);
+    for (const row of released) {
+      if (row.error !== NOT_SENT_BY_USER || row.updatedAt <= Date.now() - REPEAT_WINDOW_MS) continue;
+      if (row.payload.kind !== "createChat" || createChatTargetKey(row.payload.addresses) !== target) continue;
+      const done = await lostButDone(ctx, row);
+      if (done) throw new ConvexError(done);
+    }
+  }
   for (const row of [...await recent("unknown"), ...await recent("sent")]) {
     const found = row.foundAt !== undefined && (row.retriedAs === undefined || row.retriedAs === clientKey);
     const lost = lane === "imessage" && row.status === "unknown" && row.retriedAs === undefined;
@@ -170,13 +185,17 @@ export async function findActiveCreateChat(
       .withIndex("by_lane_status_createdAt", (q) => q.eq("lane", "imessage").eq("status", status))
       .order("desc")
       .take(100);
-    const match = rows.find((row) => {
-      if (row.payload.kind !== "createChat") return false;
-      if (status === "unknown" && row.retriedAs !== undefined) return false;
-      if (options.draftOnly && row.pendingDraftId === undefined) return false;
-      return createChatTargetKey(row.payload.addresses) === target;
-    });
-    if (match) return match;
+    for (const row of rows) {
+      if (row.payload.kind !== "createChat") continue;
+      if (options.draftOnly && row.pendingDraftId === undefined) continue;
+      if (createChatTargetKey(row.payload.addresses) !== target) continue;
+      if (status === "unknown" && row.retriedAs !== undefined) {
+        // Sent again, the second try answers for it. One that failed says nothing about the first.
+        const again = await ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", row.retriedAs!)).unique();
+        if (again && again.status !== "failed") continue;
+      }
+      return row;
+    }
   }
   return null;
 }

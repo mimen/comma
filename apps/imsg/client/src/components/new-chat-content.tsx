@@ -198,7 +198,7 @@ export function NewChatContent({ onClose, initialContact, draftId, presentation 
       .then(() => {
         setUnknownBlockedAddress(null);
       })
-      .catch(() => showToast("Couldn't clear the previous send"))
+      .catch((e: unknown) => showToast(messagingCommandError(e, "Couldn't clear the previous send")))
       .finally(() => setClearingUnknown(false));
   };
 

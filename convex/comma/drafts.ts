@@ -12,7 +12,7 @@ import { draftListItem, type DraftAttachment } from "../schema/comma/validators"
 import { internalMutation, mutation } from "./changeLog";
 import { handleKey, sendRoute } from "./conversationIdentity";
 import { type ConversationRef, findConversation } from "./conversationLookup";
-import { findActiveCreateChat, NOT_SENT_BY_USER } from "./enqueue";
+import { beingChecked, findActiveCreateChat, NOT_SENT_BY_USER, STILL_CHECKING } from "./enqueue";
 import { profileRoute } from "./routeSupport";
 import { partDelivery } from "./t3DraftState";
 
@@ -409,6 +409,7 @@ export const markCreateChatNotSent = mutation({
       }
       return 0;
     }
+    if (beingChecked(active)) throw new ConvexError(STILL_CHECKING);
     await ctx.db.patch(active._id, { status: "failed", error: NOT_SENT_BY_USER, updatedAt: Date.now() });
     return 1;
   },
