@@ -99,8 +99,8 @@ export const enqueue = mutation({
     const { id, created } = repeated ? { id: repeated, created: true } : await enqueueCommand(ctx, args);
     if (!created) return id;
     if (!conversationId) {
-      // Keep the draft intact while createChat is in flight so a failed send never loses it; persist the latest text
-      // and delete the draft by id once completeOutbox / claimOutbox settles the command as sent or unknown.
+      // Keep the draft intact while createChat is in flight so a failed or unknown send never loses it; persist the
+      // latest text and delete the draft by id only once completeOutbox confirms status === "sent".
       if (payload.kind === "createChat" && pendingDraftId) {
         const pending = await ctx.db.get(pendingDraftId);
         if (pending && !pending.conversationId && pending.text !== payload.text) {
@@ -215,10 +215,6 @@ export const claimOutbox = internalMutation({
       });
       if (!retry) {
         if (row.payload.kind === "send") await strandPendingSend(ctx, row.clientKey, "failed");
-        if (row.pendingDraftId) {
-          const pending = await ctx.db.get(row.pendingDraftId);
-          if (pending) await ctx.db.delete(pending._id);
-        }
         await laneSpec(lane).onUnknown?.(ctx, row);
       }
     }
@@ -280,7 +276,7 @@ export const completeOutbox = internalMutation({
     if (status === "sent") await spec.onResult?.(ctx, completed);
     if (status === "failed") await spec.onFailed?.(ctx, completed);
     if (row.payload.kind === "send") await completePendingSend(ctx, clientKey, status, resultGuid);
-    if ((status === "sent" || status === "unknown") && row.pendingDraftId) {
+    if (status === "sent" && row.pendingDraftId) {
       const pending = await ctx.db.get(row.pendingDraftId);
       if (pending) await ctx.db.delete(pending._id);
     }

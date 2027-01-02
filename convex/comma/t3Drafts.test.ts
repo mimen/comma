@@ -1,6 +1,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { normalizePhone } from "../../apps/imsg/shared/address";
 import { PROFILES } from "../../apps/imsg/shared/platform-profile";
 import { api, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -28,7 +29,7 @@ afterEach(() => {
   else process.env.COMMA_T3_SECRET = previous;
 });
 
-const ROUTES = ["upload-url", "read", "history", "status", "replies", "prepare", "update", "send", "discard"] as const;
+const ROUTES = ["upload-url", "read", "history", "status", "replies", "prepare", "update", "send", "discard", "release"] as const;
 
 async function setup() {
   const t = convexTest(schema, modules);
@@ -288,12 +289,53 @@ describe("gmail", () => {
     return { ...ctx, conversationId };
   }
 
-  test("prepare answers the reply subject and recipient; send queues the composer's email with a subject override", async () => {
-    const { call, conversationId, outbox, store } = await gmailThread();
+  async function seedGmailDraft(
+    t: Awaited<ReturnType<typeof setup>>["t"],
+    conversationId: Id<"comma_conversations">,
+    opts: { text: string; source?: "user" | "agent"; note?: string; attachments?: { storageId: Id<"_storage">; filename: string; mimeType: string; size: number }[]; gmailTarget?: { replyToGuid: string; to: string[]; cc: string[] } },
+  ) {
+    const updatedAt = Date.now();
+    const draftId = await t.run((ctx) => ctx.db.insert("comma_drafts", {
+      conversationId, text: opts.text, updatedAt, source: opts.source ?? "agent",
+      ...(opts.note ? { note: opts.note } : {}),
+      ...(opts.attachments ? { attachments: opts.attachments } : {}),
+      ...(opts.gmailTarget ? { gmailTarget: opts.gmailTarget } : {}),
+    }));
+    return { conversationId, draftId, updatedAt };
+  }
+
+  test("prepare refuses Gmail conversations with 422 gmail_unsupported before touching drafts or uploads, even with force", async () => {
+    const { t, call, conversationId, drafts, store } = await gmailThread();
     const storageId = await store("pdf");
-    const { body } = await call("prepare", { to: conversationId, text: "8 works", attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf" }] });
-    expect(body).toMatchObject({ platform: "gmail", subject: "Re: Doors", recipient: { name: SAM, address: `${SAM}, Cc: pat@agency.test` } });
-    const prepared = body as unknown as Prepared;
+    // Existing user draft is untouched even with force: true.
+    await seedGmailDraft(t, conversationId, { text: "Milad's typed reply", source: "user" });
+    expect(await call("prepare", {
+      to: conversationId, text: "Overwrite attempt", force: true,
+      attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf" }],
+    })).toEqual({ status: 422, body: { error: "gmail_unsupported" } });
+    expect(await drafts()).toMatchObject([{ text: "Milad's typed reply", source: "user" }]);
+    expect(await t.run((ctx) => ctx.db.query("comma_uploads").collect())).toEqual([]);
+
+    // Existing bot draft is also untouched without force.
+    await t.run(async (ctx) => {
+      const existing = await ctx.db.query("comma_drafts").collect();
+      for (const row of existing) await ctx.db.delete(row._id);
+    });
+    await seedGmailDraft(t, conversationId, { text: "Earlier bot email", source: "agent", note: "UW-1" });
+    expect(await call("prepare", { to: conversationId, text: "New bot email" }))
+      .toEqual({ status: 422, body: { error: "gmail_unsupported" } });
+    expect(await drafts()).toMatchObject([{ text: "Earlier bot email", source: "agent", note: "UW-1" }]);
+  });
+
+  test("existing Gmail draft send queues the composer's email with a subject override", async () => {
+    const { t, call, conversationId, outbox, store } = await gmailThread();
+    const storageId = await store("pdf");
+    await t.run((ctx) => ctx.db.insert("comma_uploads", { storageId, filename: "a.pdf", mimeType: "application/pdf", totalBytes: 3, createdAt: 1 }));
+    const prepared = await seedGmailDraft(t, conversationId, {
+      text: "8 works",
+      attachments: [{ storageId, filename: "a.pdf", mimeType: "application/pdf", size: 3 }],
+      gmailTarget: { replyToGuid: "m1", to: [`Sam Lee <${SAM}>`], cc: ["pat@agency.test"] },
+    });
     const sent = await call("send", { conversationId, draftId: prepared.draftId, text: "8 works", subject: "Re: Doors at 8", baseUpdatedAt: prepared.updatedAt, clientKey: "g" });
     expect(sent.body).toEqual({ status: "queued" });
     expect((await outbox())[0]?.payload).toEqual({
@@ -313,17 +355,16 @@ describe("gmail", () => {
         gmail: { from: { address: MAILBOX, name: "Milad" }, to: [{ address: SAM, name: "Sam Lee" }, { address: DANA, name: null }], cc: [], bulk: false },
       });
     });
-    const { body } = await call("prepare", { to: conversationId, text: "Any news?" });
-    const prepared = body as unknown as Prepared;
+    const prepared = await seedGmailDraft(t, conversationId, { text: "Any news?" });
     await call("send", { conversationId, draftId: prepared.draftId, text: "Any news?", baseUpdatedAt: prepared.updatedAt, clientKey: "g" });
     expect((await outbox())[0]?.payload).toMatchObject({ email: { to: ["Sam Lee <sam@venue.test>", DANA], cc: [] } });
-    expect(body.recipient).toMatchObject({ address: `${SAM}, ${DANA}` });
   });
 
   describe("a thread with several people", () => {
     const PAT = "pat@agency.test";
     const KIM = "kim@venue.test";
     const OTHER_MAILBOX = "milad@work.test";
+    const FULL_LINE = `${SAM}, ${KIM}, Cc: ${PAT}`;
     /** Sam writes to the user, the user's other mailbox and Kim, with Pat and an alias of the user's on Cc. */
     async function busyThread() {
       const ctx = await gmailThread();
@@ -336,8 +377,14 @@ describe("gmail", () => {
           cc: [{ address: PAT, name: null }, { address: "hello@work.test", name: null }],
         } });
       });
-      const prepare = async () => (await ctx.call("prepare", { to: ctx.conversationId, text: "8 works" })).body as unknown as Prepared & { recipient: { address: string } };
-      const send = (prepared: Prepared, more: object = {}) => ctx.call("send", {
+      const prepare = async () => ({
+        ...(await seedGmailDraft(ctx.t, ctx.conversationId, {
+          text: "8 works",
+          gmailTarget: { replyToGuid: "m1", to: [`Sam Lee <${SAM}>`, `"Ortiz, Kim" <${KIM}>`], cc: [PAT] },
+        })),
+        recipient: { address: FULL_LINE },
+      });
+      const send = (prepared: { conversationId: Id<"comma_conversations">; draftId: Id<"comma_drafts">; updatedAt: number }, more: object = {}) => ctx.call("send", {
         conversationId: ctx.conversationId, draftId: prepared.draftId, text: "8 works", baseUpdatedAt: prepared.updatedAt, clientKey: "g", ...more,
       });
       return { ...ctx, prepare, send };
@@ -373,14 +420,16 @@ describe("gmail", () => {
       }
       expect(await outbox()).toEqual([]);
       expect(await drafts()).toMatchObject([{ text: "8 works" }]);
-      const again = await prepare();
-      expect((await send(again, { recipientAddress: again.recipient.address })).body).toEqual({ status: "queued" });
+      await t.run((ctx) => ctx.db.patch(prepared.draftId, {
+        gmailTarget: { replyToGuid: "m1", to: [`Sam Lee <${SAM}>`, `"Ortiz, Kim" <${KIM}>`], cc: [PAT] },
+      }));
+      expect((await send(prepared, { recipientAddress: prepared.recipient.address })).body).toEqual({ status: "queued" });
     });
   });
 
   test("without an override the reply subject is Comma's", async () => {
-    const { call, conversationId, outbox } = await gmailThread();
-    const prepared = (await call("prepare", { to: conversationId, text: "ok" })).body as unknown as Prepared;
+    const { t, call, conversationId, outbox } = await gmailThread();
+    const prepared = await seedGmailDraft(t, conversationId, { text: "ok" });
     await call("send", { conversationId, draftId: prepared.draftId, text: "ok", baseUpdatedAt: prepared.updatedAt, clientKey: "g" });
     expect((await outbox())[0]?.payload).toMatchObject({ email: { subject: "Re: Doors" } });
   });
@@ -588,11 +637,12 @@ describe("what became of a draft", () => {
       return { convId, accountId };
     });
 
-    const prepared = (await call("prepare", { to: gmailThread.convId, text: "Friday works!" })).body as unknown as Prepared & {
-      recipient: { address: string };
-      baseline: { messageId: string | null; at: number | null };
-    };
-    expect(prepared.recipient.address).toBe("alice@example.test");
+    const updatedAt = Date.now();
+    const draftId = await t.run((ctx) => ctx.db.insert("comma_drafts", {
+      conversationId: gmailThread.convId, text: "Friday works!", updatedAt, source: "agent",
+      gmailTarget: { replyToGuid: "gm-alice", to: ["Alice <alice@example.test>"], cc: [] },
+    }));
+    const prepared = { draftId, updatedAt, baseline: { messageId: "gm-alice", at: 100 } };
 
     // Bob replies before Milad clicks Send anyway (allowChanged: true).
     await t.run((ctx) => ctx.db.insert("comma_messages", {
@@ -1114,7 +1164,9 @@ describe("new-thread iMessage/SMS drafts", () => {
     const stSent = (await call("status", { items: [{ key: "s1", conversationId: card.conversationId, draftId: card.draftId, updatedAt: card.updatedAt, clientKey: "t3-k1", baseline: card.baseline }] })).body;
     expect(stSent.items).toMatchObject([{ key: "s1", draft: "gone", mine: { at: 2100 } }]);
 
-    // Separate handle: an unknown createChat also deletes pendingDraftId, reports mine on status (not discarded), and blocks any fresh draft or enqueue.
+    // Separate handle: an unknown createChat from Comma KEEPS the draft intact, surfaces unknownSend in getPendingDraft
+    // and delivery.state = "unknown" in T3 status, blocks fresh prepare, and unblocks when confirmed "It was not sent"
+    // from either Comma (markCreateChatNotSent) or T3 (POST /comma/t3-drafts/not-sent or discard with notSent: true).
     const OTHER_PHONE = "+18055550166";
     clock.mockReturnValue(3000);
     const card2 = (await call("prepare", { to: OTHER_PHONE, text: "Uncertain send" })).body as unknown as {
@@ -1131,16 +1183,108 @@ describe("new-thread iMessage/SMS drafts", () => {
     await t.mutation(internal.comma.outbox.completeOutbox, {
       clientKey: "comma-unk-send", claimToken: unkRow.claimToken!, status: "unknown", error: "bridge dropped",
     });
-    expect(await t.run((ctx) => ctx.db.get(card2.draftId))).toBeNull();
+
+    // Draft is NOT deleted on unknown; Comma's getPendingDraft exposes unknownSend and T3 status reports delivery unknown (not discarded).
+    expect(await asUser.query(api.comma.queries.getPendingDraft, { draftId: card2.draftId })).toMatchObject({
+      draftId: card2.draftId, text: "Uncertain send", unknownSend: { clientKey: "comma-unk-send", error: "bridge dropped" },
+    });
     const stUnk = (await call("status", { items: [{ key: "s2", conversationId: card2.conversationId, draftId: card2.draftId, updatedAt: card2.updatedAt, baseline: card2.baseline }] })).body;
-    expect(stUnk.items).toMatchObject([{ key: "s2", draft: "gone", mine: { at: 3100 } }]);
+    expect(stUnk.items).toMatchObject([{ key: "s2", draft: "current", delivery: { state: "unknown", reason: "bridge dropped" }, mine: null }]);
     const afterUnk = await call("prepare", { to: OTHER_PHONE, text: "Fresh after unknown" });
     expect(afterUnk.status).toBe(422);
     expect(String(afterUnk.body.error)).toContain("may have already gone out");
+
+    // Comma's "It was not sent" ends the block while keeping the draft text intact.
+    expect(await asUser.mutation(api.comma.drafts.markCreateChatNotSent, { address: OTHER_PHONE })).toBe(1);
+    const afterClear = await asUser.query(api.comma.queries.getPendingDraft, { draftId: card2.draftId });
+    expect(afterClear).toMatchObject({ draftId: card2.draftId, text: "Uncertain send" });
+    expect((afterClear as { unknownSend?: unknown })?.unknownSend).toBeUndefined();
+    expect((await call("prepare", { to: OTHER_PHONE, text: "Re-prepared after not-sent", force: true })).status).toBe(200);
+
+    // T3 route POST /comma/t3-drafts/release:
+    // 1) Never touches a pending or claimed send;
+    // 2) Flips an unknown send to failed ("Marked as not sent"), lifting the block for Try again / fresh prepare;
+    // 3) If the message turns up in Messages AFTER release, status reports sent/delivered again and Try again refuses to double-send!
+    const THIRD_PHONE = "+18055550155";
+    const card3 = (await call("prepare", { to: THIRD_PHONE, text: "Week-old uncertain" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
+    };
+    await call("send", {
+      conversationId: card3.conversationId, draftId: card3.draftId, text: "Week-old uncertain",
+      baseUpdatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline,
+    });
+    // While pending: release does nothing and returns existing sending state.
+    expect(await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" }))
+      .toMatchObject({ status: 200, body: { status: "existing", delivery: { state: "sending", attempt: 1 } } });
+
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: 4000, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    // While claimed (running): release still does nothing!
+    expect(await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" }))
+      .toMatchObject({ status: 200, body: { status: "existing", delivery: { state: "sending", attempt: 1 } } });
+
+    const t3Unk = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "t3-unk-1")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "t3-unk-1", claimToken: t3Unk.claimToken!, status: "unknown", error: "lost answer",
+    });
+    expect((await call("prepare", { to: THIRD_PHONE, text: "Blocked a week later" })).status).toBe(422);
+
+    // Once unknown: release marks that exact send failed ("Marked as not sent"), lifting the block.
+    const released = await call("release", { conversationId: card3.conversationId, draftId: card3.draftId, clientKey: "t3-unk-1" });
+    expect(released).toMatchObject({
+      status: 200,
+      body: { status: "released", delivery: { state: "failed", attempt: 1, reason: "Marked as not sent" } },
+    });
+    expect((await call("status", { items: [{ key: "r1", conversationId: card3.conversationId, draftId: card3.draftId, updatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline }] })).body.items)
+      .toMatchObject([{ key: "r1", delivery: { state: "failed", attempt: 1, reason: "Marked as not sent" } }]);
+
+    // If the message turns up in Messages AFTER release (with no clientKey!), status counts it as sent/delivered again
+    // and Try again (attempt: 2) refuses to send a second copy!
+    const lateConvId = await t.run(async (ctx) => {
+      const convId = await ctx.db.insert("comma_conversations", {
+        platform: "imessage", conversationKey: `dm:${THIRD_PHONE}`, primaryChatGuid: `iMessage;-;${THIRD_PHONE}`,
+        chatGuids: [`iMessage;-;${THIRD_PHONE}`], displayName: THIRD_PHONE, isGroup: false,
+        participants: [{ address: THIRD_PHONE, name: null }], lastMessageAt: 4100, isSpam: false, hasGroupPhoto: false, updatedAt: 4100,
+      });
+      await ctx.db.insert("comma_messages", {
+        platform: "imessage", guid: "late-twin-msg", conversationId: convId, dateCreated: 4100, dateDelivered: 4150,
+        isFromMe: true, text: "Week-old uncertain", edited: false, retracted: false, isGroupEvent: false,
+        mentions: [], attachmentGuids: [], sourceVersion: 0,
+        imessage: { chatGuid: `iMessage;-;${THIRD_PHONE}`, service: "iMessage", error: 0, isAssociatedMessage: false },
+      });
+      return convId;
+    });
+    expect((await call("status", { items: [{ key: "r2", conversationId: card3.conversationId, draftId: card3.draftId, updatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline }] })).body.items)
+      .toMatchObject([{ key: "r2", conversationId: lateConvId, newConversation: false, delivery: { state: "delivered", at: 4150, attempt: 1 } }]);
+    const noDoubleSend = await call("send", {
+      conversationId: card3.conversationId, draftId: card3.draftId, text: "Week-old uncertain",
+      baseUpdatedAt: card3.updatedAt, clientKey: "t3-unk-1", baseline: card3.baseline, attempt: 2,
+    });
+    expect(noDoubleSend.body).toMatchObject({ status: "existing", delivery: { state: "delivered", at: 4150, attempt: 1 } });
+
+    // On a fourth handle where the message truly never arrived, release allows both Try again (attempt: 2) and fresh prepare.
+    const FOURTH_PHONE = "+18055550144";
+    const card4 = (await call("prepare", { to: FOURTH_PHONE, text: "Truly not sent" })).body as unknown as {
+      conversationId: string; draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: null; at: number };
+    };
+    await call("send", {
+      conversationId: card4.conversationId, draftId: card4.draftId, text: "Truly not sent",
+      baseUpdatedAt: card4.updatedAt, clientKey: "t3-unk-2", baseline: card4.baseline,
+    });
+    await t.mutation(internal.comma.outbox.claimOutbox, { now: 5000, leaseMs: 10_000, limit: 10, lane: "imessage" });
+    const t3Unk2 = (await t.run((ctx) => ctx.db.query("comma_outbox").withIndex("by_clientKey", (q) => q.eq("clientKey", "t3-unk-2")).unique()))!;
+    await t.mutation(internal.comma.outbox.completeOutbox, {
+      clientKey: "t3-unk-2", claimToken: t3Unk2.claimToken!, status: "unknown", error: "lost answer",
+    });
+    expect((await call("release", { conversationId: card4.conversationId, draftId: card4.draftId, clientKey: "t3-unk-2" })).body)
+      .toMatchObject({ status: "released", delivery: { state: "failed", attempt: 1, reason: "Marked as not sent" } });
+    expect((await call("send", {
+      conversationId: card4.conversationId, draftId: card4.draftId, text: "Retried after release",
+      baseUpdatedAt: card4.updatedAt, clientKey: "t3-unk-2", baseline: card4.baseline, attempt: 2,
+    })).body).toEqual({ status: "queued" });
   });
 
-  test("011-prefixed international numbers normalize to E.164 via libphonenumber-js", async () => {
-    const { call } = await setup();
+  test("bot rewrite of a promoted draft clears promotedFrom, and 011-prefixed international numbers normalize consistently everywhere", async () => {
+    const { t, call, outbox } = await setup();
     const res = await call("prepare", { to: "011 44 20 7946 0958", text: "Hello London" });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
@@ -1148,6 +1292,8 @@ describe("new-thread iMessage/SMS drafts", () => {
       recipient: { name: "+44 20 7946 0958", address: "+44 20 7946 0958" },
       newConversation: true,
     });
+    // Shared normalizePhone also treats 011 44... as +44... so Comma's own screen matches the same handle.
+    expect(normalizePhone("011 44 20 7946 0958")).toBe("+442079460958");
     // Same number written with +44 updates the exact same pending draft (not a duplicate).
     const same = await call("prepare", { to: "+44 20 7946 0958", text: "Hello London v2" });
     expect(same.status).toBe(200);
@@ -1155,5 +1301,28 @@ describe("new-thread iMessage/SMS drafts", () => {
       conversationId: "new:imessage:+442079460958",
       draftId: res.body.draftId,
     });
+
+    // When a real conversation arrives and a bot rewrites the draft on it, promotedFrom is cleared so Send goes straight out.
+    const resolved = await t.mutation(internal.comma.internal.upsertConversations, {
+      platform: "imessage",
+      conversations: [{
+        conversationKey: "dm:+442079460958",
+        chats: [{ chatGuid: "iMessage;-;+442079460958", lastMessageAt: 100 }],
+        displayName: "London Promoter", isGroup: false,
+        participants: [{ address: "+442079460958", name: "London Promoter" }],
+        lastMessageAt: 100, isSpam: false, hasGroupPhoto: false,
+      }],
+    });
+    const realId = resolved["iMessage;-;+442079460958"]!;
+    const rewritten = (await call("prepare", { to: realId, text: "Rewritten after seeing chat", force: true })).body as unknown as {
+      draftId: Id<"comma_drafts">; updatedAt: number; baseline: { messageId: string | null; at: number | null };
+    };
+    expect((await t.run((ctx) => ctx.db.get(rewritten.draftId)))?.promotedFrom).toBeUndefined();
+    const sent = await call("send", {
+      conversationId: realId, draftId: rewritten.draftId, text: "Rewritten after seeing chat",
+      baseUpdatedAt: rewritten.updatedAt, clientKey: "rewritten-k1", baseline: rewritten.baseline,
+    });
+    expect(sent.body).toEqual({ status: "queued" });
+    expect(await outbox()).toMatchObject([{ clientKey: "rewritten-k1", conversationId: realId, payload: { kind: "send" } }]);
   });
 });

@@ -12,7 +12,9 @@ import { draftListItem, type DraftAttachment } from "../schema/comma/validators"
 import { internalMutation, mutation } from "./changeLog";
 import { handleKey, sendRoute } from "./conversationIdentity";
 import { type ConversationRef, findConversation } from "./conversationLookup";
+import { findActiveCreateChat, NOT_SENT_BY_USER } from "./enqueue";
 import { profileRoute } from "./routeSupport";
+import { partDelivery } from "./t3DraftState";
 
 export type PendingDraftTarget = NonNullable<Doc<"comma_drafts">["pendingTarget"]>;
 
@@ -256,7 +258,7 @@ export async function writeAgentDraft(ctx: MutationCtx, conversationId: Id<"comm
   }
   const fields = {
     text, updatedAt: Date.now(), source: "agent" as const, note, attachments: attachments.length ? attachments : undefined,
-    agentChatId: chatId, gmailTarget: undefined,
+    agentChatId: chatId, gmailTarget: undefined, promotedFrom: undefined,
   };
   if (existing) await ctx.db.patch(existing._id, fields);
   const draftId = existing?._id ?? await ctx.db.insert("comma_drafts", { conversationId, ...fields });
@@ -384,5 +386,30 @@ export const deleteAgentDraft = internalMutation({
     }
     await ctx.db.delete(draft._id);
     return true;
+  },
+});
+
+/**
+ * Confirms an uncertain createChat never arrived, unblocking the recipient for retry or a new draft.
+ * Only touches status === "unknown" rows; if the message already turned up in Messages, deletes the linked draft
+ * instead of releasing it.
+ */
+export const markCreateChatNotSent = mutation({
+  args: { address: v.string() },
+  returns: v.number(),
+  handler: async (ctx, { address }) => {
+    await assertAllowed(ctx);
+    const active = await findActiveCreateChat(ctx, [address]);
+    if (!active || active.status !== "unknown") return 0;
+    const state = await partDelivery(ctx, active, 1);
+    if (state.state !== "unknown") {
+      if ((state.state === "sent" || state.state === "delivered") && active.pendingDraftId) {
+        const draft = await ctx.db.get(active.pendingDraftId);
+        if (draft) await ctx.db.delete(draft._id);
+      }
+      return 0;
+    }
+    await ctx.db.patch(active._id, { status: "failed", error: NOT_SENT_BY_USER, updatedAt: Date.now() });
+    return 1;
   },
 });

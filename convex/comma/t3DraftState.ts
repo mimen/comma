@@ -8,7 +8,7 @@ import { personName } from "../identity/names";
 
 import { soleAccountScope } from "./accountScope";
 import { findConversation, findMessage } from "./conversationLookup";
-import { createChatTargetKey } from "./enqueue";
+import { createChatTargetKey, NOT_SENT_BY_USER } from "./enqueue";
 import { isPreviewable, messageImessage, scopeOf } from "./messageShape";
 import { listReader } from "./views";
 
@@ -63,7 +63,7 @@ const command = (ctx: QueryCtx, clientKey: string) =>
 
 export type Part = { row: Command; part: number; delivery: Delivery };
 
-async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promise<Delivery> {
+export async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promise<Delivery> {
   const as = (state: Delivery["state"], reason?: string, at = row.updatedAt): Delivery => ({ state, at, attempt, ...(reason ? { reason: cutText(reason, 200) } : {}) });
   const landed = (message: Message): Delivery => {
     if (messageImessage(message)?.error) return as("failed", "Messages could not deliver it");
@@ -79,7 +79,9 @@ async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promi
   const echo = (await ctx.db.query("comma_messages").withIndex("by_clientKey", (q) => q.eq("clientKey", row.clientKey)).take(5)).find((message) => !message.sendState);
   if (echo) return landed(echo);
   const { payload } = row;
-  if (row.status === "unknown") {
+  // Also re-check Messages after an unknown send was released as "not sent": if it turns up later, it counts as sent
+  // again so a retry never sends the message twice.
+  if (row.status === "unknown" || (row.status === "failed" && row.error === NOT_SENT_BY_USER)) {
     // Messages' copy often carries no key, so the same words in the same conversation are the send.
     const targetConversationId = payload.kind === "send"
       ? row.conversationId
@@ -91,7 +93,8 @@ async function partDelivery(ctx: QueryCtx, row: Command, attempt: number): Promi
         .withIndex("by_conversation_date", (q) => q.eq("conversationId", targetConversationId).gte("dateCreated", row.createdAt - 60_000)).order("desc").take(RECENT))
         .find((message) => message.isFromMe && isReal(message) && message.text.trim() === payload.text.trim())
       : undefined;
-    return twin ? landed(twin) : as("unknown", row.error);
+    if (twin) return landed(twin);
+    if (row.status === "unknown") return as("unknown", row.error);
   }
   // A stranded send keeps its bubble. Without one, the user already retried it in Comma, so a retry here could send it twice.
   if (payload.kind === "send" && !(await findMessage(ctx, scope, pendingGuid(row.clientKey)))) return as("unknown", "Already retried in Comma");

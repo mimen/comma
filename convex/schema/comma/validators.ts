@@ -886,6 +886,7 @@ export const pendingDraftListItem = v.object({
   updatedAt: v.number(),
   source: draftSource,
   note: v.optional(v.string()),
+  unknownSend: v.optional(v.object({ clientKey: v.string(), at: v.number(), error: v.optional(v.string()) })),
 });
 export const scheduledDoc = withSystemFields("comma_scheduled", scheduledFields);
 export const syncStateDoc = withSystemFields("comma_sync_state", syncStateFields);

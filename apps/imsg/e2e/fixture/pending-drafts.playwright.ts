@@ -114,3 +114,34 @@ test("sending a new-thread draft from Comma uses createChat with auto service an
   await expect(sheet).toHaveCount(0);
   await expect(page.getByTestId("pending-draft-row")).toHaveCount(0);
 });
+
+test("an uncertain new-thread send keeps the draft, disables Send, and unblocks when the user clicks It was not sent", async ({ desk }) => {
+  const { page, request } = desk;
+  const response = await request.post("/__fixture/convex", {
+    data: {
+      name: "comma/drafts:preparePendingDraft",
+      args: {
+        address: "+18055550199",
+        displayName: "DJ Nozu",
+        formattedAddress: "(805) 555-0199",
+        text: "Still need to send this if it did not go through",
+        unknownSend: { clientKey: "cmd-unk-1", at: FIXTURE_NOW - 60_000, error: "bridge dropped" },
+      },
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await openView(page, "Drafts");
+  await page.getByTestId("pending-draft-row").click();
+
+  const sheet = page.getByRole("dialog", { name: "New message" });
+  await expect(sheet.getByTestId("unknown-create-chat-banner")).toBeVisible();
+  await expect(sheet.getByLabel("Message", { exact: true })).toHaveValue("Still need to send this if it did not go through");
+  await expect(sheet.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+
+  await sheet.getByRole("button", { name: "It was not sent", exact: true }).click();
+  await expect(sheet.getByTestId("unknown-create-chat-banner")).toHaveCount(0);
+  await expect(sheet.getByLabel("Message", { exact: true })).toHaveValue("Still need to send this if it did not go through");
+  await expect(sheet.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});

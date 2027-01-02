@@ -350,6 +350,7 @@ export interface PendingNewDraft {
   readonly updatedAt: number;
   readonly source: "user" | "agent";
   readonly note?: string;
+  readonly unknownSend?: { readonly clientKey: string; readonly at: number; readonly error?: string };
 }
 
 export type InboxRow =

@@ -106,6 +106,8 @@ export async function assertNoActiveCreateChat(ctx: QueryCtx, addresses: readonl
   throw new ConvexError("A new chat to this recipient is already being sent.");
 }
 
+export const NOT_SENT_BY_USER = "Marked as not sent";
+
 /** Idempotent on clientKey. A send shows its pending bubble at once. */
 export async function enqueueCommand(ctx: MutationCtx, { clientKey, conversationId, payload, clientSentAt, pendingDraftId }: {
   clientKey: string; conversationId?: Id<"comma_conversations">; payload: CommaOutboxPayload; clientSentAt?: number;

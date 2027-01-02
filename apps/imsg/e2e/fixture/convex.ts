@@ -173,6 +173,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
   const pendingDrafts = new Map<string, {
     draftId: Id<"comma_drafts">; address: string; displayName: string; formattedAddress: string;
     text: string; updatedAt: number; source: "user" | "agent"; note?: string; promotedConversationId?: Id<"comma_conversations">;
+    unknownSend?: { clientKey: string; at: number; error?: string };
   }>();
   /** Talk items keyed by bot and item id, each on one chat guid or on a person without a conversation yet. */
   type FixtureTalkItem = {
@@ -811,15 +812,30 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
       pendingDrafts.delete(String(args.draftId));
       return null;
     },
+    "comma/drafts:markCreateChatNotSent": async (args) => {
+      const target = handleKey(String(args.address));
+      let cleared = 0;
+      for (const draft of pendingDrafts.values()) {
+        if (handleKey(draft.address) === target && draft.unknownSend) {
+          delete draft.unknownSend;
+          cleared += 1;
+        }
+      }
+      return cleared;
+    },
     "comma/drafts:preparePendingDraft": async (args) => {
       const address = String(args.address);
       const draftId = id<"comma_drafts">(`pending-draft-${address.replace(/[^a-z0-9]/gi, "")}`);
       const displayName = typeof args.displayName === "string" && args.displayName ? args.displayName : address;
       const formattedAddress = typeof args.formattedAddress === "string" && args.formattedAddress ? args.formattedAddress : address;
+      const unknownSend = args.unknownSend && typeof args.unknownSend === "object"
+        ? args.unknownSend as { clientKey: string; at: number; error?: string }
+        : undefined;
       pendingDrafts.set(String(draftId), {
         draftId, address, displayName, formattedAddress,
         text: String(args.text), updatedAt: Date.now(), source: "agent",
         ...(typeof args.note === "string" ? { note: args.note } : {}),
+        ...(unknownSend ? { unknownSend } : {}),
       });
       return { draftId };
     },

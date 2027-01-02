@@ -20,6 +20,7 @@ import { soleAccountScope } from "./accountScope";
 import { findByChatGuid } from "./conversationLookup";
 import { conversationView } from "./conversationView";
 import { displayDraftAddress } from "./drafts";
+import { findActiveCreateChat } from "./enqueue";
 import { personForNormalized } from "./personLookup";
 import {
   conversationById,
@@ -165,11 +166,15 @@ export const listDrafts = query({
   },
 });
 
-async function pendingDraftItem(ctx: QueryCtx, draft: Doc<"comma_drafts">) {
+async function pendingDraftItem(ctx: QueryCtx, draft: Doc<"comma_drafts">, includeUnknown = false) {
   if (!draft.pendingTarget) return null;
   const formattedAddress = displayDraftAddress(draft.pendingTarget.address);
   const person = await personForNormalized(ctx, draft.pendingTarget.address);
   const displayName = personName(person) ?? formattedAddress;
+  const active = includeUnknown ? await findActiveCreateChat(ctx, [draft.pendingTarget.address]) : null;
+  const unknownSend = active?.status === "unknown"
+    ? { clientKey: active.clientKey, at: active.updatedAt, ...(active.error ? { error: active.error } : {}) }
+    : undefined;
   return {
     draftId: draft._id,
     address: draft.pendingTarget.address,
@@ -179,6 +184,7 @@ async function pendingDraftItem(ctx: QueryCtx, draft: Doc<"comma_drafts">) {
     updatedAt: draft.updatedAt,
     source: draft.source ?? ("user" as const),
     ...(draft.note !== undefined ? { note: draft.note } : {}),
+    ...(unknownSend ? { unknownSend } : {}),
   };
 }
 
@@ -208,7 +214,7 @@ export const getPendingDraft = query({
     const draft = await ctx.db.get(draftId);
     if (!draft) return null;
     if (draft.conversationId) return { promotedConversationId: draft.conversationId };
-    return await pendingDraftItem(ctx, draft);
+    return await pendingDraftItem(ctx, draft, true);
   },
 });
 

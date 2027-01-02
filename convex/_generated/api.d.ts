@@ -485,6 +485,12 @@ export declare const api: {
         { draftId: Id<"comma_drafts"> },
         null
       >;
+      markCreateChatNotSent: FunctionReference<
+        "mutation",
+        "public",
+        { address: string },
+        number
+      >;
       removeDraftAttachment: FunctionReference<
         "mutation",
         "public",
@@ -2413,6 +2419,7 @@ export declare const api: {
             note?: string;
             source: "user" | "agent";
             text: string;
+            unknownSend?: { at: number; clientKey: string; error?: string };
             updatedAt: number;
           }
         | { promotedConversationId: Id<"comma_conversations"> }
@@ -2784,6 +2791,7 @@ export declare const api: {
           note?: string;
           source: "user" | "agent";
           text: string;
+          unknownSend?: { at: number; clientKey: string; error?: string };
           updatedAt: number;
         }>
       >;
@@ -7644,7 +7652,7 @@ export declare const internal: {
           text: string;
           to: string;
         },
-        | { error: "no_conversation" | "user_draft" }
+        | { error: "no_conversation" | "user_draft" | "gmail_unsupported" }
         | { error: "agent_draft"; existingNote?: string }
         | { detail: string; error: "invalid_recipient" }
         | {
@@ -7685,6 +7693,37 @@ export declare const internal: {
             subject?: string;
             text: string;
             updatedAt: number;
+          }
+      >;
+      release: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          clientKey: string;
+          conversationId: string;
+          draftId: Id<"comma_drafts">;
+        },
+        | { status: "gone" }
+        | {
+            conversationId?: string;
+            delivery: {
+              at: number;
+              attempt: number;
+              reason?: string;
+              state: "sending" | "sent" | "delivered" | "failed" | "unknown";
+            };
+            newConversation?: boolean;
+            path?: string;
+            status: "existing";
+          }
+        | {
+            delivery: {
+              at: number;
+              attempt: number;
+              reason?: string;
+              state: "sending" | "sent" | "delivered" | "failed" | "unknown";
+            };
+            status: "released";
           }
       >;
       replies: FunctionReference<

@@ -24,7 +24,7 @@ if (process.env.COMMA_NEW_CHAT_CHILD !== "1") {
   let type: (text: string) => void = () => {};
   let press: () => void = () => {};
   mock.module("react-native", () => ({
-    Platform: { OS: "ios" }, StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, ScrollView: Nothing, Text: Nothing, View: Nothing,
+    Platform: { OS: "ios" }, StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, Pressable: Nothing, ScrollView: Nothing, Text: Nothing, View: Nothing,
     TextInput: ({ onChangeText }: { onChangeText: (text: string) => void }) => { type = onChangeText; return null; },
   }));
   mock.module("@expo/vector-icons/Ionicons", () => ({ default: Nothing }));
