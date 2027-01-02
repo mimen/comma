@@ -175,13 +175,10 @@ test("a scheduled text whose time has come counts as maybe sent before the Mini 
   for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(ALREADY_SENT);
 });
 
-test("a Send now whose answer was lost holds back another one, and an Edit, until it is known", async () => {
-  const { c, lose, send, arrives, scheduled } = await setup();
-  await scheduled("pending", Date.now() + 60 * MINUTE, "See you then");
-  await lose(sendNow);
-  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(STILL_CHECKING);
+test("the same words sent in the conversation meanwhile are not the lost message's copy", async () => {
+  const { c, lose, send, arrives } = await setup();
+  await lose(later());
+  await arrives(c, "Happy birthday", undefined, { clientKey: "another-send" });
   vi.setSystemTime(Date.now() + 4 * MINUTE);
-  await send(editIt());
-  await arrives(c, "See you then");
-  for (const again of [sendNow, editIt()]) await expect(send(again)).rejects.toThrow(ALREADY_SENT);
+  await send(later());
 });

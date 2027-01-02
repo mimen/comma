@@ -64,19 +64,19 @@ async function sendParts(ctx: MutationCtx, conversationId: Id<"comma_conversatio
 const SKEW_MS = 15_000;
 
 /**
- * Whether the conversation holds a message of the user's since `since` with these words, or carrying this file. Pasted
- * pictures share one name, so a file another send of the user's delivered is not it.
+ * Whether the conversation holds a message of the user's since `since` with these words, or carrying this file, that no
+ * other send of theirs made. `clientKey` is the send it may be the copy of.
  */
 async function copyIn(ctx: MutationCtx, conversationId: Id<"comma_conversations">, since: number, { text, filename, clientKey }: { text: string; filename?: string; clientKey?: string }): Promise<boolean> {
   const messages = ctx.db.query("comma_messages").withIndex("by_conversation_date", (q) => q.eq("conversationId", conversationId).gte("dateCreated", since));
   for await (const message of messages) {
     if (!message.isFromMe || message.sendState || message.retracted || message.isGroupEvent || couldNotDeliver(message)) continue;
     if (filename === undefined) {
-      if (message.text.trim() === text.trim()) return true;
-      continue;
+      if (message.text.trim() !== text.trim()) continue;
+    } else {
+      const files = await ctx.db.query("comma_attachments").withIndex("by_messageGuid", (q) => q.eq("messageGuid", message.guid)).collect();
+      if (!files.some((file) => attachmentName(file) === filename)) continue;
     }
-    const files = await ctx.db.query("comma_attachments").withIndex("by_messageGuid", (q) => q.eq("messageGuid", message.guid)).collect();
-    if (!files.some((file) => attachmentName(file) === filename)) continue;
     const owner = message.clientKey ?? (await ctx.db.query("comma_outbox").withIndex("by_resultGuid", (q) => q.eq("resultGuid", message.guid)).first())?.clientKey;
     if (!owner || owner === clientKey) return true;
   }
@@ -91,7 +91,7 @@ async function lostButDone(ctx: MutationCtx, { clientKey, payload, conversationI
     for await (const { _id, platform, participants } of recent) {
       if ((platform ?? "imessage") !== "imessage" || participants.length !== payload.addresses.length) continue;
       if (!payload.addresses.every((address) => participants.some((person) => addressesMatch(person.address, address)))) continue;
-      if (await copyIn(ctx, _id, since, { text: payload.text })) return ALREADY_SENT;
+      if (await copyIn(ctx, _id, since, { text: payload.text, clientKey })) return ALREADY_SENT;
     }
     return null;
   }
@@ -100,27 +100,22 @@ async function lostButDone(ctx: MutationCtx, { clientKey, payload, conversationI
   if (payload.kind !== "schedule") return null;
   const waiting = await ctx.db.query("comma_scheduled").withIndex("by_sendAt", (q) => q.gte("sendAt", since)).collect();
   if (waiting.some((row) => row.conversationId === conversationId && row.status !== "failed" && row.status !== "expired" && row._creationTime >= since && row.text.trim() === payload.text.trim())) return ALREADY_SCHEDULED;
-  return await copyIn(ctx, conversationId, since, { text: payload.text }) ? ALREADY_SENT : null;
+  return await copyIn(ctx, conversationId, since, { text: payload.text, clientKey }) ? ALREADY_SENT : null;
 }
 
 const REPEAT_WINDOW_MS = 60 * 60_000;
 
 /**
- * Send now and Edit on a scheduled iMessage that may have gone out: BlueBubbles lost track of it while sending it, its
- * time has passed and the Mini has not said how it went, or an earlier Send now lost its answer. Its copy is looked for
- * first, and the Mini gets time to report one.
+ * Send now and Edit on a scheduled iMessage that may have gone out: BlueBubbles lost track of it while sending it, or
+ * its time has passed and the Mini has not said how it went. Its copy is looked for first, and the Mini gets time to
+ * report one. The Mini refuses one this list does not know about yet (`mayHaveSentUnseen`).
  */
 async function checkScheduledMayHaveSent(ctx: MutationCtx, payload: CommaOutboxPayload): Promise<void> {
   if (payload.kind !== "sendScheduledNow" && payload.kind !== "editScheduled") return;
   const row = await ctx.db.query("comma_scheduled").withIndex("by_bbId", (q) => q.eq("bbId", payload.bbId)).first();
-  if (!row?.conversationId) return;
-  const tries = row.status === "interrupted" || (row.status === "pending" && row.sendAt <= Date.now()) ? [row.sendAt] : [];
-  const lost = ctx.db.query("comma_outbox").withIndex("by_lane_status_createdAt", (q) => q.eq("lane", laneOf("imessage", payload).lane).eq("status", "unknown").gt("createdAt", Date.now() - REPEAT_WINDOW_MS));
-  for await (const command of lost) if (command.payload.kind === "sendScheduledNow" && command.payload.bbId === payload.bbId) tries.push(command.createdAt);
-  for (const at of tries) {
-    if (await copyIn(ctx, row.conversationId, at - SKEW_MS, { text: row.text })) throw new ConvexError(ALREADY_SENT);
-    if (Date.now() - at < UNKNOWN_CHECK_WINDOW_MS) throw new ConvexError(STILL_CHECKING);
-  }
+  if (!row?.conversationId || !(row.status === "interrupted" || (row.status === "pending" && row.sendAt <= Date.now()))) return;
+  if (await copyIn(ctx, row.conversationId, row.sendAt - SKEW_MS, { text: row.text })) throw new ConvexError(ALREADY_SENT);
+  if (Date.now() - row.sendAt < UNKNOWN_CHECK_WINDOW_MS) throw new ConvexError(STILL_CHECKING);
 }
 
 /**

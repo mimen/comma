@@ -9,6 +9,7 @@ import { ScheduledSendNow } from "../../scheduled-send-now";
 import { FakeIngest } from "../fake-ingest";
 import { MessageWriter } from "../live";
 import { imessageHandlers } from ".";
+import { publishScheduled } from "../scheduled-mirror";
 import { imessageLane, OutboxBridge, type OutboxRow } from "../outbox";
 import { scheduledHandlers } from "./scheduled";
 import type { IMessageContext } from "./types";
@@ -21,7 +22,7 @@ async function harness() {
   const bb = new FakeBlueBubbles({ chats: [CHAT, SIBLING].map((guid) => ({ guid,
     participants: [{ address: "+15550001111" }], messages: [{ guid: guid + "-message", originalROWID: 1, text: "hi", dateCreated: 1 }] })), scheduledMessages: [{
     id: 7, type: "send-message", payload: { chatGuid: SIBLING, message: "hello", method: "private-api" },
-    scheduledFor: sendAt, schedule: { type: "once" }, status: "error", error: "server restarted", sentAt: null,
+    scheduledFor: sendAt, schedule: { type: "once" }, status: "error", error: "expired", sentAt: null,
   }] });
   const db = new OverlayDb(":memory:");
   const names = new ContactBook(bb);
@@ -157,6 +158,28 @@ test("a Send later whose answer was lost is unknown, and the list is refreshed t
     expect((error as Error).constructor.name).toBe("UnknownSendError");
     expect(asked).toBe(1);
   } finally { create.mockRestore(); }
+});
+
+test("a scheduled message that may have gone out is not moved until Convex knows about it, so it can look for the copy first", async () => {
+  for (const again of ["sendScheduledNow", "editScheduled"] as const) {
+    const h = await harness();
+    let asked = 0;
+    h.ctx.commands = new ChatCommands(h.bb, new ContactBook(h.bb), () => { asked++; });
+    const [row] = (await h.bb.listScheduledMessages() as { ok: true; value: { status?: string; error?: string | null; scheduledFor?: number | string }[] }).value;
+    const run = () => again === "sendScheduledNow" ? scheduledHandlers.sendScheduledNow.execute(h.ctx, { kind: again, bbId: 7 })
+      : scheduledHandlers.editScheduled.execute(h.ctx, { kind: again, bbId: 7, text: "again", sendAt });
+    Object.assign(row!, { status: "error", error: "Error: Message send timeout" });
+    await expect(run()).rejects.toThrow("may have gone out");
+    expect([asked, h.bb.scheduledUpdates.length]).toEqual([1, 0]);
+    await publishScheduled(h.bb, h.ingest);
+    // Another try that got lost too is a new one Convex has to hear about.
+    const due = row!.scheduledFor;
+    row!.scheduledFor = Date.now();
+    await expect(run()).rejects.toThrow("may have gone out");
+    row!.scheduledFor = due;
+    await run();
+    expect(h.bb.scheduledUpdates).toHaveLength(1);
+  }
 });
 
 test("a Send now whose answer was lost asks for the list again", async () => {
