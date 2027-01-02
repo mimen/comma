@@ -543,7 +543,7 @@ export function registerConvexFixture(app: Hono, controls: FixtureRouteControls,
     // Production's mutation commits the read and queues the receipt; a Mini that fails the receipt fails the command, not the read.
     "comma/triage:markRead": async (args) => {
       triage.read(String(args.conversationId), Number(args.at));
-      const clientKey = `markRead-${String(args.conversationId)}-${new Date().getTime()}`;
+      const clientKey = `markRead-${String(args.conversationId)}-${crypto.randomUUID()}`;
       return await handlers["comma/outbox:enqueue"]!({ clientKey, conversationId: args.conversationId, payload: { kind: "markRead" } }).catch((error: unknown) => {
         const id = `outbox-${clientKey}`;
         receipts.set(clientKey, { id, clientKey, status: "failed", error: error instanceof Error ? error.message : String(error), updatedAt: Date.now() });
